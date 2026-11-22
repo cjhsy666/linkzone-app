@@ -176,3 +176,8 @@ fun MessageItem.visibleSegments(): List<MessageSegment> =
 /** 思考过程文本（thinking 段拼接） */
 fun MessageItem.thinkingText(): String =
     segments?.filter { it.type == "thinking" }?.joinToString("") { it.get("text") }.orEmpty()
+
+/** 思考耗时（毫秒）：thinking 段记录的耗时，0 表示未记录 */
+fun MessageItem.thinkingDurationMs(): Long =
+    segments?.firstOrNull { it.type == "thinking" }
+        ?.data?.get("ms")?.jsonPrimitive?.longOrNull ?: 0L

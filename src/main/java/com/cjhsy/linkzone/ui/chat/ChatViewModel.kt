@@ -11,6 +11,7 @@ import com.cjhsy.linkzone.core.storage.ToolPermissionStore
 import com.cjhsy.linkzone.data.importer.DeepSeekChatImporter
 import com.cjhsy.linkzone.data.importer.ImportedChat
 import com.cjhsy.linkzone.data.model.ConvItem
+import com.cjhsy.linkzone.data.model.ChatSource
 import com.cjhsy.linkzone.data.model.MessageItem
 import com.cjhsy.linkzone.data.model.MessageSegment
 import com.cjhsy.linkzone.data.model.Segments
@@ -37,6 +38,7 @@ import com.cjhsy.linkzone.ai.ui.StreamChunk
 import com.cjhsy.linkzone.ai.ui.StreamChunkHandler
 import com.cjhsy.linkzone.ai.ui.ToolApprovalState
 import com.cjhsy.linkzone.ai.ui.UIMessage
+import com.cjhsy.linkzone.ai.ui.UIMessageAnnotation
 import com.cjhsy.linkzone.ai.document.DocumentParser
 import com.cjhsy.linkzone.ai.ui.UIMessagePart
 import com.cjhsy.linkzone.ai.ui.limitContext
@@ -72,6 +74,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -342,6 +345,9 @@ class ChatViewModel(
     /** 本地智能体流式生成任务（stopGenerating 取消） */
     private var generatingJob: Job? = null
 
+    /** 会话打开序号：收尾等待期间用户又点了别的会话时，只让最后一次生效 */
+    private var openConvToken = 0
+
     /** 生成中用户又发了消息：当前生成结束后再跑一轮（排队，不阻塞发送） */
     @Volatile
     private var pendingDispatch = false
@@ -575,9 +581,14 @@ class ChatViewModel(
     // ============ 会话管理 ============
 
     /**
-     * 启动：云端有且只有一个主会话（conv-{myId}-linkzone-bot，bot=linkzone-bot）。
-     * 先幂等清理历史遗留的其它云端会话（keep_main=1），再确保主会话存在并打开；
-     * 主会话不可用（网络失败等）时回退打开最近的本地会话。
+     * 启动引导：离线优先，先秒开缓存/本地会话，再做云端主会话引导。
+     *
+     * 云端有且只有一个主会话（conv-{myId}-linkzone-bot，bot=linkzone-bot）。
+     * 连不上云端时不能卡在加载态，也不能把用户从本地智能体会话里拽走：
+     * 1. 先用本地缓存直接开会话（云端主会话缓存优先，其次最近的本地会话），不等待网络；
+     * 2. 网络引导限时执行（清理遗留会话 + ensure 主会话）；
+     * 3. 只有用户仍停在自动打开的云端会话（或还没打开任何会话）时才切到主会话，
+     *    用户在本地智能体会话里聊天时绝不跳转。
      */
     private suspend fun bootstrapConversations() {
         _state.value = _state.value.copy(loading = true, error = null)
@@ -585,17 +596,37 @@ class ChatViewModel(
         if (serverConvs.value.isEmpty()) {
             serverConvs.value = sortConvs(cloudStore.getConversations())
         }
-        chatRepository.deleteAllConversations(keepMain = true)
-        val main = chatRepository.ensureConversation(myId, MAIN_BOT_ID, MAIN_CONV_NAME).getOrNull()
-        refreshConvList()
+        // 已经打开会话（如手动重试）就不抢，尊重用户当前所在会话
+        if (_state.value.currentConvId.isBlank()) {
+            val cachedTarget = serverConvs.value.firstOrNull { isMainConv(it.id) }
+                ?: localStore.getConversations().maxByOrNull { it.lastTime }
+            if (cachedTarget != null) openConv(cachedTarget)
+        }
+        val autoOpenedConvId = _state.value.currentConvId
 
-        val target = main
-            ?: serverConvs.value.firstOrNull { isMainConv(it.id) }
-            ?: localStore.getConversations().maxByOrNull { it.lastTime }
-        if (target != null) {
-            openConv(target)
+        // 网络引导限时：离线/服务不可达时最多等 5s，之后照常使用本地智能体
+        val main = withTimeoutOrNull(BOOTSTRAP_TIMEOUT_MS) {
+            chatRepository.deleteAllConversations(keepMain = true)
+            chatRepository.ensureConversation(myId, MAIN_BOT_ID, MAIN_CONV_NAME).getOrNull()
+        }
+        if (main != null) {
+            refreshConvList()
+            val current = _state.value.currentConvId
+            // 用户已切到别的会话（尤其本地智能体会话）时不跳转；
+            // 只有仍停在自动打开的云端会话（或没打开会话）才切到主会话
+            val maySwitch = current.isBlank() ||
+                (current == autoOpenedConvId && !isLocalConvId(current))
+            if (maySwitch && current != main.id) openConv(main)
         } else {
-            _state.value = _state.value.copy(loading = false, error = ErrorMessages.CHAT_CONV_UNAVAILABLE)
+            // 离线：保留缓存/本地会话；两者都没有时才提示（本地智能体入口始终可用）
+            if (_state.value.currentConvId.isBlank()) {
+                _state.value = _state.value.copy(
+                    loading = false,
+                    error = ErrorMessages.CHAT_CONV_UNAVAILABLE
+                )
+            } else {
+                _state.value = _state.value.copy(loading = false)
+            }
         }
     }
 
@@ -799,6 +830,8 @@ class ChatViewModel(
         }
         viewModelScope.launch {
             val wasCurrent = _state.value.currentConvId == convId
+            // 删除正在生成的会话前先收尾，避免收尾逻辑把已删会话的消息重新写回
+            if (wasCurrent) settleLocalGeneration()
             localStore.deleteConversation(convId)
             if (wasCurrent) {
                 val remaining = conversations.value.filter { it.id != convId && isLocalConvId(it.id) }
@@ -831,6 +864,11 @@ class ChatViewModel(
 
     /** 打开会话：切换当前状态 + 加载历史 + 已读 + 刷新列表未读 */
     private suspend fun openConv(conv: ConvItem) {
+        val token = ++openConvToken
+        // 切换会话前先收尾正在生成的本地回复，避免流式/收尾逻辑写到新会话
+        if (conv.id != _state.value.currentConvId) settleLocalGeneration()
+        // 收尾等待期间用户又点了别的会话：以最后一次点击为准，放弃本次打开
+        if (token != openConvToken) return
         if (isLocalConvId(conv.id)) {
             // 本地会话：加载绑定的 Agent，并叠加会话级覆盖配置（仅本会话生效）
             val localAgent = llmRepository.getAgent(extractAgentId(conv.target_id))
@@ -1769,12 +1807,35 @@ class ChatViewModel(
     /** 中断标记：本轮由用户主动停止（而非异常），用于在气泡尾部标记"已中断"并提供继续生成 */
     private var interruptedByUser = false
 
+    /**
+     * 生成中的占位气泡快照（按消息 id）：切换会话后收尾仍能拿到时间戳/版本段，
+     * 保证旧会话回复不丢失、也不串进新会话。仅内存，不落库。
+     */
+    private val pendingBotPlaceholders = mutableMapOf<String, MessageItem>()
+
     /** 用户主动停止生成 */
     fun stopGenerating() {
+        val job = generatingJob ?: return
+        generatingJob = null
+        if (!job.isActive) return
         interruptedByUser = true
         pendingDispatch = false
-        generatingJob?.cancel()
+        job.cancel()
+    }
+
+    /**
+     * 切换/删除会话前收尾正在进行的本地生成：
+     * 标记中断 → 取消 → 等待收尾落库，避免旧会话回复丢失或写进新会话。
+     * 最多等 1.5s（云端 upsert 可能网络慢），剩余收尾由 NonCancellable 继续完成。
+     */
+    private suspend fun settleLocalGeneration() {
+        val job = generatingJob ?: return
         generatingJob = null
+        if (!job.isActive) return
+        interruptedByUser = true
+        pendingDispatch = false
+        job.cancel()
+        withTimeoutOrNull(1500) { job.join() }
     }
 
     /** 用户消息已入会话后触发本地生成；同一会话正在生成时排队，结束后续跑 */
@@ -1967,11 +2028,14 @@ class ChatViewModel(
         if (continueFromMsg != null) {
             botMsgId = continueFromMsg.id
             // 清掉中断标记段，保持纯正文继续追加
+            val cleared = continueFromMsg.copy(
+                segments = continueFromMsg.segments?.filter { it.type != "sys.stop" }
+            )
+            // 快照留存：切走会话后收尾仍能拿到时间戳/版本段
+            pendingBotPlaceholders[botMsgId] = cleared
             _state.value = _state.value.copy(
                 messages = _state.value.messages.map { m ->
-                    if (m.id == botMsgId) m.copy(
-                        segments = m.segments?.filter { it.type != "sys.stop" }
-                    ) else m
+                    if (m.id == botMsgId) cleared else m
                 }
             )
         } else {
@@ -1991,19 +2055,20 @@ class ChatViewModel(
                 }
                 add(Segments.markdown("…"))
             }
-            appendMessage(
-                MessageItem(
-                    id = botMsgId,
-                    convId = convId,
-                    senderId = botId,
-                    senderName = senderName,
-                    segments = placeholderSegs,
-                    content = "…",
-                    isSelf = false,
-                    timestamp = if (versionAnchorId != null) versionAnchorTs + versionIdx
-                    else System.currentTimeMillis() * 1000
-                )
+            val placeholder = MessageItem(
+                id = botMsgId,
+                convId = convId,
+                senderId = botId,
+                senderName = senderName,
+                segments = placeholderSegs,
+                content = "…",
+                isSelf = false,
+                timestamp = if (versionAnchorId != null) versionAnchorTs + versionIdx
+                else System.currentTimeMillis() * 1000
             )
+            // 快照留存：切走会话后收尾仍能拿到时间戳/版本段
+            pendingBotPlaceholders[botMsgId] = placeholder
+            appendMessage(placeholder)
         }
 
         val handler = StreamChunkHandler(model)
@@ -2017,6 +2082,11 @@ class ChatViewModel(
         var lastEmittedThinking: String? = null
         // 工具产出的图片（image_generate 等）：收尾时追加进回复气泡并落库
         val generatedImageUrls = mutableListOf<String>()
+        // 思考计时：首个思考 chunk / 首个正文 chunk 的时间点，收尾时算出「已思考 N 秒」
+        var thinkingStartedAt = 0L
+        var thinkingEndedAt = 0L
+        // 联网搜索来源（url_citation 注解，按 url 去重）：收尾时落为 sources 段
+        val sourceMap = LinkedHashMap<String, String>()
 
         try {
             var step = 0
@@ -2048,7 +2118,9 @@ class ChatViewModel(
                         // 关键：全文拼接（toText）与思考过程聚合都是 O(全文长度) 的工作，
                         // 每来一个 chunk 就做一次会让长回复变成 O(n²)，主线程被 gc/拼接拖慢
                         // 从而掉帧（表现为"流式一顿一顿"）。这里只在真正要刷 UI 的那一帧才做。
-                        if (chunk is StreamChunk.Finish || now - lastEmitAt >= THROTTLE_MS) {
+                        if (chunk is StreamChunk.Finish ||
+                            now - lastEmitAt >= streamThrottleMs(latestText.length + latestThinking.length)
+                        ) {
                             lastEmitAt = now
                             if (uiMessages.last().role == MessageRole.ASSISTANT) {
                                 val tail = uiMessages.last().toText()
@@ -2059,12 +2131,29 @@ class ChatViewModel(
                                 latestThinking = uiMessages.last().parts
                                     .filterIsInstance<UIMessagePart.Reasoning>()
                                     .joinToString("") { it.reasoning }
+                                // 联网搜索来源：url_citation 注解按 url 去重累积
+                                uiMessages.last().annotations
+                                    .filterIsInstance<UIMessageAnnotation.UrlCitation>()
+                                    .forEach { citation ->
+                                        if (citation.url.isNotBlank()) {
+                                            sourceMap.putIfAbsent(citation.url, citation.title)
+                                        }
+                                    }
+                                // 思考计时：首个思考片段开始，正文出现即结束
+                                if (latestThinking.isNotBlank() && thinkingStartedAt == 0L) {
+                                    thinkingStartedAt = now
+                                }
+                                if (latestText.isNotBlank() && latestThinking.isNotBlank() &&
+                                    thinkingEndedAt == 0L
+                                ) {
+                                    thinkingEndedAt = now
+                                }
                             }
                             // 无内容变化的 chunk（usage / 元数据 / 空 delta）不触发重组
                             if (latestText != lastEmittedText || latestThinking != lastEmittedThinking) {
                                 lastEmittedText = latestText
                                 lastEmittedThinking = latestThinking
-                                updateLocalBotBubble(botMsgId, latestText, latestThinking)
+                                updateLocalBotBubble(convId, botMsgId, latestText, latestThinking)
                             }
                         }
                     }
@@ -2104,7 +2193,7 @@ class ChatViewModel(
                 if (pendingCalls.isNotEmpty()) {
                     val hint = pendingCalls.joinToString("、") { it.toolName }
                     updateLocalBotBubble(
-                        botMsgId, latestText, latestThinking,
+                        convId, botMsgId, latestText, latestThinking,
                         statusHint = "⚙ 正在调用 $hint …"
                     )
                 }
@@ -2131,9 +2220,11 @@ class ChatViewModel(
         } finally {
             // 停止/异常/正常结束统一收尾；NonCancellable 保证取消后仍能落库
             withContext(NonCancellable) {
+                // 用户主动中断标记先取出并复位，交给 finalize 统一写入其所属会话
+                val wasInterrupted = interruptedByUser
+                interruptedByUser = false
                 // finalize 内部异常（如落库失败）不得中断收尾：
-                // 否则 sys.stop 标记与 generating 复位被跳过，
-                // UI 永远卡在生成态、中断后不出现「继续生成」按钮
+                // 否则 generating 复位被跳过，UI 永远卡在生成态
                 runCatching {
                     // 收集本轮全部已执行工具调用（多轮工具循环累积在同一助手消息的 parts 里），
                     // 随消息落库为 tool 段：UI 可回看、历史可回传给 AI
@@ -2142,38 +2233,23 @@ class ChatViewModel(
                         ?.parts?.filterIsInstance<UIMessagePart.Tool>()
                         ?.filter { it.isExecuted }
                         .orEmpty()
+                    // 思考耗时：有开始时间才记录（思考结束即正文开始；未结束按当前时间截止）
+                    val thinkingMs = if (thinkingStartedAt > 0L) {
+                        (thinkingEndedAt.takeIf { it > 0L } ?: System.currentTimeMillis()) -
+                            thinkingStartedAt
+                    } else 0L
                     finalizeLocalBotMessage(
                         convId, botId, agent, model, botMsgId, senderName,
-                        latestText, latestThinking, generatedImageUrls, executedToolParts
+                        latestText, latestThinking, generatedImageUrls, executedToolParts,
+                        thinkingMs = thinkingMs,
+                        sources = sourceMap.map { (url, title) -> ChatSource(title = title, url = url) },
+                        interrupted = wasInterrupted
                     )
                 }
-                // 用户主动中断：在气泡尾部追加"已中断"标记（正文保留不撤回），
-                // 消息行上会出现「继续生成」按钮，点击后 sendContinueGeneration 续写
-                if (interruptedByUser) {
-                    interruptedByUser = false
-                    _state.value = _state.value.copy(
-                        messages = _state.value.messages.map { m ->
-                            // 正文或思考过程非空（思考阶段中断也要保留并可续写）
-                            val hasThinking = m.segments?.any { it.type == "thinking" } == true
-                            if (m.id == botMsgId && (m.content.isNotBlank() || hasThinking)) {
-                                val segs = (m.segments ?: emptyList()) +
-                                    MessageSegment(
-                                        type = "sys.stop",
-                                        data = mapOf("reason" to kotlinx.serialization.json.JsonPrimitive("user"))
-                                    )
-                                m.copy(segments = segs)
-                            } else m
-                        }
-                    )
-                    // 同步落库（本地会话），重启后仍能看到中断标记
-                    if (isLocalConvId(convId)) {
-                        runCatching {
-                            val msg = _state.value.messages.firstOrNull { it.id == botMsgId }
-                            if (msg != null) localStore.insertMessage(msg) // REPLACE 语义更新
-                        }
-                    }
+                // 已切到别的会话时不复位生成态：新会话的 generating 由 openConv 自己初始化
+                if (_state.value.currentConvId == convId) {
+                    _state.value = _state.value.copy(generating = false)
                 }
-                _state.value = _state.value.copy(generating = false)
                 com.cjhsy.linkzone.service.ChatGenerationForegroundService.release(appContext)
             }
         }
@@ -2204,15 +2280,28 @@ class ChatViewModel(
         thinking: String = "",
         imageUrls: List<String> = emptyList(),
         /** 本轮已执行的工具调用：落库为 tool 段（输入/输出截断），UI 折叠卡片展示 */
-        toolParts: List<UIMessagePart.Tool> = emptyList()
+        toolParts: List<UIMessagePart.Tool> = emptyList(),
+        /** 思考耗时（毫秒）：落库后折叠面板显示「已思考 N 秒」 */
+        thinkingMs: Long = 0L,
+        /** 联网搜索来源：落库为 sources 段，AI 回复下方显示来源摘要 */
+        sources: List<ChatSource> = emptyList(),
+        /** 本轮被用户主动中断：气泡尾部追加 sys.stop 段，保留正文并允许续写 */
+        interrupted: Boolean = false
     ) {
+        // 切换会话后占位气泡已不在当前消息流：用切换前保存的快照兜底，
+        // 保证旧会话的回复照常落库，也不会写进新会话
+        val snapshot = pendingBotPlaceholders.remove(botMsgId)
+        val placeholderItem = _state.value.messages
+            .takeIf { _state.value.currentConvId == convId }
+            ?.firstOrNull { it.id == botMsgId }
+            ?: snapshot
         val trimmed = text.trim()
         // 剥离正文中的 <think> 标签（部分模型把思考过程写进正文而非 reasoning 通道）
         val (thinkFromText, cleanText) = extractThinkTags(trimmed)
         val finalText = cleanText.trim()
         val finalThinking = (thinking + thinkFromText).trim()
         // 续写时若本轮没有新工具调用，沿用气泡上已落库的 tool 段，避免被整体重建冲掉
-        val placeholderSegs = _state.value.messages.firstOrNull { it.id == botMsgId }?.segments
+        val placeholderSegs = placeholderItem?.segments
         val toolSegs = if (toolParts.isNotEmpty()) {
             toolParts.map { it.toToolSegment() }
         } else {
@@ -2220,35 +2309,54 @@ class ChatViewModel(
         }
         // 用户中断时即使正文还没开始（只有思考过程），也保留气泡：思考内容可回看，
         // 且下方需要出现「继续生成」按钮；无思考无正文（刚发就停）才移除占位
-        val keepThinkingOnly = interruptedByUser && finalThinking.isNotBlank()
+        val keepThinkingOnly = interrupted && finalThinking.isNotBlank()
         if (finalText.isEmpty() && imageUrls.isEmpty() && toolSegs.isEmpty() && !keepThinkingOnly) {
-            _state.value = _state.value.copy(
-                messages = _state.value.messages.filterNot { it.id == botMsgId }
-            )
+            if (_state.value.currentConvId == convId) {
+                _state.value = _state.value.copy(
+                    messages = _state.value.messages.filterNot { it.id == botMsgId }
+                )
+            }
             return
         }
         // 版本化生成的消息：保留占位气泡携带的版本/分支元数据段（sys.ver / sys.br）
         val sysSegs = placeholderSegs
             ?.filter { it.type == VERSION_SEG || it.type == BRANCH_SEG }.orEmpty()
+        // 续写时若本轮没有新的联网来源，沿用气泡上已有的 sources 段
+        val sourceSeg = if (sources.isNotEmpty()) Segments.sources(sources)
+        else placeholderSegs?.firstOrNull { it.type == "sources" }
         val segments = buildList {
             addAll(sysSegs)
-            if (finalThinking.isNotBlank()) add(Segments.thinking(finalThinking))
+            if (finalThinking.isNotBlank()) add(Segments.thinking(finalThinking, thinkingMs))
             addAll(toolSegs)
             if (finalText.isNotBlank()) add(Segments.markdown(finalText))
             imageUrls.forEach { url -> add(Segments.image(url = url)) }
-        }
-        _state.value = _state.value.copy(
-            messages = _state.value.messages.map { m ->
-                if (m.id == botMsgId) m.copy(segments = segments, content = finalText) else m
+            sourceSeg?.let { add(it) }
+            // 用户主动中断：在尾部追加"已中断"标记（正文保留不撤回），
+            // 消息行上会出现「继续生成」按钮；落库后重启仍可见
+            if (interrupted) {
+                add(
+                    MessageSegment(
+                        type = "sys.stop",
+                        data = mapOf("reason" to JsonPrimitive("user"))
+                    )
+                )
             }
-        )
-        // 占位气泡已被用户删除/重新生成清掉：本地都不在了，不再落库陈旧内容
-        if (_state.value.messages.none { it.id == botMsgId }) return
+        }
+        if (_state.value.currentConvId == convId) {
+            _state.value = _state.value.copy(
+                messages = _state.value.messages.map { m ->
+                    if (m.id == botMsgId) m.copy(segments = segments, content = finalText) else m
+                }
+            )
+            // 占位气泡已被用户删除/重新生成清掉：本地都不在了，不再落库陈旧内容
+            if (_state.value.messages.none { it.id == botMsgId }) return
+        }
         if (isLocalConvId(convId)) {
+            // 会话已被删除（收尾超时后才完成）：不再写入，避免留下孤儿消息
+            if (localStore.getConversation(convId) == null) return
             // 本地会话：占位气泡即最终消息（同 id），直接落本地库；
             // 版本化生成的消息沿用占位气泡的锚点时间戳，保证版本聚集
-            val placeholder = _state.value.messages.firstOrNull { it.id == botMsgId }
-            val timestamp = placeholder?.timestamp ?: System.currentTimeMillis() * 1000
+            val timestamp = placeholderItem?.timestamp ?: System.currentTimeMillis() * 1000
             localStore.insertMessage(
                 MessageItem(
                     id = botMsgId,
@@ -2270,13 +2378,22 @@ class ChatViewModel(
             )
             // 首答完成：AI 生成会话标题（失败回退首条消息）+ 回复建议
             if (finalText.isNotBlank()) {
+                // 已切走时当前消息流不是本会话，用户首条消息从本地库取
+                val userText = if (_state.value.currentConvId == convId) {
+                    _state.value.messages.firstOrNull { it.isSelf }?.content.orEmpty()
+                } else {
+                    localStore.loadAllMessages(convId).firstOrNull { it.isSelf }?.content.orEmpty()
+                }
                 maybeGenerateLlmTitle(
                     convId = convId,
                     agent = agent,
-                    userText = _state.value.messages.firstOrNull { it.isSelf }?.content.orEmpty(),
+                    userText = userText,
                     aiText = finalText
                 )
-                maybeGenerateSuggestions(agent, model, finalText)
+                // 回复建议只对当前正在看的会话生成，避免切走后覆盖新会话的建议
+                if (_state.value.currentConvId == convId) {
+                    maybeGenerateSuggestions(agent, model, finalText)
+                }
             }
             return
         }
@@ -2292,21 +2409,28 @@ class ChatViewModel(
                 timestamp = System.currentTimeMillis() * 1000
             )
         ).onSuccess { saved ->
-            // 服务端正式消息（其他设备可经增量同步拿到）替换本地占位
-            _state.value = _state.value.copy(
-                messages = _state.value.messages.map { if (it.id == botMsgId) saved else it }
-            )
+            // 服务端正式消息（其他设备可经增量同步拿到）替换本地占位；
+            // 已切到别的会话时不再改当前消息流
+            if (_state.value.currentConvId == convId) {
+                _state.value = _state.value.copy(
+                    messages = _state.value.messages.map { if (it.id == botMsgId) saved else it }
+                )
+            }
         }
     }
 
     /** 刷新本地生成中的 bot 气泡文本（空文本显示 …）；thinking 非空时前置思考过程段；保留 sys.ver 版本段 */
     private fun updateLocalBotBubble(
+        convId: String,
         msgId: String,
         text: String,
         thinking: String = "",
         /** 非空时在正文尾部追加工具执行状态行（不覆盖正文），流式恢复后自动消失 */
         statusHint: String? = null,
     ) {
+        // 已切到别的会话：气泡不在当前消息流，跳过刷新避免串进新会话
+        // （最终内容仍由收尾逻辑按 convId 落库，不会丢失）
+        if (_state.value.currentConvId != convId) return
         val (thinkFromText, clean) = extractThinkTags(text)
         val mergedThinking = (thinking + thinkFromText).trim()
         val md = clean.ifBlank { if (statusHint != null) "" else "…" }
@@ -3852,6 +3976,20 @@ class ChatViewModel(
         private const val BOT_LOCAL_MSG_PREFIX = "bot-local-msg-"
         /** 流式生成 UI 刷新节流（毫秒） */
         private const val THROTTLE_MS = 40L
+        /** 启动引导的云端网络等待上限：超时直接进入离线可用状态 */
+        private const val BOOTSTRAP_TIMEOUT_MS = 5_000L
+
+        /**
+         * 刷新间隔随正文长度自适应（对齐 DeepSeek chat-demo 的「渲染耗时 × 倍数」节流）：
+         * 短回复保持 25fps 的顺滑观感；长回复降低刷新频率，
+         * 避免每次刷新全量 Markdown 重排导致主线程掉帧。
+         */
+        private fun streamThrottleMs(textLength: Int): Long = when {
+            textLength > 6000 -> 140L
+            textLength > 3000 -> 90L
+            textLength > 1200 -> 60L
+            else -> THROTTLE_MS
+        }
         private const val NAME_MAX_LEN = 12
         /** 手动重命名标题上限（抽屉长按「重命名」） */
         private const val RENAME_MAX_LEN = 50

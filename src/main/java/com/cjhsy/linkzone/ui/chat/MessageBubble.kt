@@ -10,6 +10,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -114,6 +115,8 @@ private val DOCUMENT_FRIENDLY_TYPES = setOf(
     "text", "markdown", "image", "flash", "animation", "video", "voice", "link",
     "reply", "mention", "mention_all", "sys.abort", "sys.listen_stop", "sys.emotion",
     "music", "audio",
+    // 联网搜索来源摘要：属于回答内容，必须留在文档流里
+    "sources",
     // 本地智能体的工具调用卡：与正文同属回答内容，必须留在文档流里。
     // 一旦漏掉这里，带工具调用的回复会整体回落进气泡，和普通回复样式割裂
     "tool"
@@ -346,13 +349,18 @@ fun MessageItemView(
                         it.type != "markdown" ||
                             (it.get("content").isNotBlank() && it.get("content") != "…")
                     }
+                    // 首 token 等待：无思考无正文时用三点呼吸动画替代静态省略号（DeepSeek 同款）
+                    val awaitingFirstToken = streaming && thinkingText.isBlank() && !hasAnswerContent
                     if (thinkingText.isNotBlank()) {
                         ThinkingPanel(
                             thinking = thinkingText,
-                            streaming = streaming && !hasAnswerContent
+                            streaming = streaming && !hasAnswerContent,
+                            durationMs = message.thinkingDurationMs()
                         )
                     }
-                    if (hasAnswerContent) {
+                    if (awaitingFirstToken) {
+                        WaitingDots()
+                    } else if (hasAnswerContent) {
                         SegmentContent(
                             segments = contentSegs,
                             fallback = "",
@@ -1052,11 +1060,54 @@ private fun ActionBarIcon(
     }
 }
 
+/**
+ * 首 token 等待指示：三点依次呼吸（对齐 DeepSeek chat-demo 的 waiting dots）。
+ * 比静态省略号更能传达「正在生成」，且只在等待期出现，不干扰流式正文。
+ */
+@Composable
+private fun WaitingDots() {
+    val transition = rememberInfiniteTransition(label = "waitingDots")
+    Row(
+        modifier = Modifier.padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        repeat(3) { index ->
+            val alpha by transition.animateFloat(
+                initialValue = 0.25f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(
+                        durationMillis = 900,
+                        delayMillis = index * 120,
+                        easing = LinearEasing
+                    ),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "waitingDot$index"
+            )
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha))
+            )
+        }
+    }
+}
+
 /** 思考过程折叠面板（流式时默认展开，结束后自动收起；手动切换后以手动为准） */
 @Composable
-internal fun ThinkingPanel(thinking: String, streaming: Boolean) {
+internal fun ThinkingPanel(thinking: String, streaming: Boolean, durationMs: Long = 0L) {
     var userExpanded by remember { mutableStateOf<Boolean?>(null) }
     val expanded = userExpanded ?: streaming
+    // 思考正文滚动：流式时贴底跟随（用户主动上翻后不再抢夺滚动位置）
+    val thinkScroll = rememberScrollState()
+    LaunchedEffect(thinking, expanded) {
+        if (expanded && streaming && thinkScroll.maxValue - thinkScroll.value <= 48) {
+            thinkScroll.scrollTo(thinkScroll.maxValue)
+        }
+    }
     val chevron by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(200),
@@ -1101,7 +1152,11 @@ internal fun ThinkingPanel(thinking: String, streaming: Boolean) {
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = if (streaming) "思考中…" else "思考过程",
+                    text = when {
+                        streaming -> "思考中…"
+                        durationMs > 0L -> "已思考 · ${((durationMs + 500) / 1000).coerceAtLeast(1)} 秒"
+                        else -> "思考过程"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (streaming) FontWeight.Medium else null,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1145,7 +1200,7 @@ internal fun ThinkingPanel(thinking: String, streaming: Boolean) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 280.dp)
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(thinkScroll)
                         .padding(horizontal = 10.dp, vertical = 2.dp)
                 )
             }

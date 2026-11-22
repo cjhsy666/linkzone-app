@@ -323,6 +323,29 @@ data class KeyboardButtonData(
     val url: String = ""
 )
 
+/** 联网搜索来源（模型返回的 url_citation 注解，落库为 sources 段） */
+@Immutable
+@Serializable
+data class ChatSource(
+    val title: String = "",
+    val url: String = ""
+)
+
+/** 读取 sources 段中的来源列表（非 sources 段返回空） */
+fun MessageSegment.sourceItems(): List<ChatSource> {
+    if (type != "sources") return emptyList()
+    return runCatching {
+        data["items"]?.jsonArray?.mapNotNull { el ->
+            val obj = el.jsonObject
+            val url = obj["url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            ChatSource(
+                title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                url = url
+            )
+        }
+    }.getOrNull().orEmpty()
+}
+
 /**
  * 消息段构造工厂 —— 与后端 pkg/message 构造器一一对应（字段名/语义一致）。
  * 供发送面板构造用户消息使用。
@@ -333,8 +356,25 @@ object Segments {
 
     fun markdown(content: String): MessageSegment = seg("markdown", "content" to content)
 
-    /** 思考过程段（仅本地智能体会话持久化，云端协议不产生该类型） */
-    fun thinking(content: String): MessageSegment = seg("thinking", "text" to content)
+    /**
+     * 思考过程段（仅本地智能体会话持久化，云端协议不产生该类型）。
+     * @param durationMs 思考耗时（毫秒），0 表示未记录，UI 回退为「思考过程」
+     */
+    fun thinking(content: String, durationMs: Long = 0L): MessageSegment =
+        seg("thinking", "text" to content, "ms" to durationMs)
+
+    /** 联网搜索来源段：AI 回复下方的来源摘要，点击展开来源列表 */
+    fun sources(items: List<ChatSource>): MessageSegment {
+        val arr = JsonArray(
+            items.filter { it.url.isNotBlank() }.map { src ->
+                buildJsonObject {
+                    if (src.title.isNotBlank()) put("title", JsonPrimitive(src.title))
+                    put("url", JsonPrimitive(src.url))
+                }
+            }
+        )
+        return seg("sources", "items" to arr)
+    }
 
     /**
      * 工具调用段（仅本地智能体会话持久化）：记录一次已执行的工具调用。

@@ -1,6 +1,7 @@
 package com.cjhsy.linkzone.ui.chat
 
 import android.content.Intent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -18,19 +19,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,10 +54,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.cjhsy.linkzone.data.model.ChatSource
 import com.cjhsy.linkzone.data.model.MessageSegment
+import com.cjhsy.linkzone.data.model.sourceItems
 import com.cjhsy.linkzone.ui.chat.md.MarkdownContent
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -256,6 +267,9 @@ private fun SegmentView(
 
         "tool" -> ToolBlock(seg, onSurface)
 
+        // 联网搜索来源摘要（仅 AI 回复）：胶囊摘要 + 底部来源列表
+        "sources" -> if (!isSelf) SourcesRow(seg)
+
         "sys.abort" -> Text(
             "已终止${seg.get("reason").let { if (it.isNotBlank()) "：$it" else "" }}",
             style = MaterialTheme.typography.bodySmall, color = muted
@@ -349,6 +363,155 @@ private fun ToolBlock(seg: MessageSegment, onSurface: Color) {
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                     color = onSurface.copy(alpha = 0.85f)
+                )
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 联网搜索来源
+// ============================================================================
+
+/**
+ * 来源摘要胶囊（对齐 DeepSeek chat-demo）：站点字标 + 「N 个来源」+ 箭头，
+ * 点击弹出底部来源列表，条目点击用系统浏览器打开。
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun SourcesRow(seg: MessageSegment) {
+    val sources = remember(seg) { seg.sourceItems() }
+    if (sources.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.padding(top = 2.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .clickable { open = true }
+                .padding(start = 6.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            sources.take(3).forEachIndexed { index, source ->
+                SourceMonogram(source, size = 18.dp, index = index)
+            }
+            Spacer(Modifier.width(2.dp))
+            Text(
+                text = "${sources.size} 个来源",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Icon(
+                Icons.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(15.dp)
+            )
+        }
+    }
+    if (open) {
+        ModalBottomSheet(onDismissRequest = { open = false }) {
+            SourcesSheet(sources)
+        }
+    }
+}
+
+/** 站点字标：域名首字母 + 品牌淡色底，避免依赖外部 favicon 服务 */
+@Composable
+private fun SourceMonogram(source: ChatSource, size: Dp, index: Int = 0) {
+    val scheme = MaterialTheme.colorScheme
+    val fg = when (index % 3) {
+        0 -> scheme.primary
+        1 -> scheme.tertiary
+        else -> scheme.secondary
+    }
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(fg.copy(alpha = 0.12f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = hostOf(source.url).firstOrNull()?.uppercaseChar()?.toString() ?: "链",
+            fontSize = (size.value * 0.5f).sp,
+            fontWeight = FontWeight.SemiBold,
+            color = fg
+        )
+    }
+}
+
+/** 底部来源列表：标题 + 域名 + 打开图标 */
+@Composable
+private fun SourcesSheet(sources: List<ChatSource>) {
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 520.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, end = 20.dp, bottom = 28.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "参考来源",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = "${sources.size}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        sources.forEach { source ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        if (source.url.isNotBlank()) {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse(source.url))
+                                )
+                            }
+                        }
+                    }
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SourceMonogram(source, size = 30.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = source.title.ifBlank { hostOf(source.url) },
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = hostOf(source.url),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    Icons.Filled.OpenInNew,
+                    contentDescription = "打开",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }

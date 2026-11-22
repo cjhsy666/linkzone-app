@@ -750,17 +750,30 @@ private fun MessageList(
             scrolledFor = ""
             return@LaunchedEffect
         }
+        // 搜索跳转待定位：先别滚到底，由高亮定位逻辑接管（否则会互相抢滚动位置）
+        if (state.highlightMessageId != null) {
+            scrolledFor = state.currentConvId
+            return@LaunchedEffect
+        }
         if (scrolledFor != state.currentConvId) {
             scrolledFor = state.currentConvId
             listState.scrollToItem(nodes.lastIndex + (if (state.hasMore) 1 else 0))
         }
     }
 
-    // 搜索结果跳转定位：高亮消息进入视野（按节点定位，命中任一版本即跳）
+    // 搜索结果跳转定位：命中隐藏版本时先切到该版本，再瞬时定位。
+    // 用 scrollToItem 而非 animateScrollToItem：长距离动画期间高亮会提前过期，
+    // 且回到搜索面板时会与贴底/新消息滚动竞争，导致落点不准。
     LaunchedEffect(state.highlightMessageId) {
         val target = state.highlightMessageId ?: return@LaunchedEffect
         val idx = nodes.indexOfFirst { n -> n.versions.any { it.id == target } }
-        if (idx >= 0) listState.animateScrollToItem(idx + (if (state.hasMore) 1 else 0))
+        if (idx < 0) return@LaunchedEffect
+        val node = nodes[idx]
+        if (node.selected.id != target) {
+            val versionIdx = node.versions.indexOfFirst { it.id == target }
+            if (versionIdx >= 0) onSelectVersion(node.anchorId, versionIdx)
+        }
+        listState.scrollToItem(idx + (if (state.hasMore) 1 else 0))
     }
 
     // 翻页（加载更早）锚定：加载完成头部插入历史后，把首个可见消息恢复到原位置，
@@ -779,6 +792,9 @@ private fun MessageList(
     // 用户正在翻看历史（或向上翻页加载）时不打断
     val lastId = nodes.lastOrNull()?.selected?.id
     LaunchedEffect(lastId) {
+        // 搜索定位优先：搜索面板关闭时列表重新进入组合也会触发本 effect，
+        // 必须让位给高亮跳转，否则会被「滚到底」覆盖
+        if (state.highlightMessageId != null) return@LaunchedEffect
         val last = nodes.lastOrNull() ?: return@LaunchedEffect
         val bottomIndex = nodes.lastIndex + headerCount
         val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
@@ -832,6 +848,8 @@ private fun MessageList(
     // imeBottom 在键盘动画期间逐帧变化，每次重组都滚到最大滚动位，内容随键盘平滑上移
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     LaunchedEffect(imeBottom) {
+        // 搜索跳转期间键盘收起会连续触发本 effect，不能让「钉底」覆盖跳转落点
+        if (state.highlightMessageId != null) return@LaunchedEffect
         if (imeBottom > 0 && followStream && !userDragging && streamBottomIndex >= 0) {
             listState.scrollToItem(streamBottomIndex, Int.MAX_VALUE)
         }
