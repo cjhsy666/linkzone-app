@@ -30,13 +30,10 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,14 +66,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastForEach
 import androidx.core.graphics.toColorInt
 import com.cjhsy.linkzone.ui.components.DataTable
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.mapLatest
+import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.html.HtmlGenerator
-import org.intellij.markdown.parser.MarkdownParser
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
@@ -88,63 +80,37 @@ import org.jsoup.nodes.TextNode
  * LaTeX 渲染常开、fontSizeRatio=1f。
  */
 
-// ---- Preprocessing (mirrors MarkdownBlock.kt logic) ----
-
-private val INLINE_LATEX_REGEX = Regex("\\\\\\((.+?)\\\\\\)")
-private val BLOCK_LATEX_REGEX = Regex("\\\\\\[(.+?)\\\\\\]", RegexOption.DOT_MATCHES_ALL)
-private val CODE_BLOCK_REGEX = Regex("```[\\s\\S]*?```|`[^`\n]*`", RegexOption.DOT_MATCHES_ALL)
-
-private fun preProcess(content: String): String {
-    val codeBlocks = mutableListOf<IntRange>()
-    CODE_BLOCK_REGEX.findAll(content).forEach { codeBlocks.add(it.range) }
-    fun isInCodeBlock(pos: Int) = codeBlocks.any { pos in it }
-
-    var result = INLINE_LATEX_REGEX.replace(content) { m ->
-        if (isInCodeBlock(m.range.first)) m.value else "$" + m.groupValues[1] + "$"
-    }
-    result = BLOCK_LATEX_REGEX.replace(result) { m ->
-        if (isInCodeBlock(m.range.first)) m.value else "$$" + m.groupValues[1] + "$$"
-    }
-    return result
-}
-
 // ---- HTML generation ----
 
 private val flavour by lazy {
     GFMFlavourDescriptor(makeHttpsAutoLinks = true, useSafeLinks = true)
 }
 
-private val parser by lazy { MarkdownParser(flavour) }
-
-private fun generateMarkdownHtml(content: String): String {
-    val preprocessed = preProcess(content)
-    val tree = parser.buildMarkdownTreeFromString(preprocessed)
-    return HtmlGenerator(preprocessed, tree, flavour).generateHtml()
-}
-
 // ---- Main composable ----
 
+/**
+ * 含 HTML 的 Markdown 渲染。
+ *
+ * 调用方（[MarkdownBlock]）已在后台线程完成 preProcess + 建树，并把含 HTML 的
+ * AST 一并传来，这里只做 HTML 序列化 + Jsoup 解析，不再重复预处理。
+ *
+ * 旧实现接收原始 content 并自行 preProcess + parser.buildMarkdownTreeFromString，
+ * 使含 HTML 的消息每次更新都跑两条解析管线（标记 AST 一次、HTML 一次），
+ * 且两条管线的预处理结果可能与展示的不一致。
+ */
 @Composable
 fun MarkdownNew(
-    content: String,
+    preprocessed: String,
+    astTree: ASTNode,
     modifier: Modifier = Modifier,
     style: TextStyle = LocalTextStyle.current,
     onClickCitation: (String) -> Unit = {},
 ) {
-    var html by remember {
-        mutableStateOf(
-            value = generateMarkdownHtml(content),
-        )
-    }
-
-    val updatedContent by rememberUpdatedState(content)
-    LaunchedEffect(Unit) {
-        snapshotFlow { updatedContent }
-            .distinctUntilChanged()
-            .mapLatest { generateMarkdownHtml(it) }
-            .catch { it.printStackTrace() }
-            .flowOn(Dispatchers.Default)
-            .collect { html = it }
+    // AST 由调用方在 Dispatchers.Default 上算好；这里只做 HTML 字符串化（纯 CPU，无 IO）。
+    // remember 的 key 用 AST 引用：同一份内容重复重组不会重新生成 HTML。
+    val html = remember(astTree) {
+        runCatching { HtmlGenerator(preprocessed, astTree, flavour).generateHtml() }
+            .getOrElse { "" }
     }
 
     val document = remember(html) {

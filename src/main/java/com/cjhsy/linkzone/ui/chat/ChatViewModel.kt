@@ -550,10 +550,29 @@ class ChatViewModel(
      */
     private val appLifecycleObserver = object : DefaultLifecycleObserver {
         override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
+            // 游客模式没有 WS 连接，也没有云端会话可补拉：直接跳过。
+            // 否则每次回到前台都会打一次注定 401 的 loadConversations，
+            // 在无网络/无账号时表现为「一直转圈」。
+            if (guestMode.value) return
             socketManager.resume()
             syncAfterReconnect()
         }
     }
+
+    /**
+     * 游客模式（未登录）。
+     *
+     * 本地智能体是 BYO-API-Key 的纯本机功能，和「有没有 LinkZone 账号」
+     * 毫无关系。旧实现在拿不到 linkzone_id 时直接 `return@launch`，
+     * 于是不注册就用不了本地 AI——等于把免登录的本地能力锁在注册墙后面。
+     *
+     * 必须在 `init` 之前声明：Kotlin 按声明顺序初始化属性，
+     * 声明在 init 之后会被读到 null。
+     */
+    private val guestMode = MutableStateFlow(false)
+
+    /** 是否游客模式（未登录、只用本地智能体）。UI 用它隐藏云端入口。 */
+    val isGuest: StateFlow<Boolean> = guestMode.asStateFlow()
 
     init {
         ProcessLifecycleOwner.get().lifecycle.addObserver(appLifecycleObserver)
@@ -565,20 +584,46 @@ class ChatViewModel(
             }
         }
         viewModelScope.launch {
+            // 本地智能体不依赖账号：先建默认智能体，游客也能立刻开聊。
+            // 顺序不能反——旧实现把它放在「拿不到 myId 就 return」之后，
+            // 没登录时连一个默认智能体都不会被创建。
+            runCatching { llmRepository.ensureDefaultAgent() }
+
             // 优先用其他页面已拉取的 profile 缓存，避免启动重复请求
             val profile = userRepository.profile.value ?: userRepository.loadProfile().getOrNull()
             myId = profile?.linkzoneId ?: userRepository.currentUserId()
+
             if (myId.isBlank()) {
-                _state.value = _state.value.copy(error = "未能获取用户信息")
+                // 无账号 → 游客模式：只跑本地智能体，不碰云端任何东西
+                guestMode.value = true
+                myId = GUEST_SENDER_ID
+                bootstrapGuestConversations()
                 return@launch
             }
-            llmRepository.ensureDefaultAgent()
             bootstrapConversations()
             socketManager.connect()
         }
     }
 
     // ============ 会话管理 ============
+
+    /**
+     * 游客模式的启动引导：只碰本机数据，一条网络请求都不发。
+     *
+     * 和 [bootstrapConversations] 的差别只在「有没有云端这一步」：
+     * 有会话就打开最近那个；一个都没有时**不报错**（旧逻辑会写
+     * "会话不可用"，游客看到会以为是故障），而是留空，
+     * 由界面引导「新建对话 / 配置 API」。
+     */
+    private suspend fun bootstrapGuestConversations() {
+        _state.value = _state.value.copy(loading = true, error = null)
+        if (_state.value.currentConvId.isBlank()) {
+            val latest = localStore.getConversations()
+                .maxByOrNull { com.cjhsy.linkzone.core.time.toEpochMillis(it.lastTime) }
+            if (latest != null) openConv(latest)
+        }
+        _state.value = _state.value.copy(loading = false)
+    }
 
     /**
      * 启动引导：离线优先，先秒开缓存/本地会话，再做云端主会话引导。
@@ -599,7 +644,9 @@ class ChatViewModel(
         // 已经打开会话（如手动重试）就不抢，尊重用户当前所在会话
         if (_state.value.currentConvId.isBlank()) {
             val cachedTarget = serverConvs.value.firstOrNull { isMainConv(it.id) }
-                ?: localStore.getConversations().maxByOrNull { it.lastTime }
+                // 归一化后再比：本地会话的 lastTime 新建时是毫秒、touch 后是微秒
+                ?: localStore.getConversations()
+                    .maxByOrNull { com.cjhsy.linkzone.core.time.toEpochMillis(it.lastTime) }
             if (cachedTarget != null) openConv(cachedTarget)
         }
         val autoOpenedConvId = _state.value.currentConvId
@@ -630,15 +677,31 @@ class ChatViewModel(
         }
     }
 
-    /** 会话列表排序：置顶优先，其余按最近时间倒序 */
+    /**
+     * 会话列表排序：置顶优先，其余按最近时间倒序。
+     *
+     * 必须归一化时间戳再比较：`lastTime` 混着毫秒（新建本地会话
+     * `System.currentTimeMillis()`）与微秒（`touch(msg.timestamp)`、服务端 `UnixMicro`）。
+     * 直接比原始值会让微秒值恒大于毫秒值 —— 刚建的本地会话会被排到一年前的
+     * 服务端会话后面。见 [com.cjhsy.linkzone.core.time.toEpochMillis]。
+     */
     private fun sortConvs(convs: List<ConvItem>): List<ConvItem> =
-        convs.sortedWith(compareByDescending<ConvItem> { it.pinned }.thenByDescending { it.lastTime })
+        convs.sortedWith(
+            compareByDescending<ConvItem> { it.pinned }
+                .thenByDescending { com.cjhsy.linkzone.core.time.toEpochMillis(it.lastTime) }
+        )
 
     /**
      * 打开唯一云端主会话：列表里已有则直接切换；缺失（被清理/未创建）则重新 ensure 后打开。
      * 已在主会话时为 no-op，避免重复加载。云端不再支持"新建对话"，一切云端入口都汇聚到此。
      */
     fun openMainConversation() {
+        // 游客模式没有云端主会话：明确拒绝而不是发一个必然失败的请求。
+        // 界面侧（引擎选择器）应隐藏「云端」入口，这里是兜底。
+        if (guestMode.value) {
+            _state.value = _state.value.copy(error = ErrorMessages.GUEST_NO_CLOUD)
+            return
+        }
         viewModelScope.launch {
             val existing = serverConvs.value.firstOrNull { isMainConv(it.id) }
             if (existing != null) {
@@ -927,6 +990,8 @@ class ChatViewModel(
     }
 
     private suspend fun refreshConvList() {
+        // 游客模式没有云端会话：跳过请求，否则每次进会话都打一次注定 401 的调用
+        if (guestMode.value) return
         chatRepository.loadConversations().onSuccess { convs ->
             val list = convs.filter { it.type == "private" }
             serverConvs.value = sortConvs(list)
@@ -1105,6 +1170,8 @@ class ChatViewModel(
      * 3. 补拉到的服务端正式版会把同 id 的 local- 乐观气泡替换为已确认状态（停止转圈）。
      */
     private fun incrementalSyncNow() {
+        // 游客模式：本地会话不参与任何增量同步
+        if (guestMode.value) return
         viewModelScope.launch {
             refreshConvList()
 
@@ -1712,6 +1779,13 @@ class ChatViewModel(
      */
     private fun dispatch(segments: List<MessageSegment>, preview: String): Boolean {
         val s = _state.value
+        // 游客态若当前不是本地会话（normal 情况下不会有），拒绝发送而不是掉进云端分支：
+        // 云端分支会调 socketManager.sendSegments，在无 token 时只会返回 false
+        // 并弹「连接已断开」——对游客是误导性的错误文案。
+        if (guestMode.value && !isLocalConvId(s.currentConvId)) {
+            _state.value = s.copy(error = ErrorMessages.GUEST_NO_CLOUD)
+            return false
+        }
         // 用户发送新消息：清掉上一轮的 AI 回复建议
         if (s.aiSuggestions.isNotEmpty()) {
             _state.value = s.copy(aiSuggestions = emptyList())
@@ -3330,7 +3404,10 @@ class ChatViewModel(
     }
 
     fun retryInit() {
-        if (myId.isBlank() || _state.value.loading) return
+        if (_state.value.loading) return
+        // 游客模式没有可重试的云端引导；本地会话由 openConv 自行加载
+        if (guestMode.value) return
+        if (myId.isBlank()) return
         viewModelScope.launch { bootstrapConversations() }
     }
 
@@ -3971,6 +4048,16 @@ class ChatViewModel(
 
         /** 是否本地会话（UI 层判定用；旧服务器 bot-local- 会话属云端，不算本地） */
         fun isLocalConvId(convId: String): Boolean = convId.startsWith(LOCAL_CONV_PREFIX)
+
+        /**
+         * 游客模式下的「自己」。
+         *
+         * 本地消息的 senderId 就填它，这样：
+         * - `senderId == myId` 的角色判定（[MessageItem.toLlmUIMessage]）仍然成立
+         * - 但它不可能等于任何真实 LinkZoneID（10 位纯数字），
+         *   所以绝不会误匹配云端会话 id（conv-{myId}-linkzone-bot）
+         */
+        const val GUEST_SENDER_ID = "__guest__"
 
         /** 本地智能体回复占位气泡 id 前缀（本地会话中该 id 即最终消息 id） */
         private const val BOT_LOCAL_MSG_PREFIX = "bot-local-msg-"

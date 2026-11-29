@@ -88,6 +88,16 @@ fun AppDrawer(
     /** 唯一云端主会话（固定置顶项；null 时显示占位，点击触发重建） */
     mainConv: ConvItem?,
     conversations: List<ConvItem>,
+    /**
+     * 游客模式（未登录）。
+     *
+     * 为 true 时隐藏所有云端入口（云端主会话卡、钱包、签到、通知、
+     * 「我的」），只留本地智能体 + 模型设置 + 登录按钮。
+     * 这些入口在后端都会 401，留着只会让用户点了报错。
+     */
+    guest: Boolean = false,
+    /** 游客态点击「登录」，由导航层跳 LOGIN */
+    onLoginClick: (() -> Unit)? = null,
     /** 本地智能体清单（二级 tab 分组用，按 id → 名称映射） */
     agents: List<LlmAgent> = emptyList(),
     currentConvId: String,
@@ -115,6 +125,10 @@ fun AppDrawer(
     var searchQuery by remember { mutableStateOf("") }
     // 收起的智能体分组（默认全部展开）
     val collapsedAgents = remember { mutableStateListOf<String>() }
+    // 会话区视图模式：按时间轴（默认，对齐 DeepSeek 会话列表）/ 按智能体
+    var timelineMode by remember { mutableStateOf(true) }
+    // 收起的时间轴分组（默认全部展开）
+    val collapsedBuckets = remember { mutableStateListOf<String>() }
 
     /** conv.target_id（bot-local-{agentId}）→ agentId */
     fun agentIdOf(conv: ConvItem): String =
@@ -140,6 +154,13 @@ fun AppDrawer(
         val orphans = byId.filterKeys { it !in known }
             .map { AgentGroup(it.key, "其他会话", it.value.sortedByDescending { c -> c.pinned }) }
         named + orphans
+    }
+
+    // 时间轴分组（今天 / 昨天 / 7 天内 / 30 天内 / 按月）
+    // 仅分「未置顶」会话：置顶项固定在列表最前，不参与时间归档，
+    // 否则置顶的老会话会带着「今天」的组头出现在最上方，语义混乱。
+    val timelineGroups = remember(filtered) {
+        ConversationTimeline.group(filtered.filter { !it.pinned })
     }
 
     // 会话行渲染：搜索拍平与智能体分组两种模式共用；indent=true 时缩进对齐分组标题文本
@@ -245,56 +266,72 @@ fun AppDrawer(
         }
 
         // ---------- LinkZone 对话：点击进入云端主会话，长按仅「清空聊天记录」（不可删除） ----------
-        var showMainMenu by remember { mutableStateOf(false) }
-        var pendingClearMain by remember { mutableStateOf(false) }
-        Box(Modifier.padding(horizontal = 12.dp)) {
-            LinkZoneMainCard(
-                selected = mainConv != null && mainConv.id == currentConvId,
-                onClick = {
-                    if (mainConv != null) onSwitchConversation(mainConv.id) else onOpenMainConversation()
-                },
-                onLongClick = { showMainMenu = true }
-            )
-            DropdownMenu(
-                expanded = showMainMenu,
-                onDismissRequest = { showMainMenu = false },
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                DropdownMenuItem(
-                    text = { Text("清空聊天记录", color = MaterialTheme.colorScheme.error) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Filled.Delete,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    },
+        // 游客态整块隐藏：没有账号就没有主会话，点进去只会 401。
+        if (!guest) {
+            var showMainMenu by remember { mutableStateOf(false) }
+            var pendingClearMain by remember { mutableStateOf(false) }
+            Box(Modifier.padding(horizontal = 12.dp)) {
+                LinkZoneMainCard(
+                    selected = mainConv != null && mainConv.id == currentConvId,
                     onClick = {
-                        showMainMenu = false
-                        pendingClearMain = true
-                    }
+                        if (mainConv != null) onSwitchConversation(mainConv.id) else onOpenMainConversation()
+                    },
+                    onLongClick = { showMainMenu = true }
+                )
+                DropdownMenu(
+                    expanded = showMainMenu,
+                    onDismissRequest = { showMainMenu = false },
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("清空聊天记录", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        },
+                        onClick = {
+                            showMainMenu = false
+                            pendingClearMain = true
+                        }
+                    )
+                }
+            }
+            // 清空确认框（放在 if 内：游客态不注册这段状态，避免残留）
+            if (pendingClearMain) {
+                LzConfirmDialog(
+                    title = "清空聊天记录",
+                    message = "确定清空「LinkZone 对话」的全部聊天记录吗？此操作不可恢复，但对话本身会保留。",
+                    confirmText = "清空",
+                    danger = true,
+                    onConfirm = {
+                        pendingClearMain = false
+                        onClearMainConversation()
+                    },
+                    onDismiss = { pendingClearMain = false }
                 )
             }
         }
 
-        // 清空云端主会话确认框
-        if (pendingClearMain) {
-            LzConfirmDialog(
-                title = "清空聊天记录",
-                message = "确定清空「LinkZone 对话」的全部聊天记录吗？此操作不可恢复，但对话本身会保留。",
-                confirmText = "清空",
-                danger = true,
-                onConfirm = {
-                    pendingClearMain = false
-                    onClearMainConversation()
-                },
-                onDismiss = { pendingClearMain = false }
-            )
-        }
+        // 清空云端主会话确认框已移入上面的 if (!guest) 块：
+        // 游客态没有主会话，这段状态（pendingClearMain）在游客分支里不可见。
 
         SectionLabel(if (searchQuery.isBlank()) "本地智能体" else "搜索结果") {
             if (searchQuery.isBlank()) {
+                // 视图模式切换：按时间（默认）/ 按智能体
+                Text(
+                    text = if (timelineMode) "按智能体" else "按时间",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { timelineMode = !timelineMode }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+                Spacer(Modifier.width(2.dp))
                 Text(
                     text = "导入 DeepSeek 聊天",
                     style = MaterialTheme.typography.labelSmall,
@@ -338,6 +375,30 @@ fun AppDrawer(
                             item(key = "divider") { Spacer(Modifier.height(6.dp)) }
                         }
                         items(normal, key = { it.id }) { conv -> convRow(conv, false) }
+                    }
+                } else if (timelineMode) {
+                    // 时间轴：置顶项固定在最前（无组头），其余按今天/昨天/7 天/30 天/按月归档
+                    if (pinned.isNotEmpty()) {
+                        items(pinned, key = { "p-" + it.id }) { conv -> convRow(conv, false) }
+                        if (timelineGroups.isNotEmpty()) {
+                            item(key = "tl-divider") { Spacer(Modifier.height(6.dp)) }
+                        }
+                    }
+                    timelineGroups.forEach { group ->
+                        val expanded = group.key !in collapsedBuckets
+                        item(key = "t-" + group.key) {
+                            TimelineGroupHeader(
+                                label = group.label,
+                                expanded = expanded,
+                                onClick = {
+                                    if (expanded) collapsedBuckets.add(group.key)
+                                    else collapsedBuckets.remove(group.key)
+                                }
+                            )
+                        }
+                        if (expanded) {
+                            items(group.convs, key = { it.id }) { conv -> convRow(conv, false) }
+                        }
                     }
                 } else {
                     // 智能体分组：组头可点击折叠/展开，组内会话缩进展示
@@ -431,12 +492,93 @@ fun AppDrawer(
         }
 
         // ---------- 底部资料卡（点头像/昵称进入「我的」，右上角设置图标进入设置） ----------
-        DrawerHeader(
-            profile = profile,
-            connected = connected,
-            onClick = { onNavigate("profile") },
-            onSettings = { onNavigate("settings") }
+        // 游客态：资料卡改成「登录」入口，右侧仍是设置（模型/工具配置在那里）。
+        if (guest) {
+            GuestLoginCard(
+                onLogin = { onLoginClick?.invoke() },
+                onSettings = { onNavigate("settings") }
+            )
+        } else {
+            DrawerHeader(
+                profile = profile,
+                connected = connected,
+                onClick = { onNavigate("profile") },
+                onSettings = { onNavigate("settings") }
+            )
+        }
+    }
+}
+
+/**
+ * 游客态底部卡片：显示「未登录 · 本机模式」+ 登录按钮。
+ *
+ * 不用 DrawerHeader 的样式：那里显示「连接中…」会让游客以为网络有问题，
+ * 而实际上是「本来就没有云端连接」。
+ */
+@Composable
+private fun GuestLoginCard(
+    onLogin: () -> Unit,
+    onSettings: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+    ) {
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
         )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Person,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "本机模式",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "本地智能体可用，登录后解锁云端",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(onClick = onLogin) {
+                Text("登录", fontWeight = FontWeight.Medium)
+            }
+            IconButton(onClick = onSettings, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Filled.Settings,
+                    contentDescription = "设置",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
     }
 }
 
@@ -573,6 +715,38 @@ private data class AgentGroup(
     val name: String,
     val convs: List<ConvItem>
 )
+
+/**
+ * 时间轴分组标题（今天 / 昨天 / 7 天内 / …）。
+ *
+ * 比 [AgentGroupHeader] 更轻：时间只是分隔标签，没有实体含义，
+ * 因此不占 36dp 图标盒，只用小号文字 + 可点击折叠的箭头。
+ */
+@Composable
+private fun TimelineGroupHeader(label: String, expanded: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+        )
+        Spacer(Modifier.weight(1f))
+        Icon(
+            imageVector = if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.ChevronRight,
+            contentDescription = if (expanded) "收起" else "展开",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            modifier = Modifier.size(16.dp)
+        )
+    }
+}
 
 /** 手动重命名标题上限（与 ChatViewModel.RENAME_MAX_LEN 一致） */
 private const val RENAME_MAX_LEN = 50

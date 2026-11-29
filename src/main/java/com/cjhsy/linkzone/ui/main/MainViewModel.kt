@@ -22,7 +22,8 @@ class MainViewModel(
     private val userRepository: UserRepository,
     private val authRepository: AuthRepository,
     private val tokenHolder: TokenHolder,
-    private val socketManager: ChatSocketManager
+    private val socketManager: ChatSocketManager,
+    private val secureStore: com.cjhsy.linkzone.core.storage.SecureStore
 ) : ViewModel() {
 
     private val _profile = MutableStateFlow<UserProfile?>(null)
@@ -31,12 +32,31 @@ class MainViewModel(
     private val _loggedOut = MutableStateFlow(false)
     val loggedOut: StateFlow<Boolean> = _loggedOut.asStateFlow()
 
+    /**
+     * 是否游客（未登录）。
+     *
+     * 不能只看 `_profile == null`：登录用户在网络失败时 profile 也是 null，
+     * 那会被误判成游客、把云端入口全藏起来。唯一的判据是本地有没有 refresh_token。
+     */
+    private val _guest = MutableStateFlow(false)
+    val guest: StateFlow<Boolean> = _guest.asStateFlow()
+
     init {
-        // 登录进入主界面即建立实时连接并启动前台保活，
-        // 不依赖用户是否打开过聊天页；connect 幂等。
-        socketManager.connect()
-        refresh()
-        observeSessionExpired()
+        if (secureStore.isLoggedIn()) {
+            // 登录进入主界面即建立实时连接并启动前台保活，
+            // 不依赖用户是否打开过聊天页；connect 幂等。
+            socketManager.connect()
+            refresh()
+            observeSessionExpired()
+        } else {
+            // 游客模式：绝不能调 loadProfile / connect。
+            //
+            // loadProfile 无 token 会 401 → TokenAuthenticator 尝试 refresh 也失败
+            // → tokenHolder.sessionExpired = true → 上面 observeSessionExpired 把用户
+            // 踢回登录页。也就是说「只是想用本地 AI」的人会被瞬间弹回登录墙。
+            // connect 则会开一个永不成功的重连循环，白耗电。
+            _guest.value = true
+        }
     }
 
     private fun observeSessionExpired() {

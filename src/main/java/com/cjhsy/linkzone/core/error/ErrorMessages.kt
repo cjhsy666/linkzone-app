@@ -29,6 +29,12 @@ object ErrorMessages {
     const val CHAT_CLEAR_FAIL = "清空失败"
     const val CHAT_NOT_EXIST = "消息已不存在，操作失败"
 
+    // ---------- 游客模式（未登录） ----------
+    /** 未登录时尝试打开云端会话：界面本应隐藏入口，这里是兜底 */
+    const val GUEST_NO_CLOUD = "云端对话需要登录后使用"
+    /** 游客首次进入且没配任何模型：引导去配置，而不是留一个无法使用的空聊天页 */
+    const val GUEST_SETUP_MODEL = "尚未配置模型服务，点击前往设置添加 API Key"
+
     // ---------- 模型服务 ----------
     const val MODEL_UNCONFIGURED = "尚未配置可用模型，请到「设置 → AI 模型服务」添加"
     const val MODEL_DISABLED = "模型所属服务已停用"

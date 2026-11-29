@@ -52,6 +52,13 @@ fun EnginePickerSheet(
     currentIsLocal: Boolean,
     /** 当前本地会话绑定的 agent id（高亮用） */
     currentAgentId: String? = null,
+    /**
+     * 游客态：隐藏「LinkZone 云端对话」入口。
+     *
+     * 没有账号就没有云端主会话，留着这一项只会让用户点了看到
+     * 「云端对话需要登录后使用」——那本该是界面上就不该出现的东西。
+     */
+    guest: Boolean = false,
     onPickCloud: () -> Unit,
     onPickLocal: (LlmAgent) -> Unit,
     onManageAgents: () -> Unit,
@@ -78,23 +85,25 @@ fun EnginePickerSheet(
                 modifier = Modifier.padding(start = 4.dp, bottom = 10.dp)
             )
 
-            // ---------- 云端入口 ----------
-            EngineRow(
-                title = "LinkZone 云端对话",
-                subtitle = "唯一云端对话 · 服务端代理",
-                selected = !currentIsLocal,
-                onClick = onPickCloud,
-                leading = {
-                    EngineIcon {
-                        Icon(
-                            imageVector = Icons.Filled.Cloud,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
+            // ---------- 云端入口（游客态隐藏：没有账号就没有云端主会话） ----------
+            if (!guest) {
+                EngineRow(
+                    title = "LinkZone 云端对话",
+                    subtitle = "唯一云端对话 · 服务端代理",
+                    selected = !currentIsLocal,
+                    onClick = onPickCloud,
+                    leading = {
+                        EngineIcon {
+                            Icon(
+                                imageVector = Icons.Filled.Cloud,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
-                }
-            )
+                )
+            }
 
             // ---------- 本地智能体分组 ----------
             Text(

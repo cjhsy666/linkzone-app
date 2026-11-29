@@ -10,6 +10,7 @@ import com.cjhsy.linkzone.di.appModule
 import okhttp3.OkHttpClient
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
+import kotlinx.coroutines.launch
 
 class LinkZoneApp : Application(), ImageLoaderFactory {
 
@@ -19,6 +20,22 @@ class LinkZoneApp : Application(), ImageLoaderFactory {
         startKoin {
             androidContext(this@LinkZoneApp)
             modules(appModule)
+        }
+        migrateLegacyPlaintextSecrets()
+    }
+
+    /**
+     * 存量明文 API Key 迁移（后台线程，失败不影响启动）。
+     *
+     * 旧版本把 provider/search 的密钥明文存进 Room JSON。这次改动把它们搬到
+     * EncryptedSharedPreferences，并清空 JSON 里的字段。放在启动时跑一次
+     * （带版本标记，幂等），而不是依赖某个页面被打开——否则用户只要不进
+     * 设置页，明文就一直留在库里。
+     */
+    private fun migrateLegacyPlaintextSecrets() {
+        val repo = org.koin.core.context.GlobalContext.get().get<com.cjhsy.linkzone.data.repository.LlmRepository>()
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching { repo.migrateLegacyPlaintextSecretsIfNeeded() }
         }
     }
 

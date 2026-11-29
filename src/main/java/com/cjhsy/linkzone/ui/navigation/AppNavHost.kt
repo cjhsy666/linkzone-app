@@ -38,6 +38,8 @@ object Routes {
     const val LOGIN = "login"
     const val FORGOT = "forgot"
     const val MAIN = "main"
+    /** 游客态主界面：无账号，只用本地智能体（与 MAIN 并列，不复用它的登录副作用） */
+    const val GUEST_MAIN = "guest_main"
     const val PROFILE = "profile"
     const val PROFILE_EDIT = "profile_edit"
     const val WALLET = "wallet"
@@ -58,6 +60,18 @@ object Routes {
 
 /** 导航转场时长（毫秒） */
 private const val NAV_ANIM_MS = 260
+
+/**
+ * 游客模式的入口。
+ *
+ * 设计取舍：**不改 [Routes.MAIN] 的语义**，而是新增一条与它并列的路由。
+ * 理由是 MAIN 上挂着 MainViewModel 的「登录用户」行为（建 WS、拉 profile、
+ * 监听 sessionExpired），游客走那条路必然 401 并被踢回登录页。
+ * 两条路由各自组装自己的 ViewModel 依赖，比在一个 ViewModel 里塞两种模式清楚。
+ *
+ * 登录成功后从 GUEST_MAIN 出发时，popUpTo(0) 清空返回栈再进 MAIN，
+ * 避免用户按返回键回到游客态。
+ */
 
 /**
  * 通过 KoinComponent 获取依赖，避免依赖 Koin Compose 扩展（版本差异较大）。
@@ -81,7 +95,9 @@ fun AppNavHost(
     navController: NavHostController = rememberNavController()
 ) {
     val startDestination = remember {
-        if (NavDeps.secureStore.isLoggedIn()) Routes.MAIN else Routes.LOGIN
+        // 有 refresh_token → 登录态主界面；否则进游客主界面（本地智能体可用）。
+        // 登录页不再是启动目的地：它降级为「从设置/侧栏主动进入」的功能页。
+        if (NavDeps.secureStore.isLoggedIn()) Routes.MAIN else Routes.GUEST_MAIN
     }
 
     // 全局页面转场：新页面自右轻推淡入；返回时逆放。时长 260ms。
@@ -106,8 +122,9 @@ fun AppNavHost(
         composable(Routes.LOGIN) {
             LoginScreen(
                 onLoginSuccess = {
+                    // 登录成功：清空返回栈进 MAIN，避免返回到游客态
                     navController.navigate(Routes.MAIN) {
-                        popUpTo(Routes.LOGIN) { inclusive = true }
+                        popUpTo(0) { inclusive = true }
                         launchSingleTop = true
                     }
                 },
@@ -131,10 +148,24 @@ fun AppNavHost(
             MainScreen(
                 onNavigate = { route -> navController.navigate(route) },
                 onLoggedOut = {
-                    navController.navigate(Routes.LOGIN) {
+                    // 登出/会话失效 → 回到游客态而不是登录墙：
+                    // 本地智能体仍然可用，用户不必为了继续用本机功能而重新登录。
+                    navController.navigate(Routes.GUEST_MAIN) {
                         popUpTo(0) { inclusive = true }
                         launchSingleTop = true
                     }
+                }
+            )
+        }
+
+        // 游客主界面：与 MAIN 同一套界面，但 ViewModel 不碰云端。
+        // 登录从抽屉/设置进入 LOGIN，成功后清栈进 MAIN。
+        composable(Routes.GUEST_MAIN) {
+            MainScreen(
+                onNavigate = { route -> navController.navigate(route) },
+                onLoggedOut = { /* 游客态无会话可失效，no-op */ },
+                onLoginClick = {
+                    navController.navigate(Routes.LOGIN) { launchSingleTop = true }
                 }
             )
         }

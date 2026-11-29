@@ -65,6 +65,8 @@ val appModule = module {
 
     // ---------- 基础组件 ----------
     single { SecureStore(androidContext()) }
+    // 密钥存储：与 SecureStore 分开——登出不该清掉用户自己的 API Key
+    single { com.cjhsy.linkzone.core.storage.SecretStore(androidContext()) }
     single { TokenHolder() }
 
     single {
@@ -175,6 +177,12 @@ val appModule = module {
     single { com.cjhsy.linkzone.workspace.UnifiedWorkspaceRepository(get(), get()) }
 
     single {
+        // 在 Room 打开前先看一眼会不会触发销毁式迁移；会的话先备份一份。
+        // 游客模式（不登录）的本机会话是唯一副本，这一步是它们的最后防线。
+        com.cjhsy.linkzone.data.db.DbSafety.backupIfNeeded(
+            androidContext(),
+            AppDatabase.DB_NAME
+        )
         Room.databaseBuilder(androidContext(), AppDatabase::class.java, AppDatabase.DB_NAME)
             .addMigrations(
                 AppDatabase.MIGRATION_1_2,
@@ -191,7 +199,7 @@ val appModule = module {
             .build()
     }
 
-    single { LlmRepository(androidContext(), get()) }
+    single { LlmRepository(androidContext(), get(), get()) }
 
     // LLM 功能域偏好（WebDAV/翻译/历史保留工具调用等开关）
     single { com.cjhsy.linkzone.core.storage.LlmPrefs(androidContext(), get()) }
@@ -225,7 +233,7 @@ val appModule = module {
     viewModel { WalletViewModel(get()) }
     viewModel { SignInViewModel(get()) }
     viewModel { NotificationViewModel(get()) }
-    viewModel { MainViewModel(get(), get(), get(), get()) }
+    viewModel { MainViewModel(get(), get(), get(), get(), get()) }
     viewModel { ChatViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), androidContext()) }
     viewModel { LlmProviderViewModel(get(), get()) }
     viewModel { LlmAgentViewModel(get(), get()) }

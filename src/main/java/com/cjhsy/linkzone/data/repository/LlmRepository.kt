@@ -42,7 +42,13 @@ import kotlinx.serialization.builtins.ListSerializer
  */
 class LlmRepository(
     private val appContext: android.content.Context,
-    private val db: AppDatabase
+    private val db: AppDatabase,
+    /**
+     * 密钥存储。可为 null —— 单元测试构造本类时不关心加密存储，
+     * 此时 [persistSecrets] / [readSecrets] 退化为空操作，
+     * 序列化路径与加解密逻辑仍可单独测（见 SecretScrubberTest）。
+     */
+    private val secretStore: com.cjhsy.linkzone.core.storage.SecretStore? = null
 ) {
 
     /** 技能文件存储：filesDir/skills/<name>/（磁盘为文件唯一事实源，Room 仅存元数据） */
@@ -64,6 +70,10 @@ class LlmRepository(
     suspend fun upsertProvider(setting: ProviderSetting) {
         val dao = db.llmProviderDao()
         val existing = dao.getById(setting.id)
+        // 密钥先落加密存储，再写不含密钥的 JSON——顺序不能反。
+        // 反过来的话，中途崩溃会得到「JSON 说已配置、密钥存储里没有」的状态，
+        // 表现为模型 401，而界面显示 key 已填。
+        persistSecrets(setting)
         dao.upsert(
             LlmProviderEntity(
                 id = setting.id,
@@ -71,13 +81,16 @@ class LlmRepository(
                 name = setting.name,
                 enabled = setting.enabled,
                 sort = existing?.sort ?: System.currentTimeMillis(),
-                json = json.encodeToString(ProviderSetting.serializer(), setting)
+                json = json.encodeToString(ProviderSetting.serializer(), SecretScrubber.scrub(setting))
             )
         )
     }
 
     suspend fun deleteProvider(id: String) {
         db.llmProviderDao().deleteById(id)
+        // 删配置同时删密钥：留着会让「删掉又新建同名 provider」意外继承旧 key
+        secretStore?.remove(com.cjhsy.linkzone.core.storage.SecretStore.providerApiKey(id))
+        secretStore?.remove(com.cjhsy.linkzone.core.storage.SecretStore.providerPrivateKey(id))
     }
 
     // ============ Agent ============
@@ -384,6 +397,7 @@ class LlmRepository(
         val dao = db.llmSearchProviderDao()
         if (selected) dao.clearSelected()
         val existing = dao.getById(options.id)
+        persistSearchSecrets(options)
         dao.upsert(
             LlmSearchProviderEntity(
                 id = options.id,
@@ -391,13 +405,18 @@ class LlmRepository(
                 enabled = enabled,
                 selected = selected,
                 sort = existing?.sort ?: System.currentTimeMillis(),
-                json = json.encodeToString(SearchServiceOptions.serializer(), options)
+                json = json.encodeToString(
+                    SearchServiceOptions.serializer(),
+                    SecretScrubber.scrub(options)
+                )
             )
         )
     }
 
     suspend fun deleteSearchProvider(id: String) {
         db.llmSearchProviderDao().deleteById(id)
+        secretStore?.remove(com.cjhsy.linkzone.core.storage.SecretStore.searchApiKey(id))
+        secretStore?.remove(com.cjhsy.linkzone.core.storage.SecretStore.searchPassword(id))
     }
 
     // ============ 长期记忆 ============
@@ -450,6 +469,42 @@ class LlmRepository(
         )
     }
 
+    // ============ 密钥搬移（持久化边界） ============
+
+    /**
+     * 把 provider 的密钥写进加密存储。
+     *
+     * provider 不存在或 secretStore 未注入时静默跳过：前者是「删掉的配置」，
+     * 后者是单测构造（见构造参数注释）。
+     */
+    private fun persistSecrets(setting: ProviderSetting) {
+        val store = secretStore ?: return
+        val (apiKey, privateKey) = SecretScrubber.secretsOf(setting)
+        store.put(com.cjhsy.linkzone.core.storage.SecretStore.providerApiKey(setting.id), apiKey)
+        store.put(com.cjhsy.linkzone.core.storage.SecretStore.providerPrivateKey(setting.id), privateKey)
+    }
+
+    private fun readSecrets(id: String): Pair<String, String> {
+        val store = secretStore ?: return "" to ""
+        val apiKey = store.get(com.cjhsy.linkzone.core.storage.SecretStore.providerApiKey(id)).orEmpty()
+        val privateKey = store.get(com.cjhsy.linkzone.core.storage.SecretStore.providerPrivateKey(id)).orEmpty()
+        return apiKey to privateKey
+    }
+
+    private fun persistSearchSecrets(options: SearchServiceOptions) {
+        val store = secretStore ?: return
+        val (apiKey, password) = SecretScrubber.secretsOf(options)
+        store.put(com.cjhsy.linkzone.core.storage.SecretStore.searchApiKey(options.id), apiKey)
+        store.put(com.cjhsy.linkzone.core.storage.SecretStore.searchPassword(options.id), password)
+    }
+
+    private fun readSearchSecrets(id: String): Pair<String, String> {
+        val store = secretStore ?: return "" to ""
+        val apiKey = store.get(com.cjhsy.linkzone.core.storage.SecretStore.searchApiKey(id)).orEmpty()
+        val password = store.get(com.cjhsy.linkzone.core.storage.SecretStore.searchPassword(id)).orEmpty()
+        return apiKey to password
+    }
+
     // ============ 转换 ============
 
     private fun ProviderSetting.typeName(): String = when (this) {
@@ -458,10 +513,80 @@ class LlmRepository(
         is ProviderSetting.Claude -> "claude"
     }
 
-    private fun LlmProviderEntity.toSetting(): ProviderSetting? =
-        runCatching {
+    private fun LlmProviderEntity.toSetting(): ProviderSetting? {
+        val parsed = runCatching {
             jsonFormat.decodeFromString(ProviderSetting.serializer(), json)
-        }.getOrNull()
+        }.getOrNull() ?: return null
+
+        // 回填密钥：存储优先，存储为空时回退到 JSON 里的存量明文。
+        //
+        // 为什么需要回退：迁移前写下的旧记录 JSON 里自带 apiKey。如果用户在
+        // [migrateLegacyPlaintextSecretsIfNeeded] 跑完之前打开设置页，
+        // 只看存储会读到空 key，界面显示「未配置」，用户以为配置丢了。
+        // 回退逻辑让新旧两种记录都能正确读出；迁移跑完后 JSON 已清空，
+        // 回退分支自然失效。
+        val (storedKey, storedPrivateKey) = readSecrets(id)
+        val (legacyKey, legacyPrivateKey) = SecretScrubber.secretsOf(parsed)
+        return SecretScrubber.restore(
+            parsed,
+            apiKey = storedKey.ifEmpty { legacyKey },
+            privateKey = storedPrivateKey.ifEmpty { legacyPrivateKey },
+        )
+    }
+
+    /**
+     * 一次性迁移：把存量明文密钥从 Room JSON 搬进加密存储并清空 JSON。
+     *
+     * 由 [LinkZoneApp] 在启动时调用一次（幂等，带版本标记）。
+     *
+     * 分两步写、且**先写存储再改 JSON**：中途崩溃时最坏结果是「JSON 里还有明文，
+     * 存储里也有一份」，下次启动的幂等迁移会把 JSON 再清一次；反过来则可能
+     * 出现「JSON 已清空、存储没写成功」，密钥就永久丢了。
+     */
+    suspend fun migrateLegacyPlaintextSecretsIfNeeded() {
+        migrationMutex.withLock {
+            if (migrationPrefs.getBoolean(KEY_SECRETS_ENCRYPTED, false)) return
+            runCatching {
+                db.llmProviderDao().getAll().forEach { entity ->
+                    val parsed = runCatching {
+                        jsonFormat.decodeFromString(ProviderSetting.serializer(), entity.json)
+                    }.getOrNull() ?: return@forEach
+                    val (apiKey, privateKey) = SecretScrubber.secretsOf(parsed)
+                    if (apiKey.isEmpty() && privateKey.isEmpty()) return@forEach
+                    val store = secretStore ?: return@forEach
+                    store.put(com.cjhsy.linkzone.core.storage.SecretStore.providerApiKey(entity.id), apiKey)
+                    store.put(com.cjhsy.linkzone.core.storage.SecretStore.providerPrivateKey(entity.id), privateKey)
+                    db.llmProviderDao().upsert(
+                        entity.copy(
+                            json = json.encodeToString(
+                                ProviderSetting.serializer(),
+                                SecretScrubber.scrub(parsed)
+                            )
+                        )
+                    )
+                }
+                db.llmSearchProviderDao().getAll().forEach { entity ->
+                    val parsed = runCatching {
+                        jsonFormat.decodeFromString(SearchServiceOptions.serializer(), entity.json)
+                    }.getOrNull() ?: return@forEach
+                    val (apiKey, password) = SecretScrubber.secretsOf(parsed)
+                    if (apiKey.isEmpty() && password.isEmpty()) return@forEach
+                    val store = secretStore ?: return@forEach
+                    store.put(com.cjhsy.linkzone.core.storage.SecretStore.searchApiKey(entity.id), apiKey)
+                    store.put(com.cjhsy.linkzone.core.storage.SecretStore.searchPassword(entity.id), password)
+                    db.llmSearchProviderDao().upsert(
+                        entity.copy(
+                            json = json.encodeToString(
+                                SearchServiceOptions.serializer(),
+                                SecretScrubber.scrub(parsed)
+                            )
+                        )
+                    )
+                }
+                migrationPrefs.edit().putBoolean(KEY_SECRETS_ENCRYPTED, true).apply()
+            }
+        }
+    }
 
     private fun LlmAgentEntity.toAgent(): LlmAgent? {
         val base = runCatching { jsonFormat.decodeFromString(LlmAgent.serializer(), json) }.getOrNull()
@@ -503,8 +628,19 @@ class LlmRepository(
     private fun com.cjhsy.linkzone.data.db.LlmSshWorkspaceEntity.toSshConfig(): com.cjhsy.linkzone.data.model.SshWorkspaceConfig? =
         runCatching { jsonFormat.decodeFromString(com.cjhsy.linkzone.data.model.SshWorkspaceConfig.serializer(), json) }.getOrNull()
 
-    private fun LlmSearchProviderEntity.toSearchOptions(): SearchServiceOptions? =
-        runCatching { jsonFormat.decodeFromString(SearchServiceOptions.serializer(), json) }.getOrNull()
+    private fun LlmSearchProviderEntity.toSearchOptions(): SearchServiceOptions? {
+        val parsed = runCatching {
+            jsonFormat.decodeFromString(SearchServiceOptions.serializer(), json)
+        }.getOrNull() ?: return null
+        // 同 toSetting()：存储优先，未迁移的旧记录回退到 JSON 明文
+        val (storedKey, storedPassword) = readSearchSecrets(id)
+        val (legacyKey, legacyPassword) = SecretScrubber.secretsOf(parsed)
+        return SecretScrubber.restore(
+            parsed,
+            apiKey = storedKey.ifEmpty { legacyKey },
+            password = storedPassword.ifEmpty { legacyPassword },
+        )
+    }
 
     private fun SearchServiceOptions.typeName(): String = when (this) {
         is SearchServiceOptions.TavilyOptions -> "tavily"
@@ -521,5 +657,8 @@ class LlmRepository(
 
         /** 旧版 Room JSON files → 文件系统 skill 目录的一次性迁移标记 */
         private const val KEY_FILES_TO_DISK = "skill_files_to_disk_v1"
+
+        /** 旧版 Room JSON 明文密钥 → SecretStore 的一次性迁移标记 */
+        private const val KEY_SECRETS_ENCRYPTED = "secrets_encrypted_v1"
     }
 }

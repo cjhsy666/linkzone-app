@@ -129,6 +129,28 @@ private val CODE_BLOCK_REGEX = Regex("```[\\s\\S]*?```|`[^`\n]*`", RegexOption.D
 private val BREAK_LINE_REGEX = Regex("(?i)<br\\s*/?>")
 private val LATEX_BLOCK_LINE_BREAK_REGEX = Regex("""[ \t]*\r?\n[ \t]*""")
 
+/**
+ * 流式解析的最长退避间隔（毫秒）。
+ * 对齐 DeepSeek chat-demo `useThrottleMarkdownRender` 的 MAX_WAIT。
+ */
+private const val MARKDOWN_MAX_WAIT_MS = 2000L
+
+/**
+ * 退避倍率：一次解析总共占用「本次解析耗时 × 该倍率」的时间预算。
+ * 渲染越快刷新越频繁；渲染一旦变慢自动降频，避免
+ * 「解析速度永远追不上 token 速度」造成的持续掉帧。
+ */
+private const val MARKDOWN_COST_RATE = 2L
+
+/**
+ * 触发退避的解析耗时阈值（毫秒，约一帧 16.7ms）。
+ *
+ * 必需要有这个阈值：ChatViewModel 已按正文长度做 40–140ms 的 emit 节流，
+ * 若这里对每次解析都无条件 delay，短回复会被「ViewModel 节流 + 本层退避」
+ * 双重延迟，反而比改动前更卡。只在一帧内解析不完时才补偿。
+ */
+private const val MARKDOWN_SLOW_MS = 16L
+
 @Composable
 internal fun TextUnit.toDp(): Dp = with(LocalDensity.current) {
     if (this@toDp.type == TextUnitType.Sp) this@toDp.toDp() else 0.dp
@@ -171,7 +193,7 @@ private fun preProcess(content: String): String {
     return result
 }
 
-private data class MarkdownParseResult(
+internal data class MarkdownParseResult(
     val preprocessed: String,
     val astTree: ASTNode,
     val hasHtml: Boolean,
@@ -197,21 +219,40 @@ fun MarkdownBlock(
 ) {
     var (data, setData) = remember { mutableStateOf(parseMarkdown(content)) }
 
-    // 监听内容变化，重新解析AST树
-    // 这里在后台线程解析AST树, 防止频繁更新的时候掉帧
+    // 监听内容变化，重新解析 AST 树（后台线程，防止频繁更新掉帧）。
+    //
+    // 退避策略对齐 DeepSeek chat-demo 的 useThrottleMarkdownRender：
+    // 每次解析后记录耗时，下一次至少等待「耗时 × MARKDOWN_COST_RATE」（上限 MARKDOWN_MAX_WAIT_MS）。
+    // 只按文本长度分级（ViewModel 的 streamThrottleMs）不够——它无法感知本次解析本身的成本，
+    // 当解析比 emit 更慢时刷新会持续堆积，表现为长回答「一顿一顿」。
     val updatedContent by rememberUpdatedState(content)
     LaunchedEffect(Unit) {
         snapshotFlow { updatedContent }
             .distinctUntilChanged()
-            .mapLatest { parseMarkdown(it) }
+            .mapLatest { text ->
+                val startedAt = android.os.SystemClock.uptimeMillis()
+                val parsed = parseMarkdown(text)
+                val cost = android.os.SystemClock.uptimeMillis() - startedAt
+                // 只在「一帧内解析不完」时补偿剩余预算（已花掉的 cost 要扣除），
+                // 解析很快时完全不放慢，交给 ViewModel 的长度节流控制节奏。
+                // mapLatest 期间到达的新内容会被合并，等待不会累积。
+                if (cost >= MARKDOWN_SLOW_MS) {
+                    val remaining = cost * (MARKDOWN_COST_RATE - 1)
+                    kotlinx.coroutines.delay(kotlin.math.min(MARKDOWN_MAX_WAIT_MS, remaining))
+                }
+                parsed
+            }
             .catch { exception -> exception.printStackTrace() }
             .flowOn(Dispatchers.Default)
             .collect { setData(it) }
     }
 
     if (data.hasHtml) {
+        // 直接复用已算好的 preprocessed 与 AST：
+        // 旧实现把原始 content 再传一遍，导致 preProcess / 建树跑两次，末尾还要多一次 Jsoup
         MarkdownNew(
-            content = content,
+            preprocessed = data.preprocessed,
+            astTree = data.astTree,
             modifier = modifier,
             style = style,
             onClickCitation = onClickCitation,
@@ -779,22 +820,27 @@ private fun TableNode(node: ASTNode, content: String, modifier: Modifier = Modif
         rowNode.children.filter { it.type == GFMTokenTypes.CELL }.map { it.getTextInNode(content).trim() }
     }
 
-    // 创建表头composable列表
-    val headers = List(columnCount) { columnIndex ->
-        @Composable {
-            MarkdownBlock(
-                content = if (columnIndex < headerCells.size) headerCells[columnIndex] else "",
-            )
-        }
-    }
-
-    // 创建行数据composable列表
-    val rowComposables = rows.map { rowData ->
+    // 创建表头/行单元格 composable 列表。
+    // remember：旧实现在每次重组时重建 rows × columnCount 个 lambda（20 行 5 列 = 100 个新对象/次），
+    // 大表格在滚动与流式刷新时会产生可观测的分配压力。
+    val headers = remember(columnCount, headerCells) {
         List(columnCount) { columnIndex ->
             @Composable {
                 MarkdownBlock(
-                    content = if (columnIndex < rowData.size) rowData[columnIndex] else "",
+                    content = if (columnIndex < headerCells.size) headerCells[columnIndex] else "",
                 )
+            }
+        }
+    }
+
+    val rowComposables = remember(columnCount, rows) {
+        rows.map { rowData ->
+            List(columnCount) { columnIndex ->
+                @Composable {
+                    MarkdownBlock(
+                        content = if (columnIndex < rowData.size) rowData[columnIndex] else "",
+                    )
+                }
             }
         }
     }

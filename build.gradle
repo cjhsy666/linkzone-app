@@ -171,4 +171,7 @@ dependencies {
 
     // PDF 文档文本提取（本地 AI 附件解析；DOCX/PPTX/XLSX/EPUB 走内置 Zip+XmlPullParser 零依赖）
     implementation 'com.tom-roush:pdfbox-android:2.0.27.0'
+
+    // 纯 JVM 单元测试（src/test，不依赖设备）：凭证围栏、时间戳归一化等纯函数
+    testImplementation 'junit:junit:4.13.2'
 }

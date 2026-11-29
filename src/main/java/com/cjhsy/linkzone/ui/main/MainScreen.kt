@@ -48,6 +48,8 @@ private data class DrawerChatData(
 fun MainScreen(
     onNavigate: (String) -> Unit,
     onLoggedOut: () -> Unit,
+    /** 游客态时底部资料卡显示「登录」而不是「我的」 */
+    onLoginClick: (() -> Unit)? = null,
     viewModel: MainViewModel = koinViewModel()
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -55,6 +57,7 @@ fun MainScreen(
 
     val profile by viewModel.profile.collectAsStateWithLifecycle()
     val loggedOut by viewModel.loggedOut.collectAsStateWithLifecycle()
+    val guest by viewModel.guest.collectAsStateWithLifecycle()
 
     // ChatViewModel 提升至此层：抽屉与会话页共享同一实例。
     // 只订阅抽屉/引擎选择器所需的少量字段（distinctUntilChanged 去重），
@@ -101,6 +104,8 @@ fun MainScreen(
             ) {
                 AppDrawer(
                     profile = profile,
+                    guest = guest,
+                    onLoginClick = onLoginClick,
                     mainConv = drawerMainConv,
                     conversations = drawerConversations,
                     agents = localAgents,
@@ -178,6 +183,7 @@ fun MainScreen(
             localAgents = localAgents,
             currentIsLocal = currentIsLocal,
             currentAgentId = currentPickerAgentId,
+            guest = guest,
             onPickCloud = {
                 showEnginePicker = false
                 // 云端有且只有一个主会话：无论"新建"还是"切换"，都回到主会话

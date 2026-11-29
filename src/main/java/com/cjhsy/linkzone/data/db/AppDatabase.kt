@@ -30,7 +30,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CloudMessageEntity::class,
         LlmSshWorkspaceEntity::class,
     ],
-    version = 10,
+    version = AppDatabase.SCHEMA_VERSION,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -51,6 +51,15 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         const val DB_NAME = "linkzone.db"
+
+        /**
+         * 当前 schema 版本。
+         *
+         * 必须是**单一来源**：@Database(version=...) 与 DbSafety 的
+         * 「哪些版本有 Migration 覆盖」都读它。两处各写一个数字，
+         * 加迁移时漏改一处就会让 DbSafety 误判（该备份的没备份）。
+         */
+        const val SCHEMA_VERSION = 10
 
         /** v1 → v2：新增收藏消息表 */
         val MIGRATION_1_2 = object : Migration(1, 2) {
