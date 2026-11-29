@@ -589,8 +589,14 @@ class ChatViewModel(
             // 没登录时连一个默认智能体都不会被创建。
             runCatching { llmRepository.ensureDefaultAgent() }
 
-            // 优先用其他页面已拉取的 profile 缓存，避免启动重复请求
-            val profile = userRepository.profile.value ?: userRepository.loadProfile().getOrNull()
+            // 优先用其他页面已拉取的 profile 缓存，避免启动重复请求。
+            //
+            // 没有 token 时**绝不能发请求**：服务端会回 401，EnvelopeSupport 见到
+            // auth 错误就 markExpired()，把 sessionExpired 永久置为 true。
+            // 游客态本就没有会话，这个「失效」是伪造的——但它是全局标志，
+            // 用户随后进设置页/我的页就会看到「登录已过期」并被弹到登录页。
+            val profile = userRepository.profile.value
+                ?: if (userRepository.isLoggedIn()) userRepository.loadProfile().getOrNull() else null
             myId = profile?.linkzoneId ?: userRepository.currentUserId()
 
             if (myId.isBlank()) {

@@ -56,6 +56,22 @@ class UserRepository(
     suspend fun deactivate(): Result<Unit> =
         runUnitEnvelope(tokenHolder) { userApi.deactivate() }
 
+    /**
+     * 本地是否有登录凭证（refresh_token）。
+     *
+     * 判据与 [com.cjhsy.linkzone.ui.navigation.AppNavHost] 的 startDestination 一致。
+     *
+     * # 为什么必须有这个判断
+     *
+     * 无 token 时调 [loadProfile] 会发出一个不带 Authorization 的请求，服务端回 401；
+     * 而 [EnvelopeSupport] 的 fail 分支见到 auth 错误就 `tokenHolder.markExpired()`，
+     * 于是 `sessionExpired` 被置为 true 并**一直保持**——之后用户只要进入任何
+     * 订阅该标志的页面（设置 / 我的），就会被当成「登录已过期」踢到登录页。
+     *
+     * 游客态本来就没有会话，不该产生「会话失效」这个事实。
+     */
+    fun isLoggedIn(): Boolean = !secureStore.getRefreshToken().isNullOrEmpty()
+
     /** 当前用户 ID：优先内存缓存，其次 SecureStore 持久化（离线兜底） */
     fun currentUserId(): String =
         _profile.value?.linkzoneId?.takeIf { it.isNotBlank() }
