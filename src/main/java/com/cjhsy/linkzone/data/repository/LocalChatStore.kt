@@ -46,11 +46,14 @@ class LocalChatStore(
     private val dao get() = db.localChatDao()
 
     companion object {
-        /** 本地会话 id 前缀（判定会话归属的唯一依据，旧 bot-local- 服务器会话不算本地） */
-        const val CONV_PREFIX = "local-conv-"
+        /**
+         * 本地会话 id 前缀。真实定义在 [com.cjhsy.linkzone.core.host.HostPrefixes]，
+         * 这里只是转发——避免两处各写一个字符串字面量。
+         */
+        const val CONV_PREFIX = com.cjhsy.linkzone.core.host.HostPrefixes.LOCAL_CONV
 
         /** 本地会话 bot_id 前缀（bot-local-{agentId}） */
-        const val BOT_PREFIX = "bot-local-"
+        const val BOT_PREFIX = com.cjhsy.linkzone.core.host.HostPrefixes.LOCAL_BOT
 
         /** 每页历史条数（与服务端 loadHistory 默认一致） */
         private const val PAGE_SIZE = 50

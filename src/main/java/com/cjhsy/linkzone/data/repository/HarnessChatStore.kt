@@ -41,23 +41,43 @@ class HarnessChatStore(
 
     companion object {
         /** 会话 id 前缀（判定归属：harness 会话不是本地智能体会话） */
-        const val CONV_PREFIX = "harness-"
+        const val CONV_PREFIX = com.cjhsy.linkzone.core.host.HostPrefixes.SERVER_CONV
 
         /** bot_id 前缀（UI 图标判定用） */
-        const val BOT_PREFIX = "bot-harness-"
+        const val BOT_PREFIX = com.cjhsy.linkzone.core.host.HostPrefixes.SERVER_BOT
 
         fun isHarnessConvId(convId: String): Boolean = convId.startsWith(CONV_PREFIX)
 
-        /** 从会话 id 拆出 (agentId, 服务端 conv 名) */
+        /**
+         * 从会话 id 拆出 (agentId, 服务端 conv 名)。
+         *
+         * 委托给 [com.cjhsy.linkzone.core.host.HostRef.serverAgentIdOf]：
+         * 那边同时处理新（`:`）旧（`-`）两种格式，这里不重复实现切分规则。
+         */
         fun splitConvId(convId: String): Pair<String, String>? {
+            if (!isHarnessConvId(convId)) return null
             val rest = convId.removePrefix(CONV_PREFIX)
-            val i = rest.indexOf('-')
-            if (i <= 0 || i == rest.length - 1) return null
-            return rest.substring(0, i) to rest.substring(i + 1)
+            val colon = rest.indexOf(':')
+            if (colon > 0 && colon < rest.length - 1) {
+                return rest.substring(0, colon) to rest.substring(colon + 1)
+            }
+            // 旧格式：harness-{agentId}-{conv}。按首个 '-' 切，
+            // 与历史行为一致（含 '-' 的 agentId 会被截断，这是既有缺陷，
+            // 但不修它以免改变已存在的会话归属）。
+            val dash = rest.indexOf('-')
+            if (dash <= 0 || dash == rest.length - 1) return null
+            return rest.substring(0, dash) to rest.substring(dash + 1)
         }
 
+        /**
+         * 构造会话 id：`harness-{agentId}:{localConvId}`。
+         *
+         * 用 `:` 而不是 `-`：既有 13 个 agent 里有 4 个的 id 含 `-`
+         * （linkzone-cs / lz-butler / plugin-developer / smartedu-service），
+         * 用 `-` 会让 agentId 被错误截断。详见 HostRef.serverAgentIdOf 的注释。
+         */
         fun buildConvId(agentId: String, localConvId: String): String =
-            CONV_PREFIX + agentId + "-" + localConvId
+            CONV_PREFIX + agentId + ":" + localConvId
     }
 
     /** 该用户可用的服务端智能体（含本人创建的 + 平台公开的） */

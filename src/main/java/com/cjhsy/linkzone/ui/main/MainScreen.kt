@@ -32,6 +32,8 @@ import org.koin.androidx.compose.koinViewModel
 /** 抽屉/引擎选择器所需的会话摘要（与聊天高频状态隔离） */
 private data class DrawerChatData(
     val currentConvId: String = "",
+    /** 当前会话的 bot_id：HostRef 靠它补齐本地会话的 agentId */
+    val currentBotId: String = "",
     /** 当前本地会话绑定的智能体 id（引擎选择器高亮用；云端会话为 null） */
     val currentAgentId: String? = null,
     /** 当前本地会话绑定的智能体名称（抽屉「运行位置」栏显示用） */
@@ -73,6 +75,7 @@ fun MainScreen(
             .map {
                 DrawerChatData(
                     currentConvId = it.currentConvId,
+                    currentBotId = it.currentBotId,
                     currentAgentId = it.currentAgent?.id,
                     currentAgentName = it.currentAgent?.name.orEmpty(),
                     connected = it.connected
@@ -99,13 +102,15 @@ fun MainScreen(
     // 对话引擎选择器：抽屉「新建对话」= 新建；顶栏引擎 chip = 切换（换引擎分叉）
     var showEnginePicker by remember { mutableStateOf(false) }
     var pickerForNew by remember { mutableStateOf(true) }
-    val currentIsLocal = ChatViewModel.isLocalConvId(drawerChat.currentConvId)
-    val currentIsHarness = com.cjhsy.linkzone.data.repository.HarnessChatStore
-        .isHarnessConvId(drawerChat.currentConvId)
-    val currentHarnessAgentId = if (currentIsHarness) {
-        com.cjhsy.linkzone.data.repository.HarnessChatStore
-            .splitConvId(drawerChat.currentConvId)?.first
-    } else null
+    // 宿主判定统一走 HostRef（含 agentId 补齐）
+    val currentHost = com.cjhsy.linkzone.core.host.HostRef.of(
+        drawerChat.currentConvId,
+        drawerChat.currentBotId,
+    )
+    val currentIsLocal = currentHost?.isLocal == true
+    val currentIsHarness = currentHost?.isServer == true
+    // 服务端会话的 agentId 由 HostRef 从会话 id 解析
+    val currentHarnessAgentId = currentHost?.takeIf { it.isServer }?.id
     val currentPickerAgentId = drawerChat.currentAgentId.takeIf { currentIsLocal }
     // 当前 harness 会话对应的智能体（抽屉「运行位置」栏显示名称用）
     val currentHarnessAgent = remember(currentHarnessAgentId, serverAgents) {

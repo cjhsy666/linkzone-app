@@ -448,7 +448,7 @@ class ChatViewModel(
     /** 批准/拒绝待执行的工具调用；alwaysAllow=记住该工具为「允许」，后续不再询问 */
     fun resolveToolApproval(approved: Boolean, alwaysAllow: Boolean = false) {
         // harness 会话：审批在服务端，必须 POST 回传而不是唤醒本地挂起的工具
-        if (com.cjhsy.linkzone.data.repository.HarnessChatStore.isHarnessConvId(_state.value.currentConvId)) {
+        if (currentHost()?.isServer == true) {
             resolveHarnessApproval(approved, alwaysAllow)
             return
         }
@@ -804,7 +804,7 @@ class ChatViewModel(
     fun sendHarness(text: String): Boolean {
         val s = _state.value
         if (!s.ready || text.isBlank()) return false
-        if (!com.cjhsy.linkzone.data.repository.HarnessChatStore.isHarnessConvId(s.currentConvId)) return false
+        if (com.cjhsy.linkzone.core.host.HostRef.of(s.currentConvId)?.isServer != true) return false
         val parts = com.cjhsy.linkzone.data.repository.HarnessChatStore
             .splitConvId(s.currentConvId) ?: return false
         val (agentId, conv) = parts
@@ -860,7 +860,7 @@ class ChatViewModel(
      */
     private fun startHarnessStream() {
         val s = _state.value
-        if (!com.cjhsy.linkzone.data.repository.HarnessChatStore.isHarnessConvId(s.currentConvId)) return
+        if (com.cjhsy.linkzone.core.host.HostRef.of(s.currentConvId)?.isServer != true) return
         val (agentId, conv) = com.cjhsy.linkzone.data.repository.HarnessChatStore
             .splitConvId(s.currentConvId) ?: return
         val agentName = s.currentName
@@ -1217,7 +1217,7 @@ class ChatViewModel(
         if (conv.id != _state.value.currentConvId) settleLocalGeneration()
         // 收尾等待期间用户又点了别的会话：以最后一次点击为准，放弃本次打开
         if (token != openConvToken) return
-        if (com.cjhsy.linkzone.data.repository.HarnessChatStore.isHarnessConvId(conv.id)) {
+        if (com.cjhsy.linkzone.core.host.HostRef.of(conv.id)?.isServer == true) {
             // 服务端智能体会话：本地只存消息缓存，权威在服务端事件日志。
             _state.value = _state.value.copy(
                 currentConvId = conv.id,
@@ -1538,7 +1538,7 @@ class ChatViewModel(
         val convId = _state.value.currentConvId
         if (convId.isBlank()) return
         viewModelScope.launch {
-            if (com.cjhsy.linkzone.data.repository.HarnessChatStore.isHarnessConvId(convId)) {
+            if (com.cjhsy.linkzone.core.host.HostRef.of(convId)?.isServer == true) {
                 // 服务端智能体：本地 Room 只是缓存，SSE 回放才是权威。
                 // 这里只负责把缓存读出来（进会话秒开），后续覆盖由 startHarnessStream 完成。
                 reloadHarnessMessages(convId)
@@ -1642,7 +1642,7 @@ class ChatViewModel(
         if (content.isEmpty()) return false
         // 服务端智能体会话走 SSE：prompt + assistant/message 事件，
         // 与本地生成（providerManager）和云端（WS）都不是同一条路。
-        if (com.cjhsy.linkzone.data.repository.HarnessChatStore.isHarnessConvId(s.currentConvId)) {
+        if (currentHost()?.isServer == true) {
             return sendHarness(content)
         }
         return dispatch(listOf(Segments.text(content)), content)
@@ -3735,7 +3735,14 @@ class ChatViewModel(
 
     /** 是否服务端智能体会话（harness，SSE） */
     private fun isHarnessConv(): Boolean =
-        com.cjhsy.linkzone.data.repository.HarnessChatStore.isHarnessConvId(_state.value.currentConvId)
+        com.cjhsy.linkzone.core.host.HostRef.of(_state.value.currentConvId)?.isServer == true
+
+    /** 当前会话的宿主（三种之一；id 未知时为 null）。集中判定点。 */
+    private fun currentHost(): com.cjhsy.linkzone.core.host.HostRef? =
+        com.cjhsy.linkzone.core.host.HostRef.of(
+            _state.value.currentConvId,
+            _state.value.currentBotId,
+        )
 
     /** 当前登录用户的云端唯一主会话判定（conv-{myId}-linkzone-bot） */
     private fun isMainConv(convId: String): Boolean = isMainConvId(myId, convId)
@@ -4367,8 +4374,15 @@ class ChatViewModel(
         /** 本地会话 id 前缀（会话归属判定的唯一依据） */
         const val LOCAL_CONV_PREFIX = LocalChatStore.CONV_PREFIX
 
-        /** 是否本地会话（UI 层判定用；旧服务器 bot-local- 会话属云端，不算本地） */
-        fun isLocalConvId(convId: String): Boolean = convId.startsWith(LOCAL_CONV_PREFIX)
+        /**
+         * 是否本地会话（UI 层判定用；旧服务器 bot-local- 会话属云端，不算本地）。
+         *
+         * 委托给 [com.cjhsy.linkzone.core.host.HostRef]：宿主判定从此只有一个
+         * 实现。这个方法保留是为了不改 37 处调用点——下一步会逐批替换成
+         * `HostRef.of(convId)?.isLocal`，那时可以删掉它。
+         */
+        fun isLocalConvId(convId: String): Boolean =
+            com.cjhsy.linkzone.core.host.HostRef.of(convId)?.isLocal == true
 
         /**
          * 游客模式下的「自己」。

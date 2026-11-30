@@ -241,12 +241,15 @@ fun ChatScreen(
     }
 
     // 引擎判定：本地智能体会话（local-conv- 前缀）完全脱离服务器，不依赖连接
-    val isLocal = ChatViewModel.isLocalConvId(state.currentConvId)
-    // 服务端智能体会话（harness- 前缀）：走 SSE，同样不依赖 WS 连接状态。
-    // 两者对 UI 的诉求一致（不显示「连接已断开」红条、不显示 WS 徽标），
-    // 所以这里合并成「非云端」一个判定；需要区分渲染时再看 isHarness。
-    val isHarness = com.cjhsy.linkzone.data.repository.HarnessChatStore
-        .isHarnessConvId(state.currentConvId)
+    // 宿主判定统一走 HostRef：三种宿主（云端/服务端/本地）由此一处决定。
+    // notCloud 合并了「本地」与「服务端」——两者对 UI 的诉求一致
+    // （不显示「连接已断开」红条、不显示 WS 徽标）。
+    val host = com.cjhsy.linkzone.core.host.HostRef.of(
+        state.currentConvId,
+        state.currentBotId,
+    )
+    val isLocal = host?.isLocal == true
+    val isHarness = host?.isServer == true
     val notCloud = isLocal || isHarness
     val agent = state.currentAgent
 
