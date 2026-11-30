@@ -27,6 +27,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PhoneAndroid
+import com.cjhsy.linkzone.ui.theme.SuccessGreen
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
@@ -98,6 +100,18 @@ fun AppDrawer(
     guest: Boolean = false,
     /** 游客态点击「登录」，由导航层跳 LOGIN */
     onLoginClick: (() -> Unit)? = null,
+    /**
+     * 当前「运行位置」摘要（对应 dsh 抽屉底部的「本机 · 运行中」栏）。
+     *
+     * 三个引擎在用户心智里是「消息在哪跑」：LinkZone 服务器 / 自建服务器 /
+     * 这台手机。把这件事放在抽屉底部常驻，用户随时知道当前一轮去了哪，
+     * 而不是只能在「新建对话」时被动选择一次。
+     */
+    engineLabel: String = "本机",
+    engineState: String = "",
+    engineOnline: Boolean = false,
+    /** 点击运行位置栏 → 打开引擎选择器 */
+    onOpenEnginePicker: () -> Unit = {},
     /** 本地智能体清单（二级 tab 分组用，按 id → 名称映射） */
     agents: List<LlmAgent> = emptyList(),
     currentConvId: String,
@@ -491,6 +505,16 @@ fun AppDrawer(
             }
         }
 
+        // ---------- 运行位置栏（常驻）：消息在哪里跑 ----------
+        // 参考 dsh 抽屉底部的「本机 · 运行中 ⌄」：它把「用什么跑」当作
+        // 一个持续可见的状态，而不是一次性选择。点它才弹出引擎选择器。
+        RunLocationBar(
+            label = engineLabel,
+            stateText = engineState,
+            online = engineOnline,
+            onClick = onOpenEnginePicker
+        )
+
         // ---------- 底部资料卡（点头像/昵称进入「我的」，右上角设置图标进入设置） ----------
         // 游客态：资料卡改成「登录」入口，右侧仍是设置（模型/工具配置在那里）。
         if (guest) {
@@ -506,6 +530,89 @@ fun AppDrawer(
                 onSettings = { onNavigate("settings") }
             )
         }
+    }
+}
+
+/**
+ * 运行位置栏：常驻在抽屉底部，显示「消息在哪跑」+ 点击切换。
+ *
+ * 形态参考 dsh 的「本机 · 运行中 ⌄」：
+ *   · 左侧圆形图标 = 当前位置的类型（手机 / 服务器）
+ *   · 中间两行 = 名称 + 状态（在线/离线/需登录）
+ *   · 右侧 chevron = 可点，展开选择器
+ *
+ * 为什么不用普通按钮：这栏是**状态指示**而不只是入口。用户随时可能
+ * 想知道「我刚才那句话发给谁了」——那不该只有点开才看得到。
+ */
+@Composable
+private fun RunLocationBar(
+    label: String,
+    stateText: String,
+    online: Boolean,
+    onClick: () -> Unit
+) {
+    HorizontalDivider(
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.PhoneAndroid,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(17.dp)
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (stateText.isNotBlank()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (online) SuccessGreen
+                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                            )
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = stateText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        Icon(
+            imageVector = Icons.Filled.KeyboardArrowDown,
+            contentDescription = "切换运行位置",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
 

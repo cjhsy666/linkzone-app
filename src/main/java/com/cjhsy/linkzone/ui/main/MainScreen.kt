@@ -34,6 +34,8 @@ private data class DrawerChatData(
     val currentConvId: String = "",
     /** 当前本地会话绑定的智能体 id（引擎选择器高亮用；云端会话为 null） */
     val currentAgentId: String? = null,
+    /** 当前本地会话绑定的智能体名称（抽屉「运行位置」栏显示用） */
+    val currentAgentName: String = "",
     val connected: Boolean = false
 )
 
@@ -68,7 +70,14 @@ fun MainScreen(
     val drawerConversations by chatViewModel.localConversations.collectAsStateWithLifecycle()
     val drawerChat by remember(chatViewModel) {
         chatViewModel.state
-            .map { DrawerChatData(it.currentConvId, it.currentAgent?.id, it.connected) }
+            .map {
+                DrawerChatData(
+                    currentConvId = it.currentConvId,
+                    currentAgentId = it.currentAgent?.id,
+                    currentAgentName = it.currentAgent?.name.orEmpty(),
+                    connected = it.connected
+                )
+            }
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(DrawerChatData())
     val localAgents by chatViewModel.localAgents.collectAsStateWithLifecycle()
@@ -98,6 +107,10 @@ fun MainScreen(
             .splitConvId(drawerChat.currentConvId)?.first
     } else null
     val currentPickerAgentId = drawerChat.currentAgentId.takeIf { currentIsLocal }
+    // 当前 harness 会话对应的智能体（抽屉「运行位置」栏显示名称用）
+    val currentHarnessAgent = remember(currentHarnessAgentId, serverAgents) {
+        serverAgents.firstOrNull { it.id == currentHarnessAgentId }
+    }
 
     LaunchedEffect(loggedOut) {
         if (loggedOut) onLoggedOut()
@@ -117,6 +130,32 @@ fun MainScreen(
                     profile = profile,
                     guest = guest,
                     onLoginClick = onLoginClick,
+                    // 运行位置栏：当前会话的引擎 → 名称 + 状态
+                    engineLabel = when {
+                        currentIsHarness -> currentHarnessAgent?.name?.ifBlank { "服务端智能体" } ?: "服务端智能体"
+                        currentIsLocal -> drawerChat.currentAgentName.ifBlank { "本地智能体" }
+                        guest -> "本机"
+                        else -> "LinkZone 云端"
+                    },
+                    engineState = when {
+                        guest -> "未登录 · 仅本地可用"
+                        currentIsHarness -> "服务端 · SSE"
+                        currentIsLocal -> "本机 · 直连 AI"
+                        else -> if (drawerChat.connected) "已连接" else "未连接"
+                    },
+                    engineOnline = when {
+                        guest -> false
+                        currentIsHarness -> true
+                        currentIsLocal -> true
+                        else -> drawerChat.connected
+                    },
+                    onOpenEnginePicker = {
+                        scope.launch {
+                            drawerState.close()
+                            pickerForNew = false
+                            showEnginePicker = true
+                        }
+                    },
                     mainConv = drawerMainConv,
                     conversations = drawerConversations,
                     agents = localAgents,
@@ -195,6 +234,10 @@ fun MainScreen(
             currentIsLocal = currentIsLocal,
             currentAgentId = currentPickerAgentId,
             guest = guest,
+            onRequestLogin = {
+                showEnginePicker = false
+                onLoginClick?.invoke()
+            },
             serverAgents = serverAgents,
             currentIsHarness = currentIsHarness,
             currentHarnessAgentId = currentHarnessAgentId,

@@ -53,12 +53,17 @@ fun EnginePickerSheet(
     /** 当前本地会话绑定的 agent id（高亮用） */
     currentAgentId: String? = null,
     /**
-     * 游客态：隐藏「LinkZone 云端对话」入口。
+     * 游客态（未登录）。
      *
-     * 没有账号就没有云端主会话，留着这一项只会让用户点了看到
-     * 「云端对话需要登录后使用」——那本该是界面上就不该出现的东西。
+     * 注意：**不隐藏**云端与 harness 入口，而是渲染成锁定态。
+     *
+     * 这个取舍参考 dsh 的「切换主机」：它把「本机 / 远程」两个选项都列出来，
+     * 连不上就显示状态而不是消失。隐藏会让新用户根本不知道 App 还有
+     * 服务端引擎——而那正是本产品的差异点（服务端工具、跨设备记忆、审批）。
      */
     guest: Boolean = false,
+    /** 游客态点了「需要登录」的引擎 → 导航层跳登录页 */
+    onRequestLogin: () -> Unit = {},
     /**
      * 服务端智能体列表（harness）。
      *
@@ -98,80 +103,83 @@ fun EnginePickerSheet(
                 modifier = Modifier.padding(start = 4.dp, bottom = 10.dp)
             )
 
-            // ---------- 云端入口（游客态隐藏：没有账号就没有云端主会话） ----------
-            if (!guest) {
-                EngineRow(
-                    title = "LinkZone 云端对话",
-                    subtitle = "唯一云端对话 · 服务端代理",
-                    selected = !currentIsLocal,
-                    onClick = onPickCloud,
-                    leading = {
-                        EngineIcon {
-                            Icon(
-                                imageVector = Icons.Filled.Cloud,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+            // ---------- 入口 1：云端对话 ----------
+            // 走 LinkZone 适配器的 IM 管线，消息由框架内的插件/智能体处理。
+            EngineRow(
+                title = "LinkZone 云端对话",
+                subtitle = "唯一云端对话 · 服务端代理",
+                selected = !currentIsLocal && !currentIsHarness,
+                locked = guest,
+                onClick = if (guest) onRequestLogin else onPickCloud,
+                leading = {
+                    EngineIcon {
+                        Icon(
+                            imageVector = Icons.Filled.Cloud,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
-                )
-            }
+                }
+            )
 
-            // ---------- 服务端智能体分组（harness，登录后可用） ----------
+            // ---------- 入口 2：服务端智能体（harness 直连） ----------
             //
             // 与下面的「本地智能体」并列，但性质不同：
             //   · 本地：API key 在你手机上，消息不出设备
             //   · 服务端：由框架执行，能调服务端工具/记忆/审批
             // 所以分成两组而不是塞在一起——用户选之前应该知道数据去了哪。
-            if (!guest) {
-                Text(
-                    text = "服务端智能体 · 由框架执行",
-                    style = MaterialTheme.typography.labelMedium,
+            Text(
+                text = "服务端智能体 · 由框架执行（SSE 直连）",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp)
+            )
+            when {
+                guest -> Text(
+                    text = "登录后可用 · 需要 LinkZone 账号 Token",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp)
+                    modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
                 )
-                if (serverAgents.isEmpty()) {
-                    Text(
-                        text = "没有可用的服务端智能体（需管理员设为公开，或自己创建）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.heightIn(max = 200.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(serverAgents, key = { it.id }) { agent ->
-                            EngineRow(
-                                title = agent.name.ifBlank { "未命名智能体" },
-                                subtitle = buildString {
-                                    append(agent.model.ifBlank { "默认模型" })
-                                    if (agent.isPublic) append(" · 公开")
-                                    if (agent.ownerId.isNotBlank()) append(" · 我创建的")
-                                },
-                                selected = currentIsHarness && agent.id == currentHarnessAgentId,
-                                onClick = { onPickServer(agent) },
-                                leading = {
-                                    EngineIcon {
-                                        Icon(
-                                            imageVector = Icons.Filled.Cloud,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.tertiary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
+                serverAgents.isEmpty() -> Text(
+                    text = "没有可用的服务端智能体（需管理员设为公开，或自己创建）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
+                )
+                else -> LazyColumn(
+                    modifier = Modifier.heightIn(max = 200.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(serverAgents, key = { it.id }) { agent ->
+                        EngineRow(
+                            title = agent.name.ifBlank { "未命名智能体" },
+                            subtitle = buildString {
+                                append(agent.model.ifBlank { "默认模型" })
+                                if (agent.isPublic) append(" · 公开")
+                                if (agent.ownerId.isNotBlank()) append(" · 我创建的")
+                            },
+                            selected = currentIsHarness && agent.id == currentHarnessAgentId,
+                            onClick = { onPickServer(agent) },
+                            leading = {
+                                EngineIcon {
+                                    Icon(
+                                        imageVector = Icons.Filled.Cloud,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.tertiary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
-                            )
-                        }
+                            }
+                        )
                     }
                 }
             }
 
-            // ---------- 本地智能体分组 ----------
+            // ---------- 入口 3：本地智能体（无需登录，始终可用） ----------
             Text(
-                text = "本地智能体 · 直连 AI 服务商",
+                text = "本地智能体 · 直连 AI 服务商（无需登录）",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp)
@@ -255,6 +263,8 @@ private fun EngineRow(
     subtitle: String,
     selected: Boolean,
     onClick: () -> Unit,
+    /** 需要登录才能使用：整行变淡 + 右侧「需登录」徽标 */
+    locked: Boolean = false,
     leading: @Composable () -> Unit
 ) {
     Row(
@@ -276,7 +286,9 @@ private fun EngineRow(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                color = if (locked) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                else if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
