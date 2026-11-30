@@ -30,7 +30,10 @@ class DbSafetyTest {
 
     /** 造一个只有文件头的假 SQLite 文件（user_version 在偏移 60） */
     private fun fakeDbFile(version: Int, magic: String = "SQLite format 3\u0000"): File {
-        val f = temp.newFile("linkzone.db")
+        // 必须每次给唯一文件名：JUnit 的 TemporaryFolder 在同一测试方法里
+        // 对同名文件第二次 newFile 会抛 IOException（文件已存在）。
+        // 原先这里固定 "linkzone.db"，导致一个方法里连调三次时第二次就炸。
+        val f = temp.newFile("db-$version-${System.nanoTime()}.db")
         RandomAccessFile(f, "rw").use { raf ->
             raf.write(magic.toByteArray(Charsets.US_ASCII))
             // 补零到偏移 60
