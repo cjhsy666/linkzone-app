@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  网络安全策略。
+
+  ## 为什么不能全局禁止明文
+
+  LinkZone 是自托管框架：用户把服务端部署在自己的服务器/NAS/内网 IP 上
+  （配置里 system.server.external_url 可能是 http://192.168.1.5:8080）。
+  全局 cleartextTrafficPermitted="false" 会让自建部署**完全不可用**——
+  这些地址不可能预先列入白名单。
+
+  所以基线策略是「允许明文」，凭证边界靠应用层的 EngineUrl 围栏保证：
+  只有与 BASE_URL 同 scheme + 同 authority 的请求才附带 Bearer token。
+  即「明文可以做，但凭证不会被送到别处」。
+
+  ## 这里真正堵的是什么
+
+  已知的公网 AI 服务商（下面 domain-config 列出的）**必须走 https**。
+  理由：用户在「AI 模型服务」里手填 baseUrl 时极易把 https 写成 http，
+  而这类请求携带的是 apiKey（通常绑定信用卡）。系统层直接拒绝明文，
+  比在 UI 上做输入校验更可靠——它不依赖任何一个界面的实现。
+
+  新增 provider preset 时，域名应同步加到这里。
+-->
+<network-security-config>
+
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+
+    <!-- 公网 AI 服务商：禁止明文。手误配成 http 会立即失败而不是静默泄漏 key。 -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">api.openai.com</domain>
+        <domain includeSubdomains="true">api.anthropic.com</domain>
+        <domain includeSubdomains="true">generativelanguage.googleapis.com</domain>
+        <domain includeSubdomains="true">aiplatform.googleapis.com</domain>
+        <domain includeSubdomains="true">openrouter.ai</domain>
+        <domain includeSubdomains="true">api.deepseek.com</domain>
+        <domain includeSubdomains="true">api.moonshot.cn</domain>
+        <domain includeSubdomains="true">api.siliconflow.cn</domain>
+        <domain includeSubdomains="true">open.bigmodel.cn</domain>
+        <domain includeSubdomains="true">dashscope.aliyuncs.com</domain>
+        <domain includeSubdomains="true">api.minimax.chat</domain>
+    </domain-config>
+
+</network-security-config>

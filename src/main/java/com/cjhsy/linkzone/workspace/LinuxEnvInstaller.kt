@@ -30,13 +30,7 @@ object LinuxEnvInstaller {
 
     /** 当前系统架构对应的 Alpine minirootfs 地址（按可达性排序，逐个尝试） */
     fun defaultRootfsUrls(): List<String> {
-        val arch = when {
-            Build.SUPPORTED_ABIS.any { it == "arm64-v8a" } -> "aarch64"
-            Build.SUPPORTED_ABIS.any { it == "x86_64" } -> "x86_64"
-            Build.SUPPORTED_ABIS.any { it == "armeabi-v7a" || it == "armeabi" } -> "armhf"
-            Build.SUPPORTED_ABIS.any { it == "x86" } -> "x86"
-            else -> "aarch64"
-        }
+        val arch = currentArch()
         // 国内网络访问官方 CDN 经常被截断/劫持，国内镜像放前面
         return listOf(
             "https://mirrors.aliyun.com/alpine/v3.24/releases/$arch/" +
@@ -47,6 +41,42 @@ object LinuxEnvInstaller {
                 "alpine-minirootfs-3.24.0-$arch.tar.gz",
         )
     }
+
+    /** 当前 ABI 对应的 Alpine 架构名（rootfs 地址与校验值都按它索引） */
+    private fun currentArch(): String = when {
+        Build.SUPPORTED_ABIS.any { it == "arm64-v8a" } -> "aarch64"
+        Build.SUPPORTED_ABIS.any { it == "x86_64" } -> "x86_64"
+        Build.SUPPORTED_ABIS.any { it == "armeabi-v7a" || it == "armeabi" } -> "armhf"
+        Build.SUPPORTED_ABIS.any { it == "x86" } -> "x86"
+        else -> "aarch64"
+    }
+
+    /**
+     * 各架构 rootfs 的 SHA-256，取自 Alpine 官方 `.sha256` 文件。
+     *
+     * # 为什么必须有这一张表
+     *
+     * 这份 rootfs 会被解压进 PRoot 并以 root 身份执行里面的 /bin/sh ——
+     * 镜像源被劫持或投毒就是设备上的任意代码执行。HTTPS 只保证「到镜像站
+     * 那一段」不被篡改，镜像站本身仍是信任点（国内镜像尤其如此）。
+     *
+     * 内容哈希把信任锚从「镜像站」挪到「这里硬编码的常量」：镜像站再怎么
+     * 出问题，只要产出的字节与官方不一致就会被拒。
+     *
+     * 版本升级（3.24.0 → 更晚）时必须同步更新这张表，否则安装会失败——
+     * 这是刻意的：宁可装不上，也不能装一个校验不了的东西。
+     */
+    // internal 而非 private：测试要断言「表覆盖了全部支持的架构、值形状合法」。
+    // 这类契约测试的价值就在于它能独立于「安装流程」检查数据本身。
+    internal val ROOTFS_SHA256: Map<String, String> = mapOf(
+        "x86_64" to "de9a11c0e0e7e9c94db3ed8af7b450eafc0b13687bd7e9199d55050f20aa0a89",
+        "aarch64" to "4b8cd66a6688b2a87276c39843ed89c3a06d9534fc6a5823c586aff2696c1f2a",
+        "armhf" to "9ba5681ecfb82d37f53d0c14be3807ec49659c606b1bf9cd18331584b68b3309",
+        "x86" to "e1945f6e4192da590eb99f541270396efd430042a50a30b39070ea2d30c86248",
+    )
+
+    /** 当前架构期望的 rootfs 哈希；未知架构返回 null（调用方拒绝安装） */
+    fun expectedRootfsSha256(): String? = ROOTFS_SHA256[currentArch()]
 
     fun defaultRootfsUrl(): String = defaultRootfsUrls().first()
 
@@ -133,6 +163,10 @@ object LinuxEnvInstaller {
                         onProgress(InstallProgress(3 + percent * 57 / 100, "正在下载 rootfs… $percent%"))
                     }
                     validateArchive(archive)
+                    // 内容校验：validateArchive 只看魔数（能防「把 HTML 错误页存成 tar.gz」），
+                    // 但防不住一个格式完全合法、内容被替换过的归档。后者才是真正的
+                    // 代码执行风险源 —— 解压后会被 proot 执行。
+                    verifySha256(archive)
                     downloaded = true
                     break
                 } catch (e: Exception) {
@@ -222,6 +256,37 @@ object LinuxEnvInstaller {
     }
 
     /** 解压前先做格式体检：被劫持成 HTML 错误页时能给出明确提示而不是解出一堆垃圾 */
+    /**
+     * 校验下载文件的 SHA-256。
+     *
+     * 失败即抛异常，由外层 candidate 循环换下一个镜像重试——
+     * 单个镜像被投毒不该让整个安装失败，但**绝不能**在全部候选都校验
+     * 失败时继续解压：宁可装不上。
+     *
+     * 未知架构（表里没有）直接拒绝，不降级为「跳过校验」。
+     */
+    private fun verifySha256(file: File) {
+        val expected = expectedRootfsSha256()
+            ?: error("当前架构（${currentArch()}）没有内置 rootfs 校验值，拒绝安装")
+        val actual = java.security.MessageDigest.getInstance("SHA-256").run {
+            file.inputStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    update(buf, 0, n)
+                }
+            }
+            digest().joinToString("") { "%02x".format(it) }
+        }
+        if (!actual.equals(expected, ignoreCase = true)) {
+            error(
+                "rootfs 校验失败（镜像可能被篡改）：期望 ${expected.take(16)}…，" +
+                    "实际 ${actual.take(16)}…"
+            )
+        }
+    }
+
     private fun validateArchive(file: File) {
         val magic = ByteArray(4)
         FileInputStream(file).use { it.read(magic) }
