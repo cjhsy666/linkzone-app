@@ -160,6 +160,14 @@ data class HarnessUsage(
 object HarnessEventKind {
     const val USER_MESSAGE = "user/message"
     const val ASSISTANT_MESSAGE = "assistant/message"
+    /**
+     * 流式增量（seq=0，不落盘）。
+     *
+     * 服务端「只推不落盘」：日志只记完整事实，增量是 UI 暂态。
+     * 所以断线重连后这些 chunk 不会再回来——客户端必须容忍
+     * 「先看到半截流式文本，重连后直接出现完整 assistant/message」。
+     */
+    const val ASSISTANT_CHUNK = "assistant/chunk"
     const val TOOL_CALL = "tool/call"
     const val TOOL_RESULT = "tool/result"
     const val APPROVAL_ASKED = "approval/asked"

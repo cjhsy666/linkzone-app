@@ -113,14 +113,19 @@ class HarnessChatStore(
      *   · user/message      → 用户气泡
      *   · assistant/message → AI 气泡（含 usage）
      *
-     * 工具调用（tool/call、tool/result）暂不落库——它们属于"推理过程"，
-     * 落库会让历史变长且难以压缩。审批（approval/asked）走界面即时弹窗，
-     * 不进历史。这些在后续版本再决定是否折叠展示。
+     * 工具调用（tool/call、tool/result）由 [buildStreaming] 在流式期间累积，
+     * 最终随 assistant/message 一起落库成 tool 段（折叠卡片）。
+     * 审批（approval/asked）走界面即时弹窗，不进历史。
      *
      * 幂等：同 seq 的事件重复到达（SSE 回放 + 实时可能有重叠）时，
      * 用 `seq` 派生的稳定 id 覆盖，不会产生两条。
      */
-    suspend fun ingest(convId: String, agentName: String, e: HarnessEvent) {
+    suspend fun ingest(
+        convId: String,
+        agentName: String,
+        e: HarnessEvent,
+        tools: List<ToolTrace> = emptyList(),
+    ) {
         when (e.kind) {
             HarnessEventKind.USER_MESSAGE -> {
                 if (e.text.isBlank()) return
@@ -140,19 +145,23 @@ class HarnessChatStore(
             }
 
             HarnessEventKind.ASSISTANT_MESSAGE -> {
-                if (e.text.isBlank()) return
+                if (e.text.isBlank() && tools.isEmpty()) return
+                val segs = buildList {
+                    if (e.reasoning.isNotBlank()) {
+                        add(com.cjhsy.linkzone.data.model.Segments.thinking(e.reasoning))
+                    }
+                    addAll(tools.toSegments())
+                    if (e.text.isNotBlank()) {
+                        add(com.cjhsy.linkzone.data.model.Segments.markdown(e.text))
+                    }
+                }
                 local.insertMessage(
                     com.cjhsy.linkzone.data.model.MessageItem(
                         id = msgId(convId, e.seq),
                         convId = convId,
                         senderId = BOT_PREFIX + agentName,
                         senderName = agentName,
-                        segments = buildList {
-                            if (e.reasoning.isNotBlank()) {
-                                add(com.cjhsy.linkzone.data.model.Segments.thinking(e.reasoning))
-                            }
-                            add(com.cjhsy.linkzone.data.model.Segments.markdown(e.text))
-                        },
+                        segments = segs,
                         content = e.text,
                         isSelf = false,
                         timestamp = e.time * 1000,
@@ -163,6 +172,85 @@ class HarnessChatStore(
         }
     }
 
+    /**
+     * 构造「流式中」气泡（不落库）。
+     *
+     * 为什么独立构造而不复用 [ingest]：chunk 的 seq 恒为 0，
+     * 用 seq 派生 id 会得到 `$convId-0` 这种固定 id，与最终
+     * assistant/message 的 id 不同却会在多个 chunk 间互相覆盖——
+     * 那正是我们要的（同一条气泡持续更新），但绝不能被写进 Room，
+     * 否则历史里会出现一条「永远半截」的消息。
+     *
+     * 所以它只进 [ChatUiState.messages]（内存），落库只发生在最终消息。
+     */
+    fun buildStreaming(
+        convId: String,
+        agentName: String,
+        text: String,
+        reasoning: String,
+        tools: List<ToolTrace>,
+        timestamp: Long,
+    ): com.cjhsy.linkzone.data.model.MessageItem {
+        val segs = buildList {
+            if (reasoning.isNotBlank()) {
+                add(com.cjhsy.linkzone.data.model.Segments.thinking(reasoning))
+            }
+            addAll(tools.toSegments())
+            if (text.isNotBlank()) {
+                add(com.cjhsy.linkzone.data.model.Segments.markdown(text))
+            }
+        }
+        return com.cjhsy.linkzone.data.model.MessageItem(
+            id = streamingId(convId),
+            convId = convId,
+            senderId = BOT_PREFIX + agentName,
+            senderName = agentName,
+            segments = segs,
+            content = text,
+            isSelf = false,
+            timestamp = timestamp,
+        )
+    }
+
+    /** 流式气泡的固定 id（同一会话内唯一，切换后仍在原地更新） */
+    fun streamingId(convId: String): String = "$convId-streaming"
+
     /** 消息 id：seq 在单个会话内单调唯一，因此可作稳定 id */
     private fun msgId(convId: String, seq: Long): String = "$convId-$seq"
+
+    private fun List<ToolTrace>.toSegments(): List<com.cjhsy.linkzone.data.model.MessageSegment> =
+        map { t ->
+            // 输入/输出截断到与本地生成一致的量级：工具输出可能是几 MB 的
+            // 文件内容或 curl 响应，完整存进 Room 会让历史页加载变慢。
+            val input = if (t.input.length > ToolTrace.INPUT_MAX) {
+                t.input.take(ToolTrace.INPUT_MAX) + "…(已截断)"
+            } else t.input
+            val output = if (t.output.length > ToolTrace.OUTPUT_MAX) {
+                t.output.take(ToolTrace.OUTPUT_MAX) + "\n…(输出过长已截断)"
+            } else t.output
+            com.cjhsy.linkzone.data.model.Segments.tool(
+                callId = t.callId, name = t.name, input = input, output = output, ok = t.ok,
+            )
+        }
+}
+
+/**
+ * 流式期间累积的一次工具调用。
+ *
+ * 生命周期与「一轮」对齐：tool/call 创建，tool/result 补上输出，
+ * 最终 assistant/message 到达时随消息一起落库。
+ */
+data class ToolTrace(
+    val callId: String,
+    val name: String,
+    val input: String = "",
+    val output: String = "",
+    val ok: Boolean = true,
+) {
+    companion object {
+        /** 单次工具输入保留上限（字符） */
+        const val INPUT_MAX = 1000
+        /** 单次工具输出保留上限（字符） */
+        const val OUTPUT_MAX = 2000
+    }
 }

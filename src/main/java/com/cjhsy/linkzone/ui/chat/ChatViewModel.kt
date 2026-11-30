@@ -447,12 +447,41 @@ class ChatViewModel(
 
     /** 批准/拒绝待执行的工具调用；alwaysAllow=记住该工具为「允许」，后续不再询问 */
     fun resolveToolApproval(approved: Boolean, alwaysAllow: Boolean = false) {
+        // harness 会话：审批在服务端，必须 POST 回传而不是唤醒本地挂起的工具
+        if (com.cjhsy.linkzone.data.repository.HarnessChatStore.isHarnessConvId(_state.value.currentConvId)) {
+            resolveHarnessApproval(approved, alwaysAllow)
+            return
+        }
         if (approved && alwaysAllow) {
             _state.value.toolApproval?.toolName?.let {
                 toolPermissions.set(it, ToolPermission.Allow)
             }
         }
         pendingToolApproval?.complete(approved)
+    }
+
+    /**
+     * 回答一次服务端工具的审批请求。
+     *
+     * `alwaysAllow` 映射到 scope=session：服务端会记住「本会话内同名工具不再询问」。
+     * 批准后服务端从事件日志续跑（[brain.Decide]），正文继续走同一条 SSE。
+     */
+    private fun resolveHarnessApproval(approved: Boolean, alwaysAllow: Boolean) {
+        val req = _state.value.toolApproval ?: return
+        val (agentId, conv) = com.cjhsy.linkzone.data.repository.HarnessChatStore
+            .splitConvId(_state.value.currentConvId) ?: return
+        _state.value = _state.value.copy(toolApproval = null, generating = true)
+        viewModelScope.launch {
+            val outcome = if (approved) "allowed-once" else "rejected"
+            val scope = if (approved && alwaysAllow) "session" else "once"
+            val env = harnessStore.approve(agentId, conv, req.toolCallId, outcome, scope)
+            if (!env.isSuccess) {
+                _state.value = _state.value.copy(
+                    error = env.message ?: "审批提交失败",
+                    generating = false,
+                )
+            }
+        }
     }
 
     /** 工具入参 → 审批卡片的一句话摘要（命令/路径等关键参数）；解析失败回退原始入参截断 */
@@ -794,13 +823,16 @@ class ChatViewModel(
             timestamp = now * 1000,
         )
         appendMessage(msg)
-        _state.value = _state.value.copy(error = null)
+        _state.value = _state.value.copy(error = null, generating = true)
         viewModelScope.launch { localStore.insertMessage(msg); localStore.touch(s.currentConvId, text.take(40), now * 1000) }
 
         viewModelScope.launch {
             val env = harnessStore.prompt(agentId, conv, text, emptyList())
             if (!env.isSuccess) {
-                _state.value = _state.value.copy(error = env.message ?: "发送失败")
+                _state.value = _state.value.copy(
+                    error = env.message ?: "发送失败",
+                    generating = false,
+                )
             }
         }
         return true
@@ -816,9 +848,15 @@ class ChatViewModel(
      * 回放几页就够（服务端一次最多 20 页 × 200 条）；本地 Room 只是缓存，
      * 用 seq 派生 id 幂等覆盖，重复回放不会产生重复气泡。
      *
-     * 不做自动重连：harness 的断线场景（切后台、网络切换）由
-     * `onStart` 时的 [startHarnessStream] 再触发一次即可，
-     * 复杂退避逻辑收益不抵复杂度。
+     * # 三类事件的渲染策略
+     *
+     * - **落盘事件**（user/assistant/tool/result）→ 写 Room，刷新列表。
+     * - **chunk**（seq=0，不落盘）→ 只更新内存里的「流式中气泡」。
+     *   服务端明确「chunk 只推不落盘」，所以断连后这些不会再回来；
+     *   重连时会直接收到完整的 assistant/message，用 seq 派生 id 落库，
+     *   流式气泡随之被真实消息替换（[streamingId] 与 [msgId] 不同，
+     *   所以要在拿到最终消息时主动移除流式气泡）。
+     * - **approval/asked** → 弹审批卡，用户点击后 POST 回服务端。
      */
     private fun startHarnessStream() {
         val s = _state.value
@@ -826,28 +864,140 @@ class ChatViewModel(
         val (agentId, conv) = com.cjhsy.linkzone.data.repository.HarnessChatStore
             .splitConvId(s.currentConvId) ?: return
         val agentName = s.currentName
-        harnessJob?.cancel()
         val convId = s.currentConvId
+        harnessJob?.cancel()
+
+        // 流式累积器：本轮（turn）内的文本/思考/工具/审批，跨事件共享
+        var streamText = StringBuilder()
+        var streamReasoning = StringBuilder()
+        var streamTools = mutableListOf<com.cjhsy.linkzone.data.repository.ToolTrace>()
+        var streamStartTs = 0L
 
         harnessJob = viewModelScope.launch {
             harnessStore.events(agentId, conv, from = 0L).collect { ev ->
+                if (_state.value.currentConvId != convId) return@collect
                 when (ev) {
                     is com.cjhsy.linkzone.data.remote.HarnessStreamEvent.Event -> {
-                        harnessStore.ingest(convId, agentName, ev.event)
-                        // 收到任何落库事件后刷新当前消息列表
-                        if (_state.value.currentConvId == convId) reloadHarnessMessages(convId)
+                        val e = ev.event
+                        when (e.kind) {
+                            com.cjhsy.linkzone.data.remote.HarnessEventKind.ASSISTANT_CHUNK -> {
+                                // seq=0：不落库，只更新内存气泡
+                                if (streamStartTs == 0L) streamStartTs = System.currentTimeMillis() * 1000
+                                streamText.append(e.text)
+                                streamReasoning.append(e.reasoning)
+                                showStreamingBubble(convId, agentName, streamText, streamReasoning, streamTools, streamStartTs)
+                            }
+
+                            com.cjhsy.linkzone.data.remote.HarnessEventKind.TOOL_CALL -> {
+                                e.calls.forEach { c ->
+                                    if (streamTools.none { it.callId == c.id }) {
+                                        streamTools.add(
+                                            com.cjhsy.linkzone.data.repository.ToolTrace(
+                                                callId = c.id, name = c.name, input = c.input,
+                                            )
+                                        )
+                                    }
+                                }
+                                if (streamStartTs == 0L) streamStartTs = System.currentTimeMillis() * 1000
+                                showStreamingBubble(convId, agentName, streamText, streamReasoning, streamTools, streamStartTs)
+                            }
+
+                            com.cjhsy.linkzone.data.remote.HarnessEventKind.TOOL_RESULT -> {
+                                val idx = streamTools.indexOfFirst { it.callId == e.toolCallId }
+                                if (idx >= 0) {
+                                    streamTools[idx] = streamTools[idx].copy(
+                                        output = e.output,
+                                        ok = e.state != "failed" && e.state != "denied",
+                                    )
+                                }
+                                showStreamingBubble(convId, agentName, streamText, streamReasoning, streamTools, streamStartTs)
+                            }
+
+                            com.cjhsy.linkzone.data.remote.HarnessEventKind.APPROVAL_ASKED -> {
+                                // 审批卡挂在界面上，不进历史。带上 approvalId 供回传。
+                                _state.value = _state.value.copy(
+                                    toolApproval = ToolApprovalRequest(
+                                        toolCallId = e.approvalId,
+                                        toolName = e.toolName.ifBlank { "工具调用" },
+                                        summary = e.reason.ifBlank { e.input.take(120) },
+                                        input = e.input,
+                                    )
+                                )
+                            }
+
+                            com.cjhsy.linkzone.data.remote.HarnessEventKind.APPROVAL_DECIDED -> {
+                                _state.value = _state.value.copy(toolApproval = null)
+                            }
+
+                            else -> {
+                                // user/message、assistant/message、turn/interrupted 等：落库
+                                harnessStore.ingest(convId, agentName, e, streamTools.toList())
+                                if (e.kind == com.cjhsy.linkzone.data.remote.HarnessEventKind.ASSISTANT_MESSAGE ||
+                                    e.kind == com.cjhsy.linkzone.data.remote.HarnessEventKind.TURN_INTERRUPTED
+                                ) {
+                                    // 本轮结束：清空累积器，移除临时流式气泡
+                                    streamText = StringBuilder()
+                                    streamReasoning = StringBuilder()
+                                    streamTools = mutableListOf()
+                                    streamStartTs = 0L
+                                    clearStreamingBubble()
+                                }
+                                reloadHarnessMessages(convId)
+                            }
+                        }
                     }
+
+                    is com.cjhsy.linkzone.data.remote.HarnessStreamEvent.Ready -> {
+                        // 回放结束：若服务端 head 为 0，说明这是全新会话，无历史可显
+                        if ((_state.value.currentConvId == convId) && _state.value.messages.isEmpty()) {
+                            _state.value = _state.value.copy(loading = false)
+                        }
+                    }
+
                     is com.cjhsy.linkzone.data.remote.HarnessStreamEvent.Failed -> {
                         if (_state.value.currentConvId == convId) {
                             _state.value = _state.value.copy(
-                                error = ev.message ?: "服务端智能体连接中断"
+                                error = ev.message ?: "服务端智能体连接中断",
+                                generating = false,
                             )
                         }
                     }
-                    else -> Unit // Ready / Status / ApprovalRaw / Closed：暂不处理
+
+                    is com.cjhsy.linkzone.data.remote.HarnessStreamEvent.Closed -> Unit
+                    is com.cjhsy.linkzone.data.remote.HarnessStreamEvent.Status -> Unit
+                    is com.cjhsy.linkzone.data.remote.HarnessStreamEvent.ApprovalRaw -> Unit
                 }
             }
         }
+    }
+
+    /** 把流式累积内容渲染成一条临时气泡（不落库，替换同 id 的旧值） */
+    private fun showStreamingBubble(
+        convId: String,
+        agentName: String,
+        text: StringBuilder,
+        reasoning: StringBuilder,
+        tools: List<com.cjhsy.linkzone.data.repository.ToolTrace>,
+        timestamp: Long,
+    ) {
+        if (_state.value.currentConvId != convId) return
+        val bubble = harnessStore.buildStreaming(
+            convId = convId,
+            agentName = agentName,
+            text = text.toString(),
+            reasoning = reasoning.toString(),
+            tools = tools,
+            timestamp = if (timestamp > 0) timestamp else System.currentTimeMillis() * 1000,
+        )
+        val id = bubble.id
+        val list = _state.value.messages.filterNot { it.id == id } + bubble
+        _state.value = _state.value.copy(messages = list, generating = true)
+    }
+
+    private fun clearStreamingBubble() {
+        val id = harnessStore.streamingId(_state.value.currentConvId)
+        val list = _state.value.messages.filterNot { it.id == id }
+        _state.value = _state.value.copy(messages = list, generating = false)
     }
 
     private suspend fun reloadHarnessMessages(convId: String) {
