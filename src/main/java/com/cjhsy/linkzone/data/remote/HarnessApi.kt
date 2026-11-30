@@ -32,8 +32,15 @@ import retrofit2.http.Query
  */
 interface HarnessApi {
 
-    /** 该用户可用的智能体（平台公开 + 本人创建） */
-    @GET("api/v1/user/agents")
+    /**
+     * 该用户可用于「服务端智能体」引擎的清单。
+     *
+     * 走 /agents/harness 而不是 /agents：后者会按 `platforms` 过滤
+     * （只留绑定了 linkzone 平台的），那是 IM 管线的约束。harness 是
+     * 直连内核、不经渠道适配器，用那个列表会把 qq/telegram 上的智能体
+     * 全过滤掉——实测就是一个空数组。
+     */
+    @GET("api/v1/user/agents/harness")
     suspend fun listAgents(): ApiEnvelope<HarnessAgentListResponse>
 
     /** 会话状态：state / head / granted_tools / running */

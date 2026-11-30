@@ -278,7 +278,9 @@ fun ChatScreen(
                 avatarEmoji = agent?.avatarEmoji.orEmpty(),
                 connected = state.connected,
                 onOpenDrawer = onOpenDrawer,
-                onOpenSearch = viewModel::openSearch
+                onOpenSearch = viewModel::openSearch,
+                onOpenEnginePicker = onOpenEnginePicker,
+                onNewConversation = onNewConversation
             )
 
             // 连接状态条：断开时红色条滑入，连接后滑出（本地/服务端智能体会话不展示）
@@ -590,7 +592,11 @@ private fun ChatTopBar(
     avatarEmoji: String,
     connected: Boolean,
     onOpenDrawer: () -> Unit,
-    onOpenSearch: () -> Unit
+    onOpenSearch: () -> Unit,
+    /** 点击标题区切换引擎（云端/服务端/本地三选一） */
+    onOpenEnginePicker: () -> Unit,
+    /** 右上角新建对话（先选引擎再建） */
+    onNewConversation: () -> Unit
 ) {
     Column {
         Row(
@@ -605,11 +611,15 @@ private fun ChatTopBar(
             IconButton(onClick = onOpenDrawer) {
                 Icon(Icons.Filled.Menu, contentDescription = "菜单")
             }
-            // 标题区：居中、不可点击。云端=纯标题；本地=头像 + 名称（模型选择去 AI 扩展）
+            // 标题区：点击切换对话引擎（云端 / 服务端智能体 / 本地智能体）。
+            // 用一个下拉箭头明示可点——之前这里不可点，也没有任何其他入口
+            // 能打开引擎选择器，导致云端会话下完全切不到别的引擎。
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onOpenEnginePicker)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -632,6 +642,14 @@ private fun ChatTopBar(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                // 下拉箭头：明示标题区可点（否则用户不知道该在哪切引擎）
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    imageVector = Icons.Filled.KeyboardArrowDown,
+                    contentDescription = "切换引擎",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.size(18.dp)
+                )
             }
             // 连接状态指示点（颜色平滑过渡）；断线时展开"未连接"提示。
             // 本地智能体会话不依赖服务端连接，隐藏全部连接指示
@@ -644,6 +662,11 @@ private fun ChatTopBar(
             Row(
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                // 新建对话（选引擎后创建）—— 之前这个参数传进了 ChatScreen
+                // 却从未被顶栏使用，等于没有入口
+                IconButton(onClick = onNewConversation) {
+                    Icon(Icons.Filled.Add, contentDescription = "新建对话")
+                }
                 // 会话内搜索
                 IconButton(onClick = onOpenSearch) {
                     Icon(Icons.Filled.Search, contentDescription = "搜索")
