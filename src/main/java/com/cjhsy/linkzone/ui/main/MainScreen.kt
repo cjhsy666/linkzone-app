@@ -72,6 +72,11 @@ fun MainScreen(
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(DrawerChatData())
     val localAgents by chatViewModel.localAgents.collectAsStateWithLifecycle()
+    // 服务端智能体（harness）：登录后拉取，游客态为空
+    val serverAgents by chatViewModel.harnessAgents.collectAsStateWithLifecycle()
+    LaunchedEffect(guest) {
+        if (!guest) chatViewModel.refreshHarnessAgents()
+    }
     // DeepSeek 聊天记录导入结果提示
     val chatImportNotice by chatViewModel.chatImportNotice.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -86,6 +91,12 @@ fun MainScreen(
     var showEnginePicker by remember { mutableStateOf(false) }
     var pickerForNew by remember { mutableStateOf(true) }
     val currentIsLocal = ChatViewModel.isLocalConvId(drawerChat.currentConvId)
+    val currentIsHarness = com.cjhsy.linkzone.data.repository.HarnessChatStore
+        .isHarnessConvId(drawerChat.currentConvId)
+    val currentHarnessAgentId = if (currentIsHarness) {
+        com.cjhsy.linkzone.data.repository.HarnessChatStore
+            .splitConvId(drawerChat.currentConvId)?.first
+    } else null
     val currentPickerAgentId = drawerChat.currentAgentId.takeIf { currentIsLocal }
 
     LaunchedEffect(loggedOut) {
@@ -184,6 +195,13 @@ fun MainScreen(
             currentIsLocal = currentIsLocal,
             currentAgentId = currentPickerAgentId,
             guest = guest,
+            serverAgents = serverAgents,
+            currentIsHarness = currentIsHarness,
+            currentHarnessAgentId = currentHarnessAgentId,
+            onPickServer = { agent ->
+                showEnginePicker = false
+                chatViewModel.createHarnessConversation(agent.id, agent.name)
+            },
             onPickCloud = {
                 showEnginePicker = false
                 // 云端有且只有一个主会话：无论"新建"还是"切换"，都回到主会话

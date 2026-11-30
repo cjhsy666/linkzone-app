@@ -131,6 +131,9 @@ val appModule = module {
 
     single<UserApi> { get<Retrofit>().create(UserApi::class.java) }
     single<ChatApi> { get<Retrofit>().create(ChatApi::class.java) }
+    single<com.cjhsy.linkzone.data.remote.HarnessApi> {
+        get<Retrofit>().create(com.cjhsy.linkzone.data.remote.HarnessApi::class.java)
+    }
 
     // ---------- 聊天 WebSocket ----------
     // 专用客户端：WS 认证走 URL token，不需要 AuthInterceptor/Authenticator；
@@ -170,6 +173,22 @@ val appModule = module {
 
     single { ProviderManager(client = get(named("llm_client")), context = androidContext()) }
 
+    // ---------- 服务端智能体（harness SSE） ----------
+    // 用独立客户端：SSE 是长连接，readTimeout 必须为 0，
+    // 且不能挂 AuthInterceptor（它只加 Bearer，这里自己做，避免 401 重试链互相干扰）。
+    single(named("harness_client")) {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+    single { com.cjhsy.linkzone.data.remote.HarnessStreamClient(
+            client = get(named("harness_client")),
+            tokenHolder = get(),
+            json = get(),
+        ) }
+
     // AI 代码工作区（filesDir/workspaces）
     single { com.cjhsy.linkzone.workspace.WorkspaceManager(androidContext()) }
 
@@ -198,6 +217,9 @@ val appModule = module {
             .fallbackToDestructiveMigration()
             .build()
     }
+
+    // 依赖倒置：HarnessApi / HarnessStreamClient / LocalChatStore
+    single { com.cjhsy.linkzone.data.repository.HarnessChatStore(get(), get(), get()) }
 
     single { LlmRepository(androidContext(), get(), get()) }
 
@@ -234,7 +256,7 @@ val appModule = module {
     viewModel { SignInViewModel(get()) }
     viewModel { NotificationViewModel(get()) }
     viewModel { MainViewModel(get(), get(), get(), get(), get()) }
-    viewModel { ChatViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), androidContext()) }
+    viewModel { ChatViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), androidContext()) }
     viewModel { LlmProviderViewModel(get(), get()) }
     viewModel { LlmAgentViewModel(get(), get()) }
     viewModel { LlmExtensionViewModel(androidContext(), get()) }

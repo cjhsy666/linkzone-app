@@ -59,6 +59,19 @@ fun EnginePickerSheet(
      * 「云端对话需要登录后使用」——那本该是界面上就不该出现的东西。
      */
     guest: Boolean = false,
+    /**
+     * 服务端智能体列表（harness）。
+     *
+     * 与 [localAgents] 并列的第二个分组：前者在本机直连 AI 服务商，
+     * 后者由 LinkZone 服务器执行（有工具、审批、跨设备记忆）。
+     * 未登录时为空——这些智能体属于账号。
+     */
+    serverAgents: List<com.cjhsy.linkzone.data.remote.HarnessAgent> = emptyList(),
+    /** 当前会话是否为服务端智能体（高亮用） */
+    currentIsHarness: Boolean = false,
+    /** 当前服务端会话绑定的 agentId（高亮用） */
+    currentHarnessAgentId: String? = null,
+    onPickServer: (com.cjhsy.linkzone.data.remote.HarnessAgent) -> Unit = {},
     onPickCloud: () -> Unit,
     onPickLocal: (LlmAgent) -> Unit,
     onManageAgents: () -> Unit,
@@ -103,6 +116,57 @@ fun EnginePickerSheet(
                         }
                     }
                 )
+            }
+
+            // ---------- 服务端智能体分组（harness，登录后可用） ----------
+            //
+            // 与下面的「本地智能体」并列，但性质不同：
+            //   · 本地：API key 在你手机上，消息不出设备
+            //   · 服务端：由框架执行，能调服务端工具/记忆/审批
+            // 所以分成两组而不是塞在一起——用户选之前应该知道数据去了哪。
+            if (!guest) {
+                Text(
+                    text = "服务端智能体 · 由框架执行",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp)
+                )
+                if (serverAgents.isEmpty()) {
+                    Text(
+                        text = "没有可用的服务端智能体（需管理员设为公开，或自己创建）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 200.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(serverAgents, key = { it.id }) { agent ->
+                            EngineRow(
+                                title = agent.name.ifBlank { "未命名智能体" },
+                                subtitle = buildString {
+                                    append(agent.model.ifBlank { "默认模型" })
+                                    if (agent.isPublic) append(" · 公开")
+                                    if (agent.ownerId.isNotBlank()) append(" · 我创建的")
+                                },
+                                selected = currentIsHarness && agent.id == currentHarnessAgentId,
+                                onClick = { onPickServer(agent) },
+                                leading = {
+                                    EngineIcon {
+                                        Icon(
+                                            imageVector = Icons.Filled.Cloud,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.tertiary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
             }
 
             // ---------- 本地智能体分组 ----------

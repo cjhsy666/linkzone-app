@@ -42,7 +42,15 @@ class ProfileViewModel(
 
     init {
         observeSession()
-        refresh()
+        // 游客态没有 profile 可拉：无 token 的请求会 401，
+        // 而本 ViewModel 自己订阅 sessionExpired——会立刻把自己置成
+        // loggedOut 并跳登录页。这是最讽刺的一条自激链路：
+        // 「因为没有登录所以去拉资料 → 拉资料失败 → 判定登录失效 → 跳登录页」。
+        if (userRepository.isLoggedIn()) {
+            refresh()
+        } else {
+            _uiState.value = _uiState.value.copy(isLoading = false)
+        }
     }
 
     /** 会话失效（refresh 失败）→ 清本地凭证并通知 UI 跳登录页 */

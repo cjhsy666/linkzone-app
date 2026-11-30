@@ -42,6 +42,13 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew assembleDebug --stacktrace
 
+      # 单元测试：EngineUrl / SecretScrubber / DbSafety / Timestamps
+      # 都是纯 JVM（无 Robolectric、无设备），跑起来只需几秒。
+      # 之前只跑 assembleDebug，这 48 个用例从未在 CI 执行过——
+      # 等于写完之后就没有再被验证过。
+      - name: Unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:

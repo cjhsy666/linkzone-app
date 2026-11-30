@@ -242,6 +242,12 @@ fun ChatScreen(
 
     // 引擎判定：本地智能体会话（local-conv- 前缀）完全脱离服务器，不依赖连接
     val isLocal = ChatViewModel.isLocalConvId(state.currentConvId)
+    // 服务端智能体会话（harness- 前缀）：走 SSE，同样不依赖 WS 连接状态。
+    // 两者对 UI 的诉求一致（不显示「连接已断开」红条、不显示 WS 徽标），
+    // 所以这里合并成「非云端」一个判定；需要区分渲染时再看 isHarness。
+    val isHarness = com.cjhsy.linkzone.data.repository.HarnessChatStore
+        .isHarnessConvId(state.currentConvId)
+    val notCloud = isLocal || isHarness
     val agent = state.currentAgent
 
     // 明确铺一层主题底色：暗色模式下避免列表边缘/过顶辉光露出白色窗口底
@@ -260,7 +266,9 @@ fun ChatScreen(
         ) {
             val ctx = LocalContext.current
             ChatTopBar(
-                isLocal = isLocal,
+                // harness 会话也显示「智能体名 + 头像」而不是云端标题：
+                // 它是某个具体智能体的会话，不是 LinkZone 主会话。
+                isLocal = notCloud,
                 cloudTitle = state.currentName.let {
                     if (it.isBlank() || it == ChatViewModel.NEW_CONV_NAME) "LinkZone" else it
                 },
@@ -273,8 +281,8 @@ fun ChatScreen(
                 onOpenSearch = viewModel::openSearch
             )
 
-            // 连接状态条：断开时红色条滑入，连接后滑出（本地引擎会话不展示）
-            if (!isLocal) {
+            // 连接状态条：断开时红色条滑入，连接后滑出（本地/服务端智能体会话不展示）
+            if (!notCloud) {
                 ConnectionStatusBar(connected = state.connected)
             }
 
@@ -641,7 +649,8 @@ private fun ChatTopBar(
                     Icon(Icons.Filled.Search, contentDescription = "搜索")
                 }
                 AnimatedVisibility(
-                    visible = !connected && !isLocal,
+                    // harness 也不显示「未连接」：它走 SSE，与 WS 连接状态无关
+                    visible = !connected && !notCloud,
                     enter = expandHorizontally(tween(180)) + fadeIn(tween(180)),
                     exit = shrinkHorizontally(tween(180)) + fadeOut(tween(180))
                 ) {

@@ -255,6 +255,8 @@ class ChatViewModel(
     private val json: Json,
     /** Token 用量统计（本地会话每轮生成完成后记录） */
     private val usageStats: com.cjhsy.linkzone.data.stats.UsageStatsStore,
+    /** 服务端智能体（harness）会话：走 SSE，与本地智能体/云端 LinkZone 三足鼎立 */
+    private val harnessStore: com.cjhsy.linkzone.data.repository.HarnessChatStore,
     /** 应用级 Context：本地工具（剪贴板/日历）与权限查询使用，不持 UI 引用 */
     private val appContext: Context
 ) : ViewModel() {
@@ -728,6 +730,132 @@ class ChatViewModel(
      * 完全脱离服务器——会话/消息只存本机 Room（[LocalChatStore]），
      * 智能体回复由本机流式生成后直接落本地库。
      */
+    /**
+     * 新建「服务端智能体」会话（harness 引擎）。
+     *
+     * 与 [createLocalConversation] 的区别只在数据源：
+     *   · 本地智能体：消息由本机 providerManager 生成，落 Room
+     *   · 服务端智能体：消息由服务端 harness 生成，经 SSE 推来再落 Room
+     *
+     * 会话 id 前缀 `harness-`，与 `local-conv-` / `conv-` 三者互不误判。
+     */
+    fun createHarnessConversation(agentId: String, agentName: String) {
+        viewModelScope.launch {
+            val conv = harnessStore.create(agentId, agentName)
+            harnessAgents.value = harnessAgents.value // 触发列表刷新（新会话出现在抽屉）
+            openConv(conv)
+        }
+    }
+
+    /** 服务端可用智能体列表（抽屉「服务端智能体」分组用） */
+    private val _harnessAgents = MutableStateFlow<List<com.cjhsy.linkzone.data.remote.HarnessAgent>>(emptyList())
+    val harnessAgents: StateFlow<List<com.cjhsy.linkzone.data.remote.HarnessAgent>> = _harnessAgents.asStateFlow()
+
+    /** 拉取服务端智能体清单（登录后进引擎选择器时调用） */
+    fun refreshHarnessAgents() {
+        if (guestMode.value) return
+        viewModelScope.launch {
+            harnessStore.listAgents()
+                .let { env ->
+                    if (env.isSuccess) _harnessAgents.value = env.data?.agents.orEmpty()
+                }
+        }
+    }
+
+    /**
+     * 发送一条消息到服务端智能体会话。
+     *
+     * 与本地生成不同，这里**不等待回复**：
+     *   · prompt 只返回 accepted 回执
+     *   · 正文经 SSE 的 assistant/message 事件到达，由 [startHarnessStream] 落库
+     *
+     * 所以发送后气泡会先出现用户消息，AI 气泡要等几秒（模型调用时间）。
+     */
+    fun sendHarness(text: String): Boolean {
+        val s = _state.value
+        if (!s.ready || text.isBlank()) return false
+        if (!com.cjhsy.linkzone.data.repository.HarnessChatStore.isHarnessConvId(s.currentConvId)) return false
+        val parts = com.cjhsy.linkzone.data.repository.HarnessChatStore
+            .splitConvId(s.currentConvId) ?: return false
+        val (agentId, conv) = parts
+
+        // 先落用户气泡：SSE 回放会带来同 seq 的 user/message，
+        // 但用户发完立刻要看到自己的消息，不能等回放。
+        val now = System.currentTimeMillis()
+        val msg = MessageItem(
+            id = UUID.randomUUID().toString(),
+            convId = s.currentConvId,
+            senderId = myId,
+            senderName = "我",
+            segments = listOf(Segments.text(text)),
+            content = text,
+            isSelf = true,
+            timestamp = now * 1000,
+        )
+        appendMessage(msg)
+        _state.value = _state.value.copy(error = null)
+        viewModelScope.launch { localStore.insertMessage(msg); localStore.touch(s.currentConvId, text.take(40), now * 1000) }
+
+        viewModelScope.launch {
+            val env = harnessStore.prompt(agentId, conv, text, emptyList())
+            if (!env.isSuccess) {
+                _state.value = _state.value.copy(error = env.message ?: "发送失败")
+            }
+        }
+        return true
+    }
+
+    /** 当前会话的 harness 事件流 Job（切会话/离开时取消） */
+    private var harnessJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * 打开当前 harness 会话的事件流。
+     *
+     * from=0：每次进会话都从头回放。服务端日志是 append-only 的权威源，
+     * 回放几页就够（服务端一次最多 20 页 × 200 条）；本地 Room 只是缓存，
+     * 用 seq 派生 id 幂等覆盖，重复回放不会产生重复气泡。
+     *
+     * 不做自动重连：harness 的断线场景（切后台、网络切换）由
+     * `onStart` 时的 [startHarnessStream] 再触发一次即可，
+     * 复杂退避逻辑收益不抵复杂度。
+     */
+    private fun startHarnessStream() {
+        val s = _state.value
+        if (!com.cjhsy.linkzone.data.repository.HarnessChatStore.isHarnessConvId(s.currentConvId)) return
+        val (agentId, conv) = com.cjhsy.linkzone.data.repository.HarnessChatStore
+            .splitConvId(s.currentConvId) ?: return
+        val agentName = s.currentName
+        harnessJob?.cancel()
+        val convId = s.currentConvId
+
+        harnessJob = viewModelScope.launch {
+            harnessStore.events(agentId, conv, from = 0L).collect { ev ->
+                when (ev) {
+                    is com.cjhsy.linkzone.data.remote.HarnessStreamEvent.Event -> {
+                        harnessStore.ingest(convId, agentName, ev.event)
+                        // 收到任何落库事件后刷新当前消息列表
+                        if (_state.value.currentConvId == convId) reloadHarnessMessages(convId)
+                    }
+                    is com.cjhsy.linkzone.data.remote.HarnessStreamEvent.Failed -> {
+                        if (_state.value.currentConvId == convId) {
+                            _state.value = _state.value.copy(
+                                error = ev.message ?: "服务端智能体连接中断"
+                            )
+                        }
+                    }
+                    else -> Unit // Ready / Status / ApprovalRaw / Closed：暂不处理
+                }
+            }
+        }
+    }
+
+    private suspend fun reloadHarnessMessages(convId: String) {
+        val (items, _) = localStore.loadMessagesPage(convId, before = null)
+        if (_state.value.currentConvId == convId) {
+            _state.value = _state.value.copy(messages = items, loading = false)
+        }
+    }
+
     fun createLocalConversation(agent: LlmAgent) {
         viewModelScope.launch {
             val conv = localStore.createConversation(agent)
@@ -938,6 +1066,27 @@ class ChatViewModel(
         if (conv.id != _state.value.currentConvId) settleLocalGeneration()
         // 收尾等待期间用户又点了别的会话：以最后一次点击为准，放弃本次打开
         if (token != openConvToken) return
+        if (com.cjhsy.linkzone.data.repository.HarnessChatStore.isHarnessConvId(conv.id)) {
+            // 服务端智能体会话：本地只存消息缓存，权威在服务端事件日志。
+            _state.value = _state.value.copy(
+                currentConvId = conv.id,
+                currentBotId = conv.target_id,
+                currentName = conv.name.ifBlank { NEW_CONV_NAME },
+                currentAgent = null,
+                agentOverridden = false,
+                messages = emptyList(),
+                loading = true,
+                ready = true,
+                hasMore = false,
+                generating = false,
+                error = null
+            )
+            // 先显本地缓存（秒开），再开 SSE 回放覆盖
+            reloadHarnessMessages(conv.id)
+            startHarnessStream()
+            localStore.clearUnread(conv.id)
+            return
+        }
         if (isLocalConvId(conv.id)) {
             // 本地会话：加载绑定的 Agent，并叠加会话级覆盖配置（仅本会话生效）
             val localAgent = llmRepository.getAgent(extractAgentId(conv.target_id))
@@ -1238,6 +1387,12 @@ class ChatViewModel(
         val convId = _state.value.currentConvId
         if (convId.isBlank()) return
         viewModelScope.launch {
+            if (com.cjhsy.linkzone.data.repository.HarnessChatStore.isHarnessConvId(convId)) {
+                // 服务端智能体：本地 Room 只是缓存，SSE 回放才是权威。
+                // 这里只负责把缓存读出来（进会话秒开），后续覆盖由 startHarnessStream 完成。
+                reloadHarnessMessages(convId)
+                return@launch
+            }
             if (isLocalConvId(convId)) {
                 val (items, hasMore) = localStore.loadMessagesPage(convId, before = null)
                 // 响应返回期间用户已切走，丢弃过期结果，防止覆盖新会话
@@ -1334,6 +1489,11 @@ class ChatViewModel(
         if (!s.ready || s.currentConvId.isBlank()) return false
         val content = text.trim()
         if (content.isEmpty()) return false
+        // 服务端智能体会话走 SSE：prompt + assistant/message 事件，
+        // 与本地生成（providerManager）和云端（WS）都不是同一条路。
+        if (com.cjhsy.linkzone.data.repository.HarnessChatStore.isHarnessConvId(s.currentConvId)) {
+            return sendHarness(content)
+        }
         return dispatch(listOf(Segments.text(content)), content)
     }
 
@@ -3421,6 +3581,10 @@ class ChatViewModel(
 
     /** 是否本地智能体会话（发送落库/重新生成/多模型重答/编辑重发仅本地会话可用） */
     private fun isLocalConv(): Boolean = isLocalConvId(_state.value.currentConvId)
+
+    /** 是否服务端智能体会话（harness，SSE） */
+    private fun isHarnessConv(): Boolean =
+        com.cjhsy.linkzone.data.repository.HarnessChatStore.isHarnessConvId(_state.value.currentConvId)
 
     /** 当前登录用户的云端唯一主会话判定（conv-{myId}-linkzone-bot） */
     private fun isMainConv(convId: String): Boolean = isMainConvId(myId, convId)

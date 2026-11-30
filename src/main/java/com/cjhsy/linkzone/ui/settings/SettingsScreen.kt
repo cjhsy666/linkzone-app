@@ -71,7 +71,13 @@ class SettingsViewModel(
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
 
     init {
-        refresh()
+        // 游客态（无 refresh_token）不拉设备列表：无 token 的请求会 401，
+        // EnvelopeSupport 见到 auth 错误就 markExpired()，把全局 sessionExpired
+        // 永久置为 true。游客本来就没有会话，这个「失效」是伪造的——
+        // 但它是全局标志，用户随后打开「我的」页就会被弹到登录页。
+        if (userRepository.isLoggedIn()) {
+            refresh()
+        }
         _state.value = _state.value.copy(
             keepToolHistory = llmPrefs.getBoolean(LlmPrefs.KEY_HISTORY_KEEP_TOOLS, true)
         )
@@ -85,6 +91,12 @@ class SettingsViewModel(
 
     fun refresh() {
         if (_state.value.loading) return
+        // 游客态没有「登录设备」可查：直接返回空列表，
+        // 不发一个必然 401 的请求（见 init 里的说明）。
+        if (!userRepository.isLoggedIn()) {
+            _state.value = _state.value.copy(loading = false, sessions = emptyList(), error = null)
+            return
+        }
         _state.value = _state.value.copy(loading = true, error = null)
         viewModelScope.launch {
             val result = userRepository.loadSessions()

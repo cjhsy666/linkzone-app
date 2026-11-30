@@ -70,6 +70,31 @@ class LocalChatStore(
     suspend fun getConversation(convId: String): ConvItem? =
         dao.getConversation(convId)?.toConvItem()
 
+    /**
+     * 直接落一行会话记录（不做任何 id / botId 规则推导）。
+     *
+     * 供 harness 会话使用：它的 id 前缀（`harness-`）和 botId 规则
+     * 都由 [com.cjhsy.linkzone.data.repository.HarnessChatStore] 决定，
+     * 本类不应该认识那种前缀。已有同 id 行时覆盖（幂等）。
+     */
+    suspend fun upsertConversationRow(conv: ConvItem) {
+        dao.upsertConversation(
+            LocalConversationEntity(
+                id = conv.id,
+                name = conv.name,
+                // harness 会话不绑定本地智能体：这两个字段只用于本地会话的
+                // 「绑定的 agent / 会话级覆盖」，harness 走自己的 target_id。
+                agentId = "",
+                botId = conv.target_id,
+                pinned = conv.pinned,
+                unread = conv.unread,
+                lastMsg = conv.last_msg,
+                lastTime = conv.lastTime,
+                createdAt = if (conv.updatedAt > 0) conv.updatedAt else conv.lastTime,
+            )
+        )
+    }
+
     /** 新建本地会话：id = local-conv-{uuid}，botId = bot-local-{agentId}。
      *  名称留空（UI 层兜底显示「新对话」），等首条消息/AI 标题再命名，
      *  避免 ChatViewModel.maybeNameConversation 因名字非默认而跳过。 */
