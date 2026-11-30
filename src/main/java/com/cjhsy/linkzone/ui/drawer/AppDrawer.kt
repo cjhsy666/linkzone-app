@@ -73,9 +73,6 @@ import com.cjhsy.linkzone.data.model.LlmAgent
 import com.cjhsy.linkzone.data.model.UserProfile
 import com.cjhsy.linkzone.ui.components.LzConfirmDialog
 
-/** 本地智能体会话 bot_id 前缀（与 ChatViewModel 保持一致） */
-private const val LOCAL_BOT_PREFIX = "bot-local-"
-
 /**
  * 左侧抽屉菜单（豆包式）：
  * - 顶部会话搜索框 + 唯一云端主会话（固定置顶，不可删/不可置顶）+ 本地会话历史列表
@@ -114,6 +111,8 @@ fun AppDrawer(
     onOpenEnginePicker: () -> Unit = {},
     /** 本地智能体清单（二级 tab 分组用，按 id → 名称映射） */
     agents: List<LlmAgent> = emptyList(),
+    /** 服务端智能体清单（用于给 harness 会话分组命名） */
+    serverAgents: List<com.cjhsy.linkzone.data.remote.HarnessAgent> = emptyList(),
     currentConvId: String,
     connected: Boolean,
     onOpenMainConversation: () -> Unit,
@@ -144,37 +143,44 @@ fun AppDrawer(
     // 收起的时间轴分组（默认全部展开）
     val collapsedBuckets = remember { mutableStateListOf<String>() }
 
-    /** conv.target_id（bot-local-{agentId}）→ agentId */
+    /** conv.target_id（bot-local-{agentId}）→ agentId；认不出返回空串 */
     fun agentIdOf(conv: ConvItem): String =
-        conv.target_id.removePrefix(LOCAL_BOT_PREFIX).substringBefore(':')
+        ConversationHostGrouping.hostOf(conv).id.orEmpty()
 
-    // 仅在搜索词或会话列表变化时重新过滤，避免每次重组都重算
-    val filtered = remember(searchQuery, conversations) {
-        if (searchQuery.isBlank()) conversations
-        else conversations.filter { it.name.contains(searchQuery, ignoreCase = true) }
+    // 列表可见会话：先按搜索词过滤，再排除云端。
+    //
+    // 云端会话不进入列表：它由上方 LinkZoneMainCard 独占展示
+    // （不可删除、只能清空，交互与普通会话行不同）。若不过滤会出现两次。
+    val listable = remember(searchQuery, conversations) {
+        conversations
+            .filter { searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true) }
+            .filter { !ConversationHostGrouping.hostOf(it).isCloud }
     }
-    val pinned = remember(filtered) { filtered.filter { it.pinned } }
-    val normal = remember(filtered) { filtered.filter { !it.pinned } }
+    val pinned = remember(listable) { listable.filter { it.pinned } }
+    val normal = remember(listable) { listable.filter { !it.pinned } }
 
-    // 智能体分组（按智能体清单顺序；组内置顶优先；智能体已删除的会话归入「其他会话」组）
-    val agentGroups = remember(filtered, agents) {
-        val byId = filtered.groupBy { agentIdOf(it) }
-        val known = agents.mapTo(mutableSetOf()) { it.id }
-        val named = agents.mapNotNull { a ->
-            byId[a.id]?.sortedByDescending { it.pinned }?.let {
-                AgentGroup(a.id, a.name.ifBlank { "智能体" }, it)
-            }
-        }
-        val orphans = byId.filterKeys { it !in known }
-            .map { AgentGroup(it.key, "其他会话", it.value.sortedByDescending { c -> c.pinned }) }
-        named + orphans
+    // 智能体分组（按宿主拆成「服务端」与「本地」两个区）
+    val hostGroups = remember(listable, agents, serverAgents) {
+        val serverNames = serverAgents.associate { it.id to it.name }
+        val localNames = agents.associate { it.id to it.name }
+        ConversationHostGrouping.group(listable, serverNames, localNames)
+    }
+    // 服务端区：按 agentId 分组，组名取服务端智能体名
+    val serverGroups = remember(hostGroups) {
+        hostGroups.filter { it.host.isServer }
+            .map { AgentGroup(it.host.id.orEmpty(), it.label, it.conversations) }
+    }
+    // 本地区：按 agentId 分组，组名取本地智能体名
+    val localGroups = remember(hostGroups) {
+        hostGroups.filter { it.host.isLocal }
+            .map { AgentGroup(it.host.id.orEmpty(), it.label, it.conversations) }
     }
 
     // 时间轴分组（今天 / 昨天 / 7 天内 / 30 天内 / 按月）
     // 仅分「未置顶」会话：置顶项固定在列表最前，不参与时间归档，
     // 否则置顶的老会话会带着「今天」的组头出现在最上方，语义混乱。
-    val timelineGroups = remember(filtered) {
-        ConversationTimeline.group(filtered.filter { !it.pinned })
+    val timelineGroups = remember(listable) {
+        ConversationTimeline.group(listable.filter { !it.pinned })
     }
 
     // 会话行渲染：搜索拍平与智能体分组两种模式共用；indent=true 时缩进对齐分组标题文本
@@ -333,7 +339,7 @@ fun AppDrawer(
         // 清空云端主会话确认框已移入上面的 if (!guest) 块：
         // 游客态没有主会话，这段状态（pendingClearMain）在游客分支里不可见。
 
-        SectionLabel(if (searchQuery.isBlank()) "本地智能体" else "搜索结果") {
+        SectionLabel(if (searchQuery.isBlank()) "会话" else "搜索结果") {
             if (searchQuery.isBlank()) {
                 // 视图模式切换：按时间（默认）/ 按智能体
                 Text(
@@ -359,7 +365,7 @@ fun AppDrawer(
         }
 
         // ---------- 会话区（搜索时拍平；否则按智能体分组折叠） ----------
-        if (filtered.isEmpty()) {
+        if (listable.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -367,7 +373,7 @@ fun AppDrawer(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (searchQuery.isBlank()) "暂无本地会话" else "没有匹配的会话",
+                    text = if (searchQuery.isBlank()) "暂无会话" else "没有匹配的会话",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -415,8 +421,26 @@ fun AppDrawer(
                         }
                     }
                 } else {
-                    // 智能体分组：组头可点击折叠/展开，组内会话缩进展示
-                    agentGroups.forEach { group ->
+                    // 分区渲染：服务端智能体 → 本地智能体
+                    // 云端不在此列（上方 LinkZoneMainCard 已承担）
+                    serverGroups.forEach { group ->
+                        val expanded = "srv-" + group.agentId !in collapsedAgents
+                        item(key = "sg-" + group.agentId) {
+                            AgentGroupHeader(
+                                name = group.name,
+                                count = group.convs.size,
+                                expanded = expanded,
+                                onClick = {
+                                    val key = "srv-" + group.agentId
+                                    if (expanded) collapsedAgents.add(key) else collapsedAgents.remove(key)
+                                }
+                            )
+                        }
+                        if (expanded) {
+                            items(group.convs, key = { "s-" + it.id }) { conv -> convRow(conv, true) }
+                        }
+                    }
+                    localGroups.forEach { group ->
                         val expanded = group.agentId !in collapsedAgents
                         item(key = "g-" + group.agentId) {
                             AgentGroupHeader(

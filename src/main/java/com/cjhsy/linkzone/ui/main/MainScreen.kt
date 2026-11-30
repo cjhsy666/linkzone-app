@@ -164,6 +164,7 @@ fun MainScreen(
                     mainConv = drawerMainConv,
                     conversations = drawerConversations,
                     agents = localAgents,
+                    serverAgents = serverAgents,
                     currentConvId = drawerChat.currentConvId,
                     connected = drawerChat.connected,
                     onOpenMainConversation = {

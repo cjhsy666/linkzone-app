@@ -287,7 +287,21 @@ class ChatViewModel(
         .map { list -> list.firstOrNull { isMainConv(it.id) } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    /** 本地智能体会话列表（抽屉历史区；仅本地会话，排除所有云端会话） */
+    /**
+     * 全部会话（云端 + 服务端智能体 + 本地智能体），供抽屉按宿主分区渲染。
+     *
+     * # 为什么不再按 isLocalConvId 过滤
+     *
+     * 这里曾经导出 `localConversations`（只留 `local-conv-` 前缀）。服务端智能体
+     * 会话（`harness-`）与本地会话共用同一张表，于是新建后立刻被过滤掉——
+     * 用户建完服务端会话，抽屉里什么也没有，看起来像功能没做。
+     *
+     * 现在抽屉自己按 [com.cjhsy.linkzone.core.host.HostRef] 分区，
+     * ViewModel 只负责给出权威的合并列表。
+     */
+    val allConversations: StateFlow<List<ConvItem>> = conversations
+
+    /** 本地智能体会话（兼容旧调用方；新代码请用 [allConversations] + HostRef 分区） */
     val localConversations: StateFlow<List<ConvItem>> = conversations
         .map { list -> list.filter { isLocalConvId(it.id) } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
