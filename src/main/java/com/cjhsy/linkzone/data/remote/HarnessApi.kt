@@ -15,10 +15,10 @@ import retrofit2.http.Query
  *
  * # 和 ChatApi 的区别
  *
- * [ChatApi] 走 LinkZone 适配器的 IM 管线（`/linkzone/chat/*`）：消息是"发给框架"，
+ * [ChatApi] 走 LinkZone 适配器的 IM 管线（`/linkzone/chat/...`）：消息是"发给框架"，
  * 由框架决定谁回复。这条路只存消息，不暴露 agent 的推理过程。
  *
- * 这里走的是 harness 内核（`/user/agents/:id/sessions/:conv/*`）：
+ * 这里走的是 harness 内核（`/user/agents/:id/sessions/:conv/...`）：
  * 直接和某个智能体对话，能拿到工具调用、审批、token 用量等完整事件流。
  *
  * # 命令 / 事件分离
