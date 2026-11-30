@@ -649,8 +649,9 @@ private fun ChatTopBar(
                     Icon(Icons.Filled.Search, contentDescription = "搜索")
                 }
                 AnimatedVisibility(
-                    // harness 也不显示「未连接」：它走 SSE，与 WS 连接状态无关
-                    visible = !connected && !notCloud,
+                    // 调用方传进来的 isLocal 已包含 harness（notCloud），
+                    // 两者都不依赖 WS 连接状态，所以这里直接用它。
+                    visible = !connected && !isLocal,
                     enter = expandHorizontally(tween(180)) + fadeIn(tween(180)),
                     exit = shrinkHorizontally(tween(180)) + fadeOut(tween(180))
                 ) {

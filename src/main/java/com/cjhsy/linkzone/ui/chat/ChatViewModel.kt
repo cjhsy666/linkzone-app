@@ -742,7 +742,8 @@ class ChatViewModel(
     fun createHarnessConversation(agentId: String, agentName: String) {
         viewModelScope.launch {
             val conv = harnessStore.create(agentId, agentName)
-            harnessAgents.value = harnessAgents.value // 触发列表刷新（新会话出现在抽屉）
+            // 新会话立刻出现在抽屉：会话列表来自 localStore 的 Flow，
+            // upsert 后自动发射新值，这里不需要手动触发。
             openConv(conv)
         }
     }
