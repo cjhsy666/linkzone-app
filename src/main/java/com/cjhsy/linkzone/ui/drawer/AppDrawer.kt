@@ -32,7 +32,6 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.PhoneAndroid
 import com.cjhsy.linkzone.ui.theme.SuccessGreen
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -87,8 +86,6 @@ import com.cjhsy.linkzone.ui.components.LzConfirmDialog
 @Composable
 fun AppDrawer(
     profile: UserProfile?,
-    /** 唯一云端主会话（固定置顶项；null 时显示占位，点击触发重建） */
-    mainConv: ConvItem?,
     /**
      * 当前宿主的会话（**唯一列表数据源**）。
      *
@@ -128,11 +125,11 @@ fun AppDrawer(
     serverAgents: List<com.cjhsy.linkzone.data.remote.HarnessAgent> = emptyList(),
     currentConvId: String,
     connected: Boolean,
-    onOpenMainConversation: () -> Unit,
     onSwitchConversation: (String) -> Unit,
     onDeleteConversation: (String) -> Unit,
     onPinConversation: (String, Boolean) -> Unit = { _, _ -> },
     onRenameConversation: (String, String) -> Unit = { _, _ -> },
+    /** 清空云端主会话的聊天记录（云端宿主下会话行长按菜单） */
     onClearMainConversation: () -> Unit = {},
     /** 搜索框后「+」按钮：新建本地智能体对话（弹智能体选择器） */
     onNewLocalConversation: () -> Unit = {},
@@ -143,6 +140,8 @@ fun AppDrawer(
 ) {
     // 待确认删除的会话（非空时弹确认框）
     var pendingDelete by remember { mutableStateOf<ConvItem?>(null) }
+    // 待确认「清空云端聊天记录」（云端单例只能清空，不能删除）
+    var pendingClearMain by remember { mutableStateOf(false) }
     // 长按菜单打开的会话（重命名/置顶/删除）
     var menuConv by remember { mutableStateOf<ConvItem?>(null) }
     // 重命名对话框目标（非空时弹输入框）
@@ -156,10 +155,7 @@ fun AppDrawer(
     fun agentIdOf(conv: ConvItem): String =
         ConversationHostGrouping.hostOf(conv).id.orEmpty()
 
-    // 列表可见会话：先按搜索词过滤，再排除云端。
-    //
-    // 云端会话不进入列表：它由上方 LinkZoneMainCard 独占展示
-    // （不可删除、只能清空，交互与普通会话行不同）。若不过滤会出现两次。
+    // 列表可见会话：先按搜索词过滤，再按活动状态筛选（见下方 listable）。
     var filter by remember { mutableStateOf(com.cjhsy.linkzone.core.host.ConvFilter.All) }
     // 切宿主时把筛选重置为「全部」：沿用旧筛选会看到空列表，
     // 用户会误以为该宿主下没有会话（dsh-go 的 DrawerFilterController 同样如此）。
@@ -171,14 +167,11 @@ fun AppDrawer(
     // 当前宿主的会话。这里不再按前缀二次过滤：那正是「服务端会话建完就消失」
     // 的成因（harness- 前缀被 local-conv- 的条件排除）。
     //
-    // 云端会话由上方 LinkZoneMainCard 独占展示（不可删除、只能清空），
-    // 这里排除，否则列表里会出现第二次。
-    val hostConvs = remember(conversations) {
-        conversations.filter { !ConversationHostGrouping.hostOf(it).isCloud }
-    }
-    val searched = remember(searchQuery, hostConvs) {
-        if (searchQuery.isBlank()) hostConvs
-        else hostConvs.filter { it.name.contains(searchQuery, ignoreCase = true) }
+    // 云端会话也不再排除：它只是 Account 宿主下的一条普通会话，
+    // 由时间轴分组正常展示（原先给它单独一张固定卡，与「只显示当前宿主」冲突）。
+    val searched = remember(searchQuery, conversations) {
+        if (searchQuery.isBlank()) conversations
+        else conversations.filter { it.name.contains(searchQuery, ignoreCase = true) }
     }
     val listable = remember(searched, activities, filter) {
         com.cjhsy.linkzone.core.host.ConvActivityState.filter(searched, activities, filter)
@@ -220,6 +213,13 @@ fun AppDrawer(
                 onDelete = {
                     menuConv = null
                     pendingDelete = conv
+                },
+                // 云端主会话：菜单显示「清空」而非「删除」。
+                // 判定走 HostRef 而不是名字/前缀，避免"名字叫 LinkZone 对话"误判。
+                isMainConv = ConversationHostGrouping.hostOf(conv).isCloud,
+                onClear = {
+                    menuConv = null
+                    pendingClearMain = true
                 }
             )
         }
@@ -300,59 +300,22 @@ fun AppDrawer(
             }
         }
 
-        // ---------- LinkZone 对话：点击进入云端主会话，长按仅「清空聊天记录」（不可删除） ----------
-        // 游客态整块隐藏：没有账号就没有主会话，点进去只会 401。
-        if (!guest) {
-            var showMainMenu by remember { mutableStateOf(false) }
-            var pendingClearMain by remember { mutableStateOf(false) }
-            Box(Modifier.padding(horizontal = 12.dp)) {
-                LinkZoneMainCard(
-                    selected = mainConv != null && mainConv.id == currentConvId,
-                    onClick = {
-                        if (mainConv != null) onSwitchConversation(mainConv.id) else onOpenMainConversation()
-                    },
-                    onLongClick = { showMainMenu = true }
-                )
-                DropdownMenu(
-                    expanded = showMainMenu,
-                    onDismissRequest = { showMainMenu = false },
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("清空聊天记录", color = MaterialTheme.colorScheme.error) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.Delete,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        },
-                        onClick = {
-                            showMainMenu = false
-                            pendingClearMain = true
-                        }
-                    )
-                }
-            }
-            // 清空确认框（放在 if 内：游客态不注册这段状态，避免残留）
-            if (pendingClearMain) {
-                LzConfirmDialog(
-                    title = "清空聊天记录",
-                    message = "确定清空「LinkZone 对话」的全部聊天记录吗？此操作不可恢复，但对话本身会保留。",
-                    confirmText = "清空",
-                    danger = true,
-                    onConfirm = {
-                        pendingClearMain = false
-                        onClearMainConversation()
-                    },
-                    onDismiss = { pendingClearMain = false }
-                )
-            }
-        }
-
-        // 清空云端主会话确认框已移入上面的 if (!guest) 块：
-        // 游客态没有主会话，这段状态（pendingClearMain）在游客分支里不可见。
+        // ---------- 会话列表 ----------
+        //
+        // # 为什么这里没有「LinkZone 云端」固定卡
+        //
+        // 曾经有一张常驻卡（LinkZoneMainCard）独占云端主会话，理由是
+        // 「它不可删除、只能清空，交互与普通会话行不同」。
+        //
+        // 引入 activeHost 之后这条理由不再成立：云端只是三种宿主之一
+        // （Account 下 id=cloud 的保留值），不再是「永远可见的主会话」。
+        // 保留那张卡的结果是——当用户在「本机 / 远程」宿主下时，
+        // 抽屉里仍常驻一条**不属于当前宿主**的会话，与
+        // 「列表只显示当前宿主」（dsh-go 的模型）直接冲突。
+        //
+        // 现在云端会话就在「我的账号」宿主的列表里（时间轴分组内）。
+        // 「清空聊天记录」也随之变成该会话行的长按菜单项（见 ConversationItemMenu）。
+        // 切到云端：点下方「运行位置」栏 → 选「我的账号」。
 
         SectionLabel(if (searchQuery.isBlank()) "会话" else "搜索结果") {
             if (searchQuery.isBlank()) {
@@ -370,7 +333,7 @@ fun AppDrawer(
 
         // ---------- 状态筛选胶囊（全部 / 运行中 / 待确认 / 未读） ----------
         // 只在有会话时出现：空列表下摆一排「0」没有信息量。
-        if (hostConvs.isNotEmpty()) {
+        if (conversations.isNotEmpty()) {
             ConvFilterBar(
                 selected = filter,
                 counts = filterCounts,
@@ -387,7 +350,13 @@ fun AppDrawer(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (searchQuery.isBlank()) "暂无会话" else "没有匹配的会话",
+                    text = when {
+                        searchQuery.isNotBlank() -> "没有匹配的会话"
+                        // 云端是单例主会话：没建立时不该说「暂无会话」，
+                        // 而应告诉用户怎么建（点「＋」或发第一条消息即可）
+                        activeHost?.isCloud == true -> "还没有云端对话"
+                        else -> "暂无会话"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -450,6 +419,23 @@ fun AppDrawer(
                     onDeleteConversation(conv.id)
                 },
                 onDismiss = { pendingDelete = null }
+            )
+        }
+
+        // 清空云端主会话确认框。
+        // 与「删除」分开的理由：云端会话是单例，删掉后下次进来自动重建，
+        // 用户会以为删除没生效；而清空保留会话与入口，只是消息没了。
+        if (pendingClearMain) {
+            LzConfirmDialog(
+                title = "清空聊天记录",
+                message = "确定清空「LinkZone 对话」的全部聊天记录吗？此操作不可恢复，但对话本身会保留。",
+                confirmText = "清空",
+                danger = true,
+                onConfirm = {
+                    pendingClearMain = false
+                    onClearMainConversation()
+                },
+                onDismiss = { pendingClearMain = false }
             )
         }
 
@@ -776,53 +762,6 @@ private fun SectionLabel(text: String, trailing: (@Composable () -> Unit)? = nul
  * 点击进入云端主会话；长按弹「清空聊天记录」菜单（不可删除）。
  */
 @OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun LinkZoneMainCard(selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-                else Color.Transparent
-            )
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Filled.AutoAwesome,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Column {
-            Text(
-                text = "LinkZone 对话",
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = if (selected) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(Modifier.height(1.dp))
-            Text(
-                text = "云端助手",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
-            )
-        }
-    }
-}
-
 /**
  * 时间轴分组标题（今天 / 昨天 / 7 天内 / …）。
  *
@@ -873,6 +812,15 @@ private fun ConversationDrawerItem(
     onRename: () -> Unit = {},
     onPin: () -> Unit = {},
     onDelete: () -> Unit = {},
+    /**
+     * 是否云端主会话。
+     *
+     * 云端是单例：删掉会自动重建，所以菜单里换成「清空聊天记录」而不是「删除」。
+     * 这两者的区别是真实的——清空保留会话与入口，删除后再进来是全新的一轮。
+     */
+    isMainConv: Boolean = false,
+    /** 清空聊天记录（仅 [isMainConv] 时显示） */
+    onClear: () -> Unit = {},
     /** 组内会话：标题前显示小圆点，表达文件树层级 */
     leadingDot: Boolean = false
 ) {
@@ -1007,18 +955,35 @@ private fun ConversationDrawerItem(
                 },
                 onClick = onPin
             )
-            DropdownMenuItem(
-                text = { Text("删除", color = MaterialTheme.colorScheme.error) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Filled.Delete,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(17.dp)
-                    )
-                },
-                onClick = onDelete
-            )
+            if (isMainConv) {
+                // 云端单例：只能清空，不能删除（删了下次进来自动重建，
+                // 用户会以为"删除没生效"）。清空保留会话与入口。
+                DropdownMenuItem(
+                    text = { Text("清空聊天记录", color = MaterialTheme.colorScheme.error) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    },
+                    onClick = onClear
+                )
+            } else {
+                DropdownMenuItem(
+                    text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    },
+                    onClick = onDelete
+                )
+            }
         }
     }
 }

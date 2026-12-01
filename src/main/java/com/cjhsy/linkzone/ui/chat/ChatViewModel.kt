@@ -287,11 +287,6 @@ class ChatViewModel(
             sortConvs(srv + loc)
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    /** 唯一云端主会话（切到 Cloud 宿主时打开的那一条） */
-    val mainConv: StateFlow<ConvItem?> = conversations
-        .map { list -> list.firstOrNull { isMainConv(it.id) } }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
     // ============ 当前宿主（对应 dsh-go 的 activeHost） ============
     //
     // 旧实现里「现在在哪个引擎」靠 currentConvId 的前缀推断。这有三个问题：

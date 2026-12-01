@@ -68,7 +68,6 @@ fun MainScreen(
     // 消息流/sending 等高频变化不会引起本层重组
     val chatViewModel: ChatViewModel = koinViewModel()
     // 抽屉固定置顶的唯一云端主会话 + 本地会话历史列表
-    val drawerMainConv by chatViewModel.mainConv.collectAsStateWithLifecycle()
     /** 当前宿主（dsh-go activeHost 的等价物）：决定抽屉列表与运行位置栏 */
     val activeHostState by chatViewModel.activeHost.collectAsStateWithLifecycle()
     /** 每个会话的活动状态（运行中/待确认/未读），驱动抽屉筛选与状态点 */
@@ -154,17 +153,12 @@ fun MainScreen(
                             showEnginePicker = true
                         }
                     },
-                    mainConv = drawerMainConv,
                     conversations = drawerConversations,
                     activities = convActivities,
                     agents = localAgents,
                     serverAgents = serverAgents,
                     currentConvId = drawerChat.currentConvId,
                     connected = drawerChat.connected,
-                    onOpenMainConversation = {
-                        closeDrawer()
-                        chatViewModel.openMainConversation()
-                    },
                     onSwitchConversation = { convId ->
                         closeDrawer()
                         chatViewModel.switchConversation(convId)
