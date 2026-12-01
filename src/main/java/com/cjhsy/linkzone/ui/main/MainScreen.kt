@@ -134,6 +134,7 @@ fun MainScreen(
                     activeHost = activeHostState,
                     onSelectHost = { chatViewModel.selectHost(it) },
                     remoteServerCount = chatViewModel.remoteServerCount(),
+                    remoteServers = chatViewModel.remoteServerList(),
                     onOpenEnginePicker = {
                         scope.launch {
                             drawerState.close()

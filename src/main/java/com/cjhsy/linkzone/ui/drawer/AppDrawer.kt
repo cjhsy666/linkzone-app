@@ -33,15 +33,15 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import com.cjhsy.linkzone.ui.theme.SuccessGreen
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -49,6 +49,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -123,6 +124,8 @@ fun AppDrawer(
     serverAgents: List<com.cjhsy.linkzone.data.remote.HarnessAgent> = emptyList(),
     /** 远程服务器上的智能体（用于给远程会话分组命名；可能跨多台，按 id 去重） */
     remoteAgents: List<com.cjhsy.linkzone.data.remote.HarnessAgent> = emptyList(),
+    /** 已配置的远程服务器（通道选择器里逐台列出） */
+    remoteServers: List<com.cjhsy.linkzone.core.host.RemoteServerConfig> = emptyList(),
     currentConvId: String,
     onSwitchConversation: (String) -> Unit,
     onDeleteConversation: (String) -> Unit,
@@ -141,6 +144,8 @@ fun AppDrawer(
     var pendingDelete by remember { mutableStateOf<ConvItem?>(null) }
     // 待确认「清空云端聊天记录」（云端单例只能清空，不能删除）
     var pendingClearMain by remember { mutableStateOf(false) }
+    // 通道选择器可见性（底部胶囊点击打开）
+    var showChannelPicker by remember { mutableStateOf(false) }
     // 长按菜单打开的会话（重命名/置顶/删除）
     var menuConv by remember { mutableStateOf<ConvItem?>(null) }
     // 重命名对话框目标（非空时弹输入框）
@@ -540,48 +545,68 @@ fun AppDrawer(
             }
         }
 
-        // ---------- 底部身份栏（一行）：三通道切换 + 我的 + 设置 ----------
+        // ---------- 底部身份栏：只显示当前通道，点击展开切换 ----------
         IdentityBar(
             activeHost = activeHost,
             guest = guest,
             remoteServerCount = remoteServerCount,
-            onSelectChannel = onSelectHost,
-            onRemoteClick = onOpenEnginePicker,
+            onOpenChannelPicker = { showChannelPicker = true },
             onProfile = {
                 if (guest) onLoginClick?.invoke() else onNavigate("profile")
             },
             onSettings = { onNavigate("settings") }
         )
     }
+
+    // ---------- 通道选择器：点底部胶囊弹出，选完即切换 ----------
+    if (showChannelPicker) {
+        ChannelPickerSheet(
+            activeHost = activeHost,
+            guest = guest,
+            remoteServers = remoteServers,
+            onPick = { host ->
+                showChannelPicker = false
+                onSelectHost(host)
+            },
+            onManageRemote = {
+                showChannelPicker = false
+                onNavigate("remote_servers")
+            },
+            onRequestLogin = {
+                showChannelPicker = false
+                onLoginClick?.invoke()
+            },
+            onDismiss = { showChannelPicker = false },
+        )
+    }
+    }
 }
 
 /**
- * 底部身份栏：一行放下「三个运行位置 + 我的 + 设置」。
+ * 底部身份栏：**只显示当前通道**，点击展开切换。
  *
- * # 为什么三通道平铺而不是「先点开再选」
+ * # 为什么不是一个通道一个胶囊
  *
- * 旧版是两行（运行位置栏 + 资料卡），点运行位置再弹选择器，多一步。
- * 这里把三个通道直接画成段选，点一下就切过去——切换是高频动作，
- * 不该藏在弹层里。
+ * 三个并排看起来「一眼可见」，实际有个副作用：未选中项常年显示为灰点，
+ * 用户会以为「另外两个坏了」。而它们大多数时候只是没在用。
  *
- * # 与 dsh-go IdentityBar 的差异
+ * 当前状态本来就只需要一个答案——「我刚才那句话发给谁了」。
+ * 所以这里只显示答案，切换是低频动作，收进弹层。
  *
- * dsh-go 是「一个 HostChip（当前主机）+ 两个圆键」，因为它的宿主是
- * 用户自建的 SSH，数量不定、名字任意。这里只有三个固定通道，
- * 所以平铺更直接：用户一眼看到自己有哪些选择。
+ * 这与 dsh-go 的 IdentityBar 一致（`sessions_drawer.dart` 的 `● 本机 · 运行中 ⌄`）：
+ * 一个胶囊表达当前位置，点开才看到全部选项。
  *
- * # 游客态
+ * # 高度
  *
- * 账号与远程两段置灰（点了走登录），本机段正常。不隐藏——新用户
- * 应该看到「登录后还有两个地方能用」。
+ * 44dp：既能放下两行（名称 + 状态），也够手指点。比纯文字按钮高，
+ * 因为它是这一栏唯一的主入口。
  */
 @Composable
 private fun IdentityBar(
     activeHost: com.cjhsy.linkzone.core.host.HostRef?,
     guest: Boolean,
     remoteServerCount: Int,
-    onSelectChannel: (com.cjhsy.linkzone.core.host.HostRef) -> Unit,
-    onRemoteClick: () -> Unit,
+    onOpenChannelPicker: () -> Unit,
     onProfile: () -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -593,95 +618,298 @@ private fun IdentityBar(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 10.dp, end = 6.dp, top = 9.dp, bottom = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 三个通道段：等分剩余宽度，选中项高亮
+        // 当前通道胶囊：图标 + 名称 + 状态，右侧 chevron 表示可展开
         Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .weight(1f)
+                .height(44.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f))
+                .clickable(onClick = onOpenChannelPicker)
+                .padding(start = 5.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            ChannelSegment(
-                label = "本机",
-                selected = activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Local,
-                enabled = true,
-                modifier = Modifier.weight(1f),
-                onClick = { onSelectChannel(com.cjhsy.linkzone.core.host.HostRef.LocalChannel) },
-            )
-            ChannelSegment(
-                label = "账号",
-                selected = activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Account,
-                enabled = !guest,
-                modifier = Modifier.weight(1f),
-                onClick = { onSelectChannel(com.cjhsy.linkzone.core.host.HostRef.AccountChannel) },
-            )
-            ChannelSegment(
-                // 有服务器时显示「远程」；没配置时仍是「远程」，点击去配置
-                label = if (remoteServerCount > 1) "远程 $remoteServerCount" else "远程",
-                selected = activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Remote,
-                enabled = !guest,
-                modifier = Modifier.weight(1f),
-                onClick = {
-                    // 多台时先让用户选哪一台；0 或 1 台直接进（0 台会落到配置页）
-                    if (remoteServerCount > 1 || remoteServerCount == 0) onRemoteClick()
-                    else onSelectChannel(
-                        com.cjhsy.linkzone.core.host.HostRef.remoteChannel("")
-                    )
-                },
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(channelTint(activeHost).copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = channelIcon(activeHost),
+                    contentDescription = null,
+                    tint = channelTint(activeHost),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = channelLabel(activeHost, remoteServerCount, guest),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    text = channelHint(activeHost, guest),
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                )
+            }
+            Icon(
+                imageVector = Icons.Filled.KeyboardArrowDown,
+                contentDescription = "切换运行位置",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(18.dp),
             )
         }
-        Spacer(Modifier.width(2.dp))
-        IconButton(onClick = onProfile, modifier = Modifier.size(34.dp)) {
+        Spacer(Modifier.width(4.dp))
+        IconButton(onClick = onProfile, modifier = Modifier.size(38.dp)) {
             Icon(
                 imageVector = Icons.Filled.Person,
                 contentDescription = if (guest) "登录" else "我的",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(19.dp)
             )
         }
-        IconButton(onClick = onSettings, modifier = Modifier.size(34.dp)) {
+        IconButton(onClick = onSettings, modifier = Modifier.size(38.dp)) {
             Icon(
                 imageVector = Icons.Filled.Settings,
                 contentDescription = "设置",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(19.dp)
             )
         }
     }
 }
 
-/** 通道段：胶囊底 + 选中主色。禁用时变淡但仍可点（点击走登录）。 */
+/** 通道图标（与 dsh-go 的 hostKindIcon 对应） */
+private fun channelIcon(host: com.cjhsy.linkzone.core.host.HostRef?): androidx.compose.ui.graphics.vector.ImageVector =
+    when (host?.kind) {
+        com.cjhsy.linkzone.core.host.HostKind.Account -> Icons.Filled.Cloud
+        com.cjhsy.linkzone.core.host.HostKind.Remote -> Icons.Filled.Dns
+        else -> Icons.Filled.PhoneAndroid
+    }
+
+/** 通道主色：本机蓝、账号紫、远程青——让用户一眼分辨当前在哪 */
 @Composable
-private fun ChannelSegment(
-    label: String,
+private fun channelTint(host: com.cjhsy.linkzone.core.host.HostRef?): androidx.compose.ui.graphics.Color =
+    when (host?.kind) {
+        com.cjhsy.linkzone.core.host.HostKind.Account -> MaterialTheme.colorScheme.tertiary
+        com.cjhsy.linkzone.core.host.HostKind.Remote -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.primary
+    }
+
+/** 胶囊上行：通道名（远程多台时带台数） */
+private fun channelLabel(
+    host: com.cjhsy.linkzone.core.host.HostRef?,
+    remoteServerCount: Int,
+    guest: Boolean,
+): String = when {
+    host == null -> "选择运行位置"
+    host.kind == com.cjhsy.linkzone.core.host.HostKind.Account -> "我的账号"
+    host.kind == com.cjhsy.linkzone.core.host.HostKind.Remote ->
+        if (remoteServerCount > 1) "远程 · $remoteServerCount 台" else "远程服务器"
+    else -> "本机"
+}
+
+/** 胶囊下行：一句状态说明 */
+private fun channelHint(host: com.cjhsy.linkzone.core.host.HostRef?, guest: Boolean): String = when {
+    guest -> "未登录 · 仅本机可用"
+    host == null -> "点击选择"
+    host.kind == com.cjhsy.linkzone.core.host.HostKind.Account -> "云端 + 服务端智能体"
+    host.kind == com.cjhsy.linkzone.core.host.HostKind.Remote -> "管理端 token"
+    else -> "本地智能体 · 直连 AI"
+}
+
+/**
+ * 通道选择器：底部胶囊点开的三选一。
+ *
+ * 用 ModalBottomSheet 而不是 DropdownMenu：抽屉本身已经在屏幕左侧、
+ * 贴边弹出会超出屏幕；而且三项各带一行说明，菜单项太窄。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChannelPickerSheet(
+    activeHost: com.cjhsy.linkzone.core.host.HostRef?,
+    guest: Boolean,
+    remoteServers: List<com.cjhsy.linkzone.core.host.RemoteServerConfig>,
+    onPick: (com.cjhsy.linkzone.core.host.HostRef) -> Unit,
+    onManageRemote: () -> Unit,
+    onRequestLogin: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    com.cjhsy.linkzone.ui.chat.BottomSheetNoOverscroll {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
+        ) {
+            Text(
+                text = "运行位置",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 4.dp, bottom = 10.dp),
+            )
+            ChannelOption(
+                icon = Icons.Filled.PhoneAndroid,
+                tint = MaterialTheme.colorScheme.primary,
+                title = "本机",
+                desc = "本地智能体 · 消息不出设备",
+                selected = activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Local,
+                onClick = { onPick(com.cjhsy.linkzone.core.host.HostRef.LocalChannel) },
+            )
+            ChannelOption(
+                icon = Icons.Filled.Cloud,
+                tint = MaterialTheme.colorScheme.tertiary,
+                title = "我的账号",
+                desc = if (guest) "登录后可用" else "云端对话 + 服务端智能体",
+                selected = activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Account,
+                locked = guest,
+                onClick = {
+                    if (guest) onRequestLogin()
+                    else onPick(com.cjhsy.linkzone.core.host.HostRef.AccountChannel)
+                },
+            )
+            when {
+                guest -> ChannelOption(
+                    icon = Icons.Filled.Dns,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    title = "远程服务器",
+                    desc = "登录后可用",
+                    selected = false,
+                    locked = true,
+                    onClick = onRequestLogin,
+                )
+                remoteServers.isEmpty() -> ChannelOption(
+                    icon = Icons.Filled.Dns,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    title = "远程服务器",
+                    desc = "还没配置 · 点击添加",
+                    selected = false,
+                    onClick = onManageRemote,
+                )
+                // 只有一台：直接切过去，不必再选一次
+                remoteServers.size == 1 -> ChannelOption(
+                    icon = Icons.Filled.Dns,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    title = remoteServers.first().name.ifBlank { "远程服务器" },
+                    desc = remoteServers.first().baseUrl,
+                    selected = activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Remote,
+                    onClick = {
+                        onPick(
+                            com.cjhsy.linkzone.core.host.HostRef.remoteChannel(
+                                remoteServers.first().id
+                            )
+                        )
+                    },
+                )
+                // 多台：逐台列出
+                else -> remoteServers.forEach { server ->
+                    ChannelOption(
+                        icon = Icons.Filled.Dns,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        title = server.name.ifBlank { server.baseUrl },
+                        desc = server.baseUrl,
+                        selected = activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Remote &&
+                            activeHost.serverId == server.id,
+                        onClick = {
+                            onPick(com.cjhsy.linkzone.core.host.HostRef.remoteChannel(server.id))
+                        },
+                    )
+                }
+            }
+            if (remoteServers.isNotEmpty() && !guest) {
+                Text(
+                    text = "管理远程服务器",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .padding(start = 4.dp, top = 10.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onManageRemote)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+/** 选择器里的一行：图标 + 标题/说明 + 选中对勾 */
+@Composable
+private fun ChannelOption(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: androidx.compose.ui.graphics.Color,
+    title: String,
+    desc: String,
     selected: Boolean,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
+    locked: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val bg = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f)
-    val fg = when {
-        selected -> MaterialTheme.colorScheme.primary
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(50))
-            .background(bg)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f)
+            )
             .clickable(onClick = onClick)
-            .padding(vertical = 6.dp),
-        contentAlignment = Alignment.Center,
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(tint.copy(alpha = if (locked) 0.10f else 0.18f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (locked) tint.copy(alpha = 0.45f) else tint,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.primary
+                else if (locked) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = desc,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (selected) {
+            Icon(
+                imageVector = Icons.Filled.CheckCircle,
+                contentDescription = "当前运行位置",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 

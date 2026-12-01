@@ -471,8 +471,12 @@ class ChatViewModel(
         return harnessStore.listRemoteAgents(server).getOrDefault(emptyList())
     }
 
+    /** 已启用的远程服务器（通道选择器逐台列出） */
+    fun remoteServerList(): List<com.cjhsy.linkzone.core.host.RemoteServerConfig> =
+        remoteServers.servers.value.filter { it.enabled }
+
     /** 已启用的远程服务器数量（抽屉底部「远程」段显示台数，决定是否弹选择器） */
-    fun remoteServerCount(): Int = remoteServers.servers.value.count { it.enabled }
+    fun remoteServerCount(): Int = remoteServerList().size
 
     /** DeepSeek 聊天记录导入的一次性提示（由主界面以 Toast 消费） */
     private val _chatImportNotice = MutableStateFlow<String?>(null)
