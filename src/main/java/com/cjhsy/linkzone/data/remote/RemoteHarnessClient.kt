@@ -118,7 +118,7 @@ class RemoteHarnessClient(
     ): Flow<HarnessStreamEvent> = callbackFlow {
         val token = tokenProvider(server.id)
         if (token.isNullOrEmpty()) {
-            trySend(HarnessStreamEvent.Failed("未配置该服务器的管理端 Token"))
+            trySend(HarnessStreamEvent.Failed("未配置该服务器的管理端 Token", null))
             close()
             return@callbackFlow
         }
@@ -141,7 +141,7 @@ class RemoteHarnessClient(
                 response: okhttp3.Response?,
             ) {
                 val msg = if (response != null) "HTTP ${response.code}" else (t?.message ?: "连接失败")
-                trySend(HarnessStreamEvent.Failed(msg, t))
+                trySend(HarnessStreamEvent.Failed(msg, response?.code))
                 close()
             }
 
@@ -264,7 +264,8 @@ class RemoteHarnessClient(
             "session.status" -> HarnessStreamEvent.Status(data)
             "session.error" -> HarnessStreamEvent.Failed(
                 json.parseToJsonElement(data).jsonObject["error"]
-                    ?.jsonPrimitive?.contentOrNull ?: data
+                    ?.jsonPrimitive?.contentOrNull ?: data,
+                null,
             )
             "approval.request" -> HarnessStreamEvent.ApprovalRaw(data)
             else -> null

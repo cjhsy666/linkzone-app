@@ -160,7 +160,7 @@ class HarnessChatStore(
     fun remoteEvents(convId: String, from: Long = 0L): Flow<HarnessStreamEvent> {
         val (server, agentId, serverConv) = splitRemoteConv(convId) ?: run {
             return kotlinx.coroutines.flow.flowOf(
-                HarnessStreamEvent.Failed("远程会话 id 格式错误: $convId")
+                HarnessStreamEvent.Failed("远程会话 id 格式错误: $convId", null)
             )
         }
         return remoteClient.events(server, agentId, serverConv, from)
@@ -207,7 +207,7 @@ class HarnessChatStore(
      * （`srv-xxxxxxxx`，不含 `:`），agentId 的字符集是 `[a-z0-9_.-]`（不含 `:`），
      * 所以前两个 `:` 切分是安全的。
      */
-    suspend fun splitRemoteConv(
+    fun splitRemoteConv(
         convId: String,
     ): Triple<com.cjhsy.linkzone.core.host.RemoteServerConfig, String, String>? {
         val rest = convId.removePrefix(com.cjhsy.linkzone.core.host.HostPrefixes.REMOTE_CONV)
