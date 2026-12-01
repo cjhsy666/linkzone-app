@@ -46,7 +46,6 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -592,10 +591,12 @@ private fun IdentityBar(
     onProfile: () -> Unit,
     onSettings: () -> Unit,
 ) {
-    HorizontalDivider(
-        thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-    )
+    // 不加分隔线。
+    //
+    // 原来这里有一条 0.5dp 的 hairline。问题不在粗细，在语义：
+    // 线下面的通道胶囊是圆角 22dp + 淡底，本身就像输入框；上面再压一条
+    // 线，整体读起来更像「列表 + 输入框」而不是「列表 + 当前状态」。
+    // 分隔靠间距（上下各 9/13dp）与胶囊淡底就够，不需要线。
     Row(
         modifier = Modifier
             .fillMaxWidth()
