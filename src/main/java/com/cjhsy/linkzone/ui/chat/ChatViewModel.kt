@@ -454,8 +454,10 @@ class ChatViewModel(
      *
      * 现在直接读通道自己的清单：本机读 llmRepository，账号读已拉取的服务端
      * 智能体，远程按服务器逐台。
+     *
+     * 需要 suspend：本机用量来自 Room（getAgents 是挂起函数）。
      */
-    fun newConversationOnActiveHost(): Boolean {
+    suspend fun newConversationOnActiveHost(): Boolean {
         val channel = _activeHost.value ?: return true
         if (channel.isCloud) {
             openMainConversation()
@@ -466,16 +468,16 @@ class ChatViewModel(
             openAgent(agents.first())
             return false
         }
-        // 0 个（还没拉取/没配置）或多 个：交给调用方弹选择器
+        // 0 个（还没拉取/没配置）或多个：交给调用方弹选择器
         return true
     }
 
     /** 某通道下的全部可用宿主（每个智能体一个） */
-    private fun agentsInChannel(
+    private suspend fun agentsInChannel(
         channel: com.cjhsy.linkzone.core.host.HostRef,
     ): List<com.cjhsy.linkzone.core.host.HostRef> = when (channel.kind) {
         com.cjhsy.linkzone.core.host.HostKind.Local ->
-            llmRepository.observeAgents().value.map {
+            llmRepository.getAgents().map {
                 com.cjhsy.linkzone.core.host.HostRef.local(it.id)
             }
         com.cjhsy.linkzone.core.host.HostKind.Account ->
@@ -483,7 +485,7 @@ class ChatViewModel(
                 com.cjhsy.linkzone.core.host.HostRef.account(it.id)
             }
         com.cjhsy.linkzone.core.host.HostKind.Remote ->
-            // 远程要按服务器查，且是网络请求：这里只给「已知的」。
+            // 远程按服务器查是网络请求：这里只给「已知的」。
             // 一台服务器时不猜智能体，直接让选择器去拉（选择器里会展开服务器）。
             remoteServers.servers.value
                 .filter { it.enabled }
@@ -1673,7 +1675,8 @@ class ChatViewModel(
                 val res = chatRepository.deleteConversation(convId)
                 if (res.isFailure) {
                     _state.value = _state.value.copy(
-                        error = res.exceptionOrNull().toUserMessage("删除云端会话失败")
+                        error = res.exceptionOrNull()?.toUserMessage("删除云端会话失败")
+                            ?: "删除云端会话失败"
                     )
                     return@launch
                 }

@@ -216,9 +216,11 @@ fun MainScreen(
                 // 顶栏「+」= 在当前通道下新建。通道内只有一个智能体时直接建；
                 // 否则弹选择器让用户选（云端通道只有一个主会话，直接打开）。
                 onNewConversation = {
-                    if (chatViewModel.newConversationOnActiveHost()) {
-                        pickerChannelOnly = true
-                        showEnginePicker = true
+                    scope.launch {
+                        if (chatViewModel.newConversationOnActiveHost()) {
+                            pickerChannelOnly = true
+                            showEnginePicker = true
+                        }
                     }
                 },
                 onManageAgents = { onNavigate("llm_hub") },
