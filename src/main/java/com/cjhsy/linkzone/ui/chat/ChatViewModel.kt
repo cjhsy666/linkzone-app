@@ -62,6 +62,9 @@ import com.cjhsy.linkzone.data.ai.applyTimeReminder
 import com.cjhsy.linkzone.data.ai.mcp.McpManager
 import com.cjhsy.linkzone.data.remote.UpsertMsgRequest
 import com.cjhsy.linkzone.data.repository.LlmRepository
+import com.cjhsy.linkzone.core.host.HostKind
+import com.cjhsy.linkzone.core.host.HostRef
+import com.cjhsy.linkzone.ui.drawer.ConversationHostGrouping
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -340,15 +343,17 @@ class ChatViewModel(
      *
      * 之后调用方（UI）按新宿主渲染：会话列表会随 [activeConversations] 自动换掉。
      */
-    fun selectHost(host: com.cjhsy.linkzone.core.host.HostRef) {
+    fun selectHost(host: HostRef) {
         if (_activeHost.value == host) return
-        settleLocalGeneration()
         _activeHost.value = host
         llmPrefs.putString(KEY_ACTIVE_HOST, host.encode())
         // 清空会话视图但保留宿主：抽屉列表由 activeConversations 自动换掉
         _state.value = ChatUiState()
         harnessJob?.cancel()
         viewModelScope.launch {
+            // 先收尾旧宿主的在途生成（suspend，只能在协程里调）。
+            // 顺序重要：必须在打开新会话之前完成，否则流式回包会写进新会话。
+            settleLocalGeneration()
             // 新宿主下打开它最近的一条会话；没有则留空等用户新建
             val recent = conversations.value
                 .filter { ConversationHostGrouping.hostOf(it) == host }
@@ -884,8 +889,8 @@ class ChatViewModel(
             _state.value = _state.value.copy(error = ErrorMessages.GUEST_NO_CLOUD)
             return
         }
-        switchHostSilently(com.cjhsy.linkzone.core.host.HostRef.Cloud)
         viewModelScope.launch {
+            switchHostSilently(HostRef.Cloud)
             val existing = serverConvs.value.firstOrNull { isMainConv(it.id) }
             if (existing != null) {
                 if (existing.id != _state.value.currentConvId) openConv(existing)
@@ -929,12 +934,19 @@ class ChatViewModel(
         }
     }
 
-    /** 切换宿主但不重开会话（调用方随后自己 openConv） */
-    private fun switchHostSilently(host: com.cjhsy.linkzone.core.host.HostRef) {
+    /**
+     * 切换宿主但不重开会话（调用方随后自己 openConv）。
+     *
+     * 与 [selectHost] 的差别只在「要不要自动打开会话」。这里同样必须先收尾—— 
+     * 新建会话的场景下旧宿主可能正在生成，不收尾会让流式回包写进新会话。
+     * 但调用方（createLocalConversation 等）本身已在协程里，所以这里不用
+     * 再起协程，直接挂起调用方即可。
+     */
+    private suspend fun switchHostSilently(host: HostRef) {
         if (_activeHost.value == host) return
-        settleLocalGeneration()
         _activeHost.value = host
         llmPrefs.putString(KEY_ACTIVE_HOST, host.encode())
+        settleLocalGeneration()
     }
 
     /** 服务端可用智能体列表（抽屉「服务端智能体」分组用） */
