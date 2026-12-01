@@ -2631,80 +2631,7 @@ class ChatViewModel(
             emptyList()
         }
         val searchOptions = if (agent.enableWebSearch) llmRepository.getSelectedSearchOptions() else null
-        val tools = buildList {
-            if (agent.enableMemory) {
-                addAll(
-                    buildMemoryTools(
-                        json = json,
-                        onCreation = { content -> llmRepository.addMemory(memoryAgentId, content) },
-                        onUpdate = { id, content -> llmRepository.updateMemoryContent(id, content) },
-                        onDelete = { id -> llmRepository.deleteMemory(id) },
-                    )
-                )
-            }
-            addAll(createSearchTools(searchOptions))
-            addAll(createSkillTools(agent.enabledSkills, llmRepository.getSkills()))
-            // skill 创作工具：对话中创建/优化本地 skill（对齐 skill-creator 的对话驱动体验）
-            addAll(createSkillWriteTools(
-                getSkills = { llmRepository.getSkills() },
-                upsertSkill = { llmRepository.upsertSkill(it) }
-            ))
-            // 本地工具：时间感知/剪贴板/追问/日历/TTS，按智能体开关启用
-            addAll(createLocalTools(
-                appContext, agent.localTools, askUserBridge, askPhotoBridge,
-                supportsImageInput = supportsVision(model)
-            ))
-            // 会话查询工具：让模型按需检索历史会话（仅本地会话可见）
-            if (agent.enableConversationTools) {
-                addAll(createConversationTools(
-                    loadConversations = {
-                        localStore.getConversations().map {
-                            ConvSummary(it.id, it.name, it.last_msg, it.lastTime)
-                        }
-                    },
-                    loadAllMessages = { convId -> localStore.loadAllMessages(convId) }
-                ))
-            }
-            // 图片生成：模型按用户要求主动出图，结果直接渲染进回复气泡
-            if (agent.enableImageGeneration) {
-                resolveImageModel(agent)?.let { (imgSetting, imgModel) ->
-                    add(buildImageGenerateTool(appContext, providerManager, imgSetting, imgModel))
-                }
-            }
-            // 代码工作区：本地 / SSH 同一种工作区，统一注入 workspace_* 四工具。
-            // workspaceId 优先（新绑定总是只写一个字段）；sshWorkspaceId 兼容旧数据。
-            val wsBackend: com.cjhsy.linkzone.workspace.WorkspaceBackend? = run {
-                val localId = agent.workspaceId
-                if (localId != null) {
-                    workspaceManager.get(localId)?.let {
-                        com.cjhsy.linkzone.workspace.LocalWorkspaceBackend(
-                            workspace = it,
-                            runner = com.cjhsy.linkzone.workspace.WorkspaceShellRunner
-                                .select(appContext)
-                        )
-                    }
-                } else {
-                    agent.sshWorkspaceId?.let { sshId ->
-                        llmRepository.getSshWorkspace(sshId)?.takeIf { it.enabled }?.let { cfg ->
-                            com.cjhsy.linkzone.data.ai.SshSessionManager.init(appContext.filesDir)
-                            com.cjhsy.linkzone.workspace.SshWorkspaceBackend(cfg)
-                        }
-                    }
-                }
-            }
-            wsBackend?.let { addAll(createWorkspaceTools(it)) }
-            mcpManager.getAllAvailableTools(agent.mcpServers).forEach { (serverId, serverName, tool) ->
-                add(
-                    Tool(
-                        name = "mcp__${serverName}__${tool.name}",
-                        description = tool.description ?: "",
-                        parameters = { tool.inputSchema },
-                        needsApproval = { tool.needsApproval },
-                        execute = { args -> mcpManager.callTool(serverId, tool.name, args.jsonObject) },
-                    )
-                )
-            }
-        }
+        val tools = buildLocalTools(agent, model, searchOptions, memoryAgentId)
         // 记忆与工具索引拼进系统提示（顺序对齐 RikkaHub：记忆块在前、工具索引在后）
         val memoryPrompt = if (agent.enableMemory) buildMemoryPrompt(memories) else ""
         val toolPrompt = tools.joinToString("\n") { it.systemPrompt(model, context) }.trim()
@@ -3210,6 +3137,98 @@ class ChatViewModel(
         }
         return null
     }
+    /**
+     * 组装本地生成要注入的工具集（记忆 / 搜索 / 技能 / 本地 / 会话 / 出图 / 工作区 / MCP）。
+     *
+     * # 为什么单独抽出来
+     *
+     * 这段原本嵌在 [runLocalGeneration] 里，占 74 行。它与流式收发、状态机都无关——
+     * 输入是「智能体配置 + 模型」，输出是「一组 Tool」，是个纯装配函数。
+     * 留在主流程里让那个函数长到 377 行，读代码时要在「调用模型」和「拼工具」之间反复跳。
+     *
+     * @param searchOptions 联网搜索配置；null 表示未启用
+     * @param memoryAgentId 记忆归属 id（全局记忆或本智能体）
+     */
+    private fun buildLocalTools(
+        agent: LlmAgent,
+        model: Model,
+        searchOptions: com.cjhsy.linkzone.data.search.SearchServiceOptions?,
+        memoryAgentId: String,
+    ): List<Tool> = buildList {
+            if (agent.enableMemory) {
+                addAll(
+                    buildMemoryTools(
+                        json = json,
+                        onCreation = { content -> llmRepository.addMemory(memoryAgentId, content) },
+                        onUpdate = { id, content -> llmRepository.updateMemoryContent(id, content) },
+                        onDelete = { id -> llmRepository.deleteMemory(id) },
+                    )
+                )
+            }
+            addAll(createSearchTools(searchOptions))
+            addAll(createSkillTools(agent.enabledSkills, llmRepository.getSkills()))
+            // skill 创作工具：对话中创建/优化本地 skill（对齐 skill-creator 的对话驱动体验）
+            addAll(createSkillWriteTools(
+                getSkills = { llmRepository.getSkills() },
+                upsertSkill = { llmRepository.upsertSkill(it) }
+            ))
+            // 本地工具：时间感知/剪贴板/追问/日历/TTS，按智能体开关启用
+            addAll(createLocalTools(
+                appContext, agent.localTools, askUserBridge, askPhotoBridge,
+                supportsImageInput = supportsVision(model)
+            ))
+            // 会话查询工具：让模型按需检索历史会话（仅本地会话可见）
+            if (agent.enableConversationTools) {
+                addAll(createConversationTools(
+                    loadConversations = {
+                        localStore.getConversations().map {
+                            ConvSummary(it.id, it.name, it.last_msg, it.lastTime)
+                        }
+                    },
+                    loadAllMessages = { convId -> localStore.loadAllMessages(convId) }
+                ))
+            }
+            // 图片生成：模型按用户要求主动出图，结果直接渲染进回复气泡
+            if (agent.enableImageGeneration) {
+                resolveImageModel(agent)?.let { (imgSetting, imgModel) ->
+                    add(buildImageGenerateTool(appContext, providerManager, imgSetting, imgModel))
+                }
+            }
+            // 代码工作区：本地 / SSH 同一种工作区，统一注入 workspace_* 四工具。
+            // workspaceId 优先（新绑定总是只写一个字段）；sshWorkspaceId 兼容旧数据。
+            val wsBackend: com.cjhsy.linkzone.workspace.WorkspaceBackend? = run {
+                val localId = agent.workspaceId
+                if (localId != null) {
+                    workspaceManager.get(localId)?.let {
+                        com.cjhsy.linkzone.workspace.LocalWorkspaceBackend(
+                            workspace = it,
+                            runner = com.cjhsy.linkzone.workspace.WorkspaceShellRunner
+                                .select(appContext)
+                        )
+                    }
+                } else {
+                    agent.sshWorkspaceId?.let { sshId ->
+                        llmRepository.getSshWorkspace(sshId)?.takeIf { it.enabled }?.let { cfg ->
+                            com.cjhsy.linkzone.data.ai.SshSessionManager.init(appContext.filesDir)
+                            com.cjhsy.linkzone.workspace.SshWorkspaceBackend(cfg)
+                        }
+                    }
+                }
+            }
+            wsBackend?.let { addAll(createWorkspaceTools(it)) }
+            mcpManager.getAllAvailableTools(agent.mcpServers).forEach { (serverId, serverName, tool) ->
+                add(
+                    Tool(
+                        name = "mcp__${serverName}__${tool.name}",
+                        description = tool.description ?: "",
+                        parameters = { tool.inputSchema },
+                        needsApproval = { tool.needsApproval },
+                        execute = { args -> mcpManager.callTool(serverId, tool.name, args.jsonObject) },
+                    )
+                )
+            }
+    }
+
 
     /** 组装 LLM 请求消息：system（prompt 变量替换）+ 历史上下文（阶梯式截断）+ 提示词注入 */
     private suspend fun buildLocalContext(
