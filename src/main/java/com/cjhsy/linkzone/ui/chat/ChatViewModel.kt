@@ -298,7 +298,19 @@ class ChatViewModel(
     // 并清空当前会话（不迁移消息——不同 host 的数据本来就不互通）。
     // 这里照此建模。
 
-    private val _activeHost = MutableStateFlow<com.cjhsy.linkzone.core.host.HostRef?>(null)
+    // 默认直接落「本机」通道，与登录态无关。
+    //
+    // # 为什么不按登录态分默认值
+    //
+    // 旧实现在登录态下默认进「账号」通道。但它依赖网络：云端不可达时
+    // 首页会显示「我是 LinkZone 智能助手」，点建议胶囊才报错——首页
+    // 承诺了一件它做不到的事。
+    //
+    // 本机通道永远可用（消息不出设备、不需要 token），是唯一能保证
+    // 「打开就能用」的起点。用户要用云端/远程，点底部胶囊切一次即可。
+    private val _activeHost = MutableStateFlow<com.cjhsy.linkzone.core.host.HostRef?>(
+        com.cjhsy.linkzone.core.host.HostRef.LocalChannel
+    )
 
     /** 当前宿主；null 表示还没确定（启动引导中） */
     val activeHost: StateFlow<com.cjhsy.linkzone.core.host.HostRef?> = _activeHost.asStateFlow()
@@ -891,13 +903,16 @@ class ChatViewModel(
      * 与 dsh-go 一致：activeHost 持久化，下次启动直接回到上次的宿主。
      * 恢复失败（智能体已删除 / 未登录时选了云端）时退回默认。
      */
+    /**
+     * 恢复上次使用的宿主（启动时调用一次）。
+     *
+     * 与 dsh-go 一致：activeHost 持久化，下次启动回到上次的通道。
+     * 没有任何历史值时（首次安装 / 存储被清）**一律落本机**，
+     * 不看登录态——见 [_activeHost] 的说明。
+     */
     private fun restoreActiveHost() {
         val saved = com.cjhsy.linkzone.core.host.HostRef.decode(llmPrefs.getString(KEY_ACTIVE_HOST))
-        val fallback = if (guestMode.value) {
-            com.cjhsy.linkzone.core.host.HostRef.LocalChannel
-        } else {
-            com.cjhsy.linkzone.core.host.HostRef.AccountChannel
-        }
+        val fallback = com.cjhsy.linkzone.core.host.HostRef.LocalChannel
         // 统一成通道形态：旧版本存的是带 agentId 的完整形态，
         // 这里 channel() 一次，避免「升级后列表只剩一个智能体」。
         val host = (saved ?: fallback).channel()
@@ -944,16 +959,12 @@ class ChatViewModel(
         }
         // 已经打开会话（如手动重试）就不抢，尊重用户当前所在会话
         if (_state.value.currentConvId.isBlank()) {
-            val host = _activeHost.value
-            val cachedTarget = if (host == null) {
-                // 宿主尚未确定（极早期）：沿用旧行为，优先云端主会话
-                serverConvs.value.firstOrNull { isMainConv(it.id) }
-            } else {
-                // 只从**当前宿主的**会话里挑最近一条：切宿主后不该跳回别的宿主
-                conversations.value
-                    .filter { ConversationHostGrouping.hostOf(it) == host }
-                    .maxByOrNull { com.cjhsy.linkzone.core.time.toEpochMillis(it.lastTime) }
-            }
+            // _activeHost 初始就是 LocalChannel，不再有「宿主未确定」的阶段，
+            // 所以这里只需按通道挑最近一条。
+            val channel = _activeHost.value
+            val cachedTarget = conversations.value
+                .filter { ConversationHostGrouping.hostOf(it).belongsTo(channel) }
+                .maxByOrNull { com.cjhsy.linkzone.core.time.toEpochMillis(it.lastTime) }
             if (cachedTarget != null) openConv(cachedTarget)
         }
         val autoOpenedConvId = _state.value.currentConvId
