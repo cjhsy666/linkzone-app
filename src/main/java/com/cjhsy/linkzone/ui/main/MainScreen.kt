@@ -128,25 +128,12 @@ fun MainScreen(
                 windowInsets = WindowInsets(0, 0, 0, 0)
             ) {
                 AppDrawer(
-                    profile = profile,
                     guest = guest,
                     onLoginClick = onLoginClick,
-                    // 运行位置栏：图标与名称由 activeHost 决定（AppDrawer 内部渲染），
-                    // 这里只给状态文案与在线标志——它们依赖连接/登录状态，是 UI 层信息。
+                    // 三通道平铺（本机/账号/远程），点段即切；远程多台时才弹选择器
                     activeHost = activeHostState,
                     onSelectHost = { chatViewModel.selectHost(it) },
-                    engineState = when {
-                        guest -> "未登录 · 仅本地可用"
-                        activeHostState?.isServer == true -> "服务端 · SSE"
-                        activeHostState?.isLocal == true -> "本机 · 直连 AI"
-                        else -> if (drawerChat.connected) "已连接" else "未连接"
-                    },
-                    engineOnline = when {
-                        guest -> false
-                        activeHostState?.isLocal == true -> true
-                        activeHostState?.isServer == true -> true
-                        else -> drawerChat.connected
-                    },
+                    remoteServerCount = chatViewModel.remoteServerCount(),
                     onOpenEnginePicker = {
                         scope.launch {
                             drawerState.close()
@@ -159,7 +146,6 @@ fun MainScreen(
                     serverAgents = serverAgents,
                     remoteAgents = emptyList(),
                     currentConvId = drawerChat.currentConvId,
-                    connected = drawerChat.connected,
                     onSwitchConversation = { convId ->
                         closeDrawer()
                         chatViewModel.switchConversation(convId)

@@ -116,8 +116,7 @@ fun AppDrawer(
      *
      * 名称与图标不在这里传：它们由 [activeHost] 决定，AppDrawer 内部渲染。
      */
-    engineState: String = "",
-    engineOnline: Boolean = false,
+    remoteServerCount: Int = 0,
     /** 点击运行位置栏 → 打开引擎选择器 */
     onOpenEnginePicker: () -> Unit = {},
     /** 本地智能体清单（二级 tab 分组用，按 id → 名称映射） */
@@ -127,7 +126,6 @@ fun AppDrawer(
     /** 远程服务器上的智能体（用于给远程会话分组命名；可能跨多台，按 id 去重） */
     remoteAgents: List<com.cjhsy.linkzone.data.remote.HarnessAgent> = emptyList(),
     currentConvId: String,
-    connected: Boolean,
     onSwitchConversation: (String) -> Unit,
     onDeleteConversation: (String) -> Unit,
     onPinConversation: (String, Boolean) -> Unit = { _, _ -> },
@@ -544,31 +542,148 @@ fun AppDrawer(
             }
         }
 
-        // ---------- 运行位置栏（常驻）：消息在哪里跑 ----------
-        // 参考 dsh 抽屉底部的「本机 · 运行中 ⌄」：它把「用什么跑」当作
-        // 一个持续可见的状态，而不是一次性选择。点它才弹出引擎选择器。
-        RunLocationBar(
-            host = activeHost,
-            stateText = engineState,
-            online = engineOnline,
-            onClick = onOpenEnginePicker
+        // ---------- 底部身份栏（一行）：三通道切换 + 我的 + 设置 ----------
+        IdentityBar(
+            activeHost = activeHost,
+            guest = guest,
+            remoteServerCount = remoteServerCount,
+            onSelectChannel = onSelectHost,
+            onRemoteClick = onOpenEnginePicker,
+            onProfile = {
+                if (guest) onLoginClick?.invoke() else onNavigate("profile")
+            },
+            onSettings = { onNavigate("settings") }
         )
+    }
+}
 
-        // ---------- 底部资料卡（点头像/昵称进入「我的」，右上角设置图标进入设置） ----------
-        // 游客态：资料卡改成「登录」入口，右侧仍是设置（模型/工具配置在那里）。
-        if (guest) {
-            GuestLoginCard(
-                onLogin = { onLoginClick?.invoke() },
-                onSettings = { onNavigate("settings") }
+/**
+ * 底部身份栏：一行放下「三个运行位置 + 我的 + 设置」。
+ *
+ * # 为什么三通道平铺而不是「先点开再选」
+ *
+ * 旧版是两行（运行位置栏 + 资料卡），点运行位置再弹选择器，多一步。
+ * 这里把三个通道直接画成段选，点一下就切过去——切换是高频动作，
+ * 不该藏在弹层里。
+ *
+ * # 与 dsh-go IdentityBar 的差异
+ *
+ * dsh-go 是「一个 HostChip（当前主机）+ 两个圆键」，因为它的宿主是
+ * 用户自建的 SSH，数量不定、名字任意。这里只有三个固定通道，
+ * 所以平铺更直接：用户一眼看到自己有哪些选择。
+ *
+ * # 游客态
+ *
+ * 账号与远程两段置灰（点了走登录），本机段正常。不隐藏——新用户
+ * 应该看到「登录后还有两个地方能用」。
+ */
+@Composable
+private fun IdentityBar(
+    activeHost: com.cjhsy.linkzone.core.host.HostRef?,
+    guest: Boolean,
+    remoteServerCount: Int,
+    onSelectChannel: (com.cjhsy.linkzone.core.host.HostRef) -> Unit,
+    onRemoteClick: () -> Unit,
+    onProfile: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    HorizontalDivider(
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // 三个通道段：等分剩余宽度，选中项高亮
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            ChannelSegment(
+                label = "本机",
+                selected = activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Local,
+                enabled = true,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelectChannel(com.cjhsy.linkzone.core.host.HostRef.LocalChannel) },
             )
-        } else {
-            DrawerHeader(
-                profile = profile,
-                connected = connected,
-                onClick = { onNavigate("profile") },
-                onSettings = { onNavigate("settings") }
+            ChannelSegment(
+                label = "账号",
+                selected = activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Account,
+                enabled = !guest,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelectChannel(com.cjhsy.linkzone.core.host.HostRef.AccountChannel) },
+            )
+            ChannelSegment(
+                // 有服务器时显示「远程」；没配置时仍是「远程」，点击去配置
+                label = if (remoteServerCount > 1) "远程 $remoteServerCount" else "远程",
+                selected = activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Remote,
+                enabled = !guest,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    // 多台时先让用户选哪一台；0 或 1 台直接进（0 台会落到配置页）
+                    if (remoteServerCount > 1 || remoteServerCount == 0) onRemoteClick()
+                    else onSelectChannel(
+                        com.cjhsy.linkzone.core.host.HostRef.remoteChannel("")
+                    )
+                },
             )
         }
+        Spacer(Modifier.width(2.dp))
+        IconButton(onClick = onProfile, modifier = Modifier.size(34.dp)) {
+            Icon(
+                imageVector = Icons.Filled.Person,
+                contentDescription = if (guest) "登录" else "我的",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        IconButton(onClick = onSettings, modifier = Modifier.size(34.dp)) {
+            Icon(
+                imageVector = Icons.Filled.Settings,
+                contentDescription = "设置",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+/** 通道段：胶囊底 + 选中主色。禁用时变淡但仍可点（点击走登录）。 */
+@Composable
+private fun ChannelSegment(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val bg = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f)
+    val fg = when {
+        selected -> MaterialTheme.colorScheme.primary
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -584,90 +699,6 @@ fun AppDrawer(
  * 想知道「我刚才那句话发给谁了」——那不该只有点开才看得到。
  */
 @Composable
-private fun RunLocationBar(
-    host: com.cjhsy.linkzone.core.host.HostRef?,
-    stateText: String,
-    online: Boolean,
-    onClick: () -> Unit
-) {
-    HorizontalDivider(
-        thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-    )
-    val label = when {
-        host == null -> "选择运行位置"
-        host.isCloud -> "LinkZone 云端"
-        host.kind == com.cjhsy.linkzone.core.host.HostKind.Account -> "服务端智能体"
-        host.kind == com.cjhsy.linkzone.core.host.HostKind.Remote -> "远程 · " + (host.id ?: "harness")
-        else -> "本机智能体"
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)),
-            contentAlignment = Alignment.Center
-        ) {
-            // 图标由宿主种类决定——这是 dsh-go hostKindIcon 的等价物
-            val icon = when {
-                host == null -> Icons.Filled.PhoneAndroid
-                host.kind == com.cjhsy.linkzone.core.host.HostKind.Account -> Icons.Filled.Cloud
-                host.kind == com.cjhsy.linkzone.core.host.HostKind.Remote -> Icons.Filled.Dns
-                else -> Icons.Filled.PhoneAndroid
-            }
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(17.dp)
-            )
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (stateText.isNotBlank()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(5.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (online) SuccessGreen
-                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                            )
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = stateText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-        Icon(
-            imageVector = Icons.Filled.KeyboardArrowDown,
-            contentDescription = "切换运行位置",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-            modifier = Modifier.size(18.dp)
-        )
-    }
-}
 
 /**
  * 游客态底部卡片：显示「未登录 · 本机模式」+ 登录按钮。
@@ -676,71 +707,6 @@ private fun RunLocationBar(
  * 而实际上是「本来就没有云端连接」。
  */
 @Composable
-private fun GuestLoginCard(
-    onLogin: () -> Unit,
-    onSettings: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-    ) {
-        HorizontalDivider(
-            thickness = 0.5.dp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Person,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-            Spacer(Modifier.width(11.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "本机模式",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "本地智能体可用，登录后解锁云端",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            TextButton(onClick = onLogin) {
-                Text("登录", fontWeight = FontWeight.Medium)
-            }
-            IconButton(onClick = onSettings, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    imageVector = Icons.Filled.Settings,
-                    contentDescription = "设置",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-        }
-    }
-}
 
 /** 分区小标题：极小、淡色 */
 /**
@@ -1103,87 +1069,3 @@ private fun ConversationDrawerItem(
 
 /** 底部资料卡：白底 + 顶部分割线，整卡可点进「我的」，右侧设置入口 */
 @Composable
-private fun DrawerHeader(
-    profile: UserProfile?,
-    connected: Boolean,
-    onClick: () -> Unit,
-    onSettings: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-    ) {
-        HorizontalDivider(
-            thickness = 0.5.dp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .clickable(onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Person,
-                    contentDescription = "我的",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-            Spacer(Modifier.width(11.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = profile?.username?.ifBlank { profile.linkzoneId } ?: "灵臻用户",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(if (connected) Color(0xFF34C759) else MaterialTheme.colorScheme.outline)
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = if (connected) "已连接" else "连接中…",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                    )
-                    if (profile != null) {
-                        val id = profile.linkzoneId
-                        Text(
-                            text = " · ID ${id.take(10)}${if (id.length > 10) "…" else ""}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-            IconButton(onClick = onSettings, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    imageVector = Icons.Filled.Settings,
-                    contentDescription = "设置",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-        }
-    }
-}

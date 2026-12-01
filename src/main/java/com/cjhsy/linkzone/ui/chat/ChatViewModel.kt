@@ -471,6 +471,9 @@ class ChatViewModel(
         return harnessStore.listRemoteAgents(server).getOrDefault(emptyList())
     }
 
+    /** 已启用的远程服务器数量（抽屉底部「远程」段显示台数，决定是否弹选择器） */
+    fun remoteServerCount(): Int = remoteServers.servers.value.count { it.enabled }
+
     /** DeepSeek 聊天记录导入的一次性提示（由主界面以 Toast 消费） */
     private val _chatImportNotice = MutableStateFlow<String?>(null)
     val chatImportNotice: StateFlow<String?> = _chatImportNotice.asStateFlow()
