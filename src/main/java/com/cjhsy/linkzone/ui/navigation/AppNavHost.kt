@@ -56,6 +56,8 @@ object Routes {
     const val LLM_MEMORY = "llm_memory"
     const val LLM_WORKSPACE = "llm_workspace"
     const val LLM_LOCAL_TOOLS = "llm_local_tools"
+    /** 远程 harness 服务器（别人的服务器 + 那台的 admin token） */
+    const val REMOTE_SERVERS = "remote_servers"
     const val STATS = "stats"
 }
 
