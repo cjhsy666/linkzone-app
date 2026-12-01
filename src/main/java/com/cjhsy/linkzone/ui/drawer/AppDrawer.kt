@@ -73,7 +73,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.cjhsy.linkzone.data.model.ConvItem
 import com.cjhsy.linkzone.data.model.LlmAgent
-import com.cjhsy.linkzone.data.model.UserProfile
 import com.cjhsy.linkzone.ui.components.LzConfirmDialog
 
 /**
@@ -86,7 +85,6 @@ import com.cjhsy.linkzone.ui.components.LzConfirmDialog
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun AppDrawer(
-    profile: UserProfile?,
     /**
      * 当前宿主的会话（**唯一列表数据源**）。
      *
@@ -687,27 +685,6 @@ private fun ChannelSegment(
     }
 }
 
-/**
- * 运行位置栏：常驻在抽屉底部，显示「消息在哪跑」+ 点击切换。
- *
- * 形态参考 dsh 的「本机 · 运行中 ⌄」：
- *   · 左侧圆形图标 = 当前位置的类型（手机 / 服务器）
- *   · 中间两行 = 名称 + 状态（在线/离线/需登录）
- *   · 右侧 chevron = 可点，展开选择器
- *
- * 为什么不用普通按钮：这栏是**状态指示**而不只是入口。用户随时可能
- * 想知道「我刚才那句话发给谁了」——那不该只有点开才看得到。
- */
-@Composable
-
-/**
- * 游客态底部卡片：显示「未登录 · 本机模式」+ 登录按钮。
- *
- * 不用 DrawerHeader 的样式：那里显示「连接中…」会让游客以为网络有问题，
- * 而实际上是「本来就没有云端连接」。
- */
-@Composable
-
 /** 分区小标题：极小、淡色 */
 /**
  * 状态筛选胶囊行：全部 / 运行中 / 待确认 / 未读。
@@ -1066,6 +1043,3 @@ private fun ConversationDrawerItem(
         }
     }
 }
-
-/** 底部资料卡：白底 + 顶部分割线，整卡可点进「我的」，右侧设置入口 */
-@Composable
