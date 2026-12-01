@@ -26,6 +26,7 @@ import com.cjhsy.linkzone.ui.main.MainScreen
 import com.cjhsy.linkzone.ui.notification.NotificationScreen
 import com.cjhsy.linkzone.ui.profile.ProfileEditScreen
 import com.cjhsy.linkzone.ui.profile.ProfileScreen
+import com.cjhsy.linkzone.ui.remote.RemoteServersScreen
 import com.cjhsy.linkzone.ui.settings.SettingsScreen
 import com.cjhsy.linkzone.ui.signin.SignInScreen
 import com.cjhsy.linkzone.ui.wallet.WalletScreen
@@ -253,6 +254,10 @@ fun AppNavHost(
 
         composable(Routes.LLM_WORKSPACE) {
             WorkspaceScreen(onBack = { navController.popBackStack() })
+        }
+
+        composable(Routes.REMOTE_SERVERS) {
+            RemoteServersScreen(onBack = { navController.popBackStack() })
         }
 
         composable(Routes.LLM_LOCAL_TOOLS) {

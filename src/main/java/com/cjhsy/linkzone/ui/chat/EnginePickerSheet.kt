@@ -23,6 +23,10 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -77,6 +81,27 @@ fun EnginePickerSheet(
     /** 当前服务端会话绑定的 agentId（高亮用） */
     currentHarnessAgentId: String? = null,
     onPickServer: (com.cjhsy.linkzone.data.remote.HarnessAgent) -> Unit = {},
+
+    /**
+     * 远程 harness 服务器（别人的服务器）。空表示还没配置。
+     *
+     * 与「我的账号」的服务端智能体分开列：它们的 token 不同、服务器不同，
+     * 混在一起会让用户以为「同一个智能体在两台机器上」。
+     */
+    remoteServers: List<com.cjhsy.linkzone.core.host.RemoteServerConfig> = emptyList(),
+    /** 已展开的远程服务器 id（按需拉智能体，避免打开选择器就请求所有服务器） */
+    expandedRemoteId: String? = null,
+    /** 该服务器上可用的智能体（未展开时为空） */
+    remoteAgents: List<com.cjhsy.linkzone.data.remote.HarnessAgent> = emptyList(),
+    /** 当前是否某个远程会话（高亮用） */
+    currentRemoteServerId: String? = null,
+    currentRemoteAgentId: String? = null,
+    /** 展开/收起某台服务器 */
+    onToggleRemote: (serverId: String) -> Unit = {},
+    onPickRemote: (serverId: String, agent: com.cjhsy.linkzone.data.remote.HarnessAgent) -> Unit =
+        { _, _ -> },
+    /** 去配置远程服务器（没有任何一台时显示） */
+    onManageRemoteServers: () -> Unit = {},
     onPickCloud: () -> Unit,
     onPickLocal: (LlmAgent) -> Unit,
     onManageAgents: () -> Unit,
@@ -177,7 +202,97 @@ fun EnginePickerSheet(
                 }
             }
 
-            // ---------- 入口 3：本地智能体（无需登录，始终可用） ----------
+            // ---------- 入口 3：远程服务器（别人的 LinkZone，admin token） ----------
+            //
+            // 与「服务端智能体」并列但独立：那组用你的账号 token 调你的服务器，
+            // 这组用那台的 admin token 调那台。用户心智上它们是两个地方。
+            Text(
+                text = "远程服务器 · 用管理端 Token",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp)
+            )
+            if (remoteServers.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onManageRemoteServers)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "添加远程服务器",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            } else {
+                remoteServers.filter { it.enabled }.forEach { server ->
+                    val expanded = server.id == expandedRemoteId
+                    EngineRow(
+                        title = server.name.ifBlank { "未命名服务器" },
+                        subtitle = server.baseUrl,
+                        selected = currentRemoteServerId == server.id,
+                        onClick = { onToggleRemote(server.id) },
+                        leading = {
+                            EngineIcon {
+                                Icon(
+                                    imageVector = if (expanded) Icons.Filled.KeyboardArrowDown
+                                    else Icons.Filled.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    )
+                    if (expanded) {
+                        if (remoteAgents.isEmpty()) {
+                            Text(
+                                text = "这台服务器上没有可用智能体（或 token 无效）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 46.dp, top = 2.dp, bottom = 4.dp)
+                            )
+                        } else {
+                            remoteAgents.forEach { agent ->
+                                Box(Modifier.padding(start = 20.dp)) {
+                                    EngineRow(
+                                        title = agent.name.ifBlank { "未命名智能体" },
+                                        subtitle = agent.model.ifBlank { "默认模型" },
+                                        selected = currentRemoteServerId == server.id &&
+                                            agent.id == currentRemoteAgentId,
+                                        onClick = { onPickRemote(server.id, agent) },
+                                        leading = {
+                                            EngineIcon {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Dns,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.secondary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                TextButton(onClick = onManageRemoteServers, modifier = Modifier.padding(start = 4.dp)) {
+                    Text("管理远程服务器", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+
+            // ---------- 入口 4：本地智能体（无需登录，始终可用） ----------
             Text(
                 text = "本地智能体 · 直连 AI 服务商（无需登录）",
                 style = MaterialTheme.typography.labelMedium,

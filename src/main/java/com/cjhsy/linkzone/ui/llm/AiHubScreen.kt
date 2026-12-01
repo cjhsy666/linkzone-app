@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Api
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Memory
@@ -218,6 +219,12 @@ private val aiHubEntries = listOf(
         title = "代码工作区",
         desc = "本机或 SSH 远端：文件浏览与命令台",
         route = Routes.LLM_WORKSPACE
+    ),
+    AiHubEntry(
+        icon = Icons.Filled.Dns,
+        title = "远程服务器",
+        desc = "用别的 LinkZone 服务器上的智能体",
+        route = Routes.REMOTE_SERVERS
     ),
     AiHubEntry(
         icon = Icons.Filled.BarChart,

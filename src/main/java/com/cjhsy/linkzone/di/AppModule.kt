@@ -290,6 +290,13 @@ val appModule = module {
     viewModel { LlmAgentViewModel(get(), get()) }
     viewModel { LlmExtensionViewModel(androidContext(), get()) }
     viewModel { LlmMcpViewModel(get(), get()) }
+
+    // 远程 harness 服务器管理（配置 + 连通性探测）
+    viewModel {
+        com.cjhsy.linkzone.ui.remote.RemoteServersViewModel(
+            get(), get()
+        )
+    }
     viewModel { LlmSearchViewModel(get()) }
     viewModel { LlmMemoryViewModel(get()) }
     viewModel { com.cjhsy.linkzone.ui.stats.StatsViewModel(get()) }
