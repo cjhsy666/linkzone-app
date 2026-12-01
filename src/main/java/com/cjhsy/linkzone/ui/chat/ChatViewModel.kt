@@ -396,13 +396,20 @@ class ChatViewModel(
             // 先收尾旧通道的在途生成（suspend，只能在协程里调）。
             // 顺序重要：必须在打开新会话之前完成，否则流式回包会写进新会话。
             settleLocalGeneration()
-            // 新通道下打开最近一条会话；没有则留空等用户新建
+            // 新通道下打开最近一条会话；没有则开一个空的
             val recent = conversations.value
                 .filter { ConversationHostGrouping.hostOf(it).belongsTo(channel) }
                 .maxByOrNull { com.cjhsy.linkzone.core.time.toEpochMillis(it.lastTime) }
             when {
                 recent != null -> openConv(recent)
                 channel.isCloud -> openMainConversation()
+                // 非云端且没历史会话：开一个空的。
+                // 不建的话 ready 停在 false（上面刚把 state 重置成 ChatUiState），
+                // 输入栏禁用，用户以为切过去就坏了。
+                else -> {
+                    val agent = agentsInChannel(channel).firstOrNull()
+                    if (agent != null) createConversationFor(agent)
+                }
             }
         }
     }
@@ -493,8 +500,17 @@ class ChatViewModel(
                 com.cjhsy.linkzone.core.host.HostRef.local(it.id)
             }
         com.cjhsy.linkzone.core.host.HostKind.Account ->
-            _harnessAgents.value.map {
-                com.cjhsy.linkzone.core.host.HostRef.account(it.id)
+            // 先按已缓存的清单；缓存为空时现拉一次（切通道的第一下要能用，
+            // MainScreen 的启动刷新可能与用户点击并发，不能只依赖它）。
+            run {
+                if (_harnessAgents.value.isEmpty() && !guestMode.value) {
+                    harnessStore.listAgents()
+                        .takeIf { it.isSuccess }
+                        ?.let { _harnessAgents.value = it.data?.agents.orEmpty() }
+                }
+                _harnessAgents.value.map {
+                    com.cjhsy.linkzone.core.host.HostRef.account(it.id)
+                }
             }
         com.cjhsy.linkzone.core.host.HostKind.Remote ->
             // 远程按服务器查是网络请求：这里只给「已知的」。
@@ -936,7 +952,30 @@ class ChatViewModel(
         if (_state.value.currentConvId.isBlank()) {
             val latest = localStore.getConversations()
                 .maxByOrNull { com.cjhsy.linkzone.core.time.toEpochMillis(it.lastTime) }
-            if (latest != null) openConv(latest)
+            if (latest != null) {
+                openConv(latest)
+            }
+        }
+        // 一条会话都没有时也要开一个空的。
+        //
+        // # 为什么必须建
+        //
+        // ready 只在 openConv 里被置 true，而输入栏与空态的建议胶囊都读它。
+        // 首次安装（游客 + 本机通道 + 零会话）如果不建，界面会停在
+        // ready=false：输入框禁用、建议点不动，用户面对一个死页面。
+        //
+        // 旧实现能跑是因为默认通道是「账号」，bootstrapConversations 里的
+        // ensureConversation 会建出云端主会话。改成默认本机后就露出来了。
+        //
+        // 直接建 + openConv，而不是调 createLocalConversation：后者内部
+        // 又起了一个协程，本函数随后的 loading=false 会先执行，造成竞争。
+        if (_state.value.currentConvId.isBlank()) {
+            val agent = llmRepository.getAgents().firstOrNull()
+            if (agent != null) {
+                openConv(localStore.createConversation(agent))
+            }
+            // agent 为 null 说明默认智能体还没建好（ensureDefaultAgent 失败）：
+            // 此时留空但不报错，界面会引导去配置。
         }
         _state.value = _state.value.copy(loading = false)
     }
@@ -966,6 +1005,15 @@ class ChatViewModel(
                 .filter { ConversationHostGrouping.hostOf(it).belongsTo(channel) }
                 .maxByOrNull { com.cjhsy.linkzone.core.time.toEpochMillis(it.lastTime) }
             if (cachedTarget != null) openConv(cachedTarget)
+        }
+        // 本机通道下一条会话都没有时开一个空的。
+        //
+        // ready 只在 openConv 里置 true；不建的话输入栏永久禁用。默认通道
+        // 改成「本机」后，登录用户若从没在本机聊过就会撞上这个状态。
+        // 云端通道不在这里建：主会话由下面的 ensureConversation 负责。
+        if (_state.value.currentConvId.isBlank() && _activeHost.value?.isLocal == true) {
+            val agent = llmRepository.getAgents().firstOrNull()
+            if (agent != null) openConv(localStore.createConversation(agent))
         }
         val autoOpenedConvId = _state.value.currentConvId
 
@@ -1699,12 +1747,30 @@ class ChatViewModel(
                 // 本地 / 服务端 / 远程：消息缓存与会话行都在 Room
                 localStore.deleteConversation(convId)
             }
+            // 清掉这个 id 的活动标记与它的后台流。
+            // 不能用 stopBackgroundStreams()：那会停掉其他会话的流并清空
+            // 全部 running 标记（别的会话可能还在跑）。
+            markRunning(convId, false)
+            setPending(convId, false)
+            backgroundStreams.remove(convId)?.cancel()
             if (wasCurrent) {
-                // 优先切到同通道里剩下的会话；一个都没有就留空等新建
+                // 优先切到同通道里剩下的会话；一个都没有就开一个空的。
+                // 留空会让 ready 停在 false（输入栏禁用），所以宁可新建。
                 val remaining = conversations.value
                     .filter { it.id != convId }
                     .filter { com.cjhsy.linkzone.core.host.HostRef.of(it.id)?.belongsTo(_activeHost.value) == true }
-                remaining.maxByOrNull { it.lastTime }?.let { openConv(it) }
+                val next = remaining.maxByOrNull { it.lastTime }
+                if (next != null) {
+                    openConv(next)
+                } else {
+                    val channel = _activeHost.value
+                    if (channel?.isCloud == true) {
+                        openMainConversation()
+                    } else {
+                        channel?.let { ch -> agentsInChannel(ch).firstOrNull() }
+                            ?.let { createConversationFor(it) }
+                    }
+                }
             }
         }
     }
