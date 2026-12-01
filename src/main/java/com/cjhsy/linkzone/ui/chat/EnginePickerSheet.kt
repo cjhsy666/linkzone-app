@@ -103,6 +103,19 @@ fun EnginePickerSheet(
         { _, _ -> },
     /** 去配置远程服务器（没有任何一台时显示） */
     onManageRemoteServers: () -> Unit = {},
+    /**
+     * 段可见性。默认全开（顶栏标题点开的「切换引擎」）。
+     *
+     * 「抽屉 + 号」会关掉其他通道：当前在本机就只该看到本地智能体，
+     * 而不是把云端/远程全列出来让用户再选一次位置。
+     *
+     * 用三个布尔而不是一个 kind 参数：云端不是独立 kind，它是
+     * HostKind.Account 下 id=cloud 的特例，只有一个枚举表达不出来。
+     */
+    showCloud: Boolean = true,
+    showServerAgents: Boolean = true,
+    showRemote: Boolean = true,
+    showLocal: Boolean = true,
     onPickCloud: () -> Unit,
     onPickLocal: (LlmAgent) -> Unit,
     onManageAgents: () -> Unit,
@@ -129,6 +142,7 @@ fun EnginePickerSheet(
                 modifier = Modifier.padding(start = 4.dp, bottom = 10.dp)
             )
 
+            if (showCloud) {
             // ---------- 入口 1：云端对话 ----------
             // 走 LinkZone 适配器的 IM 管线，消息由框架内的插件/智能体处理。
             EngineRow(
@@ -149,6 +163,8 @@ fun EnginePickerSheet(
                 }
             )
 
+            if (showServerAgents) {
+            }
             // ---------- 入口 2：服务端智能体（harness 直连） ----------
             //
             // 与下面的「本地智能体」并列，但性质不同：
@@ -203,6 +219,8 @@ fun EnginePickerSheet(
                 }
             }
 
+            if (showRemote) {
+            }
             // ---------- 入口 3：远程服务器（别人的 LinkZone，admin token） ----------
             //
             // 与「服务端智能体」并列但独立：那组用你的账号 token 调你的服务器，
@@ -293,6 +311,8 @@ fun EnginePickerSheet(
                 }
             }
 
+            if (showLocal) {
+            }
             // ---------- 入口 4：本地智能体（无需登录，始终可用） ----------
             Text(
                 text = "本地智能体 · 直连 AI 服务商（无需登录）",
@@ -366,6 +386,7 @@ fun EnginePickerSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
             }
         }
         }

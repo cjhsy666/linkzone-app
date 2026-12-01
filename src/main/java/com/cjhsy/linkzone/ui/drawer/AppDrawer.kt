@@ -548,16 +548,29 @@ fun AppDrawer(
             }
         }
 
-        // ---------- 底部身份栏：只显示当前通道，点击展开切换 ----------
+        // ---------- 底部身份栏：图标看详情 + 胶囊换位置 + 设置 ----------
         IdentityBar(
             activeHost = activeHost,
             guest = guest,
             remoteServerCount = remoteServerCount,
             onOpenChannelPicker = onOpenChannelPicker,
-            onProfile = {
-                if (guest) onLoginClick?.invoke() else onNavigate("profile")
+            // 左侧图标按通道分流（dsh-go 的 identity-host-details）：
+            //   本机 → 本机设置（模型/工具/智能体）
+            //   账号 → 我的（个人资料、钱包、签到）
+            //   远程 → 远程服务器详情
+            onChannelDetails = {
+                when {
+                    guest -> onLoginClick?.invoke()
+                    activeHost?.isCloud == true ||
+                        activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Account ->
+                        onNavigate("profile")
+                    activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Remote ->
+                        onNavigate("remote_servers")
+                    // 本机（含未确定）：进设置页看模型与工具
+                    else -> onNavigate("settings")
+                }
             },
-            onSettings = { onNavigate("settings") }
+            onSettings = { onNavigate("app_settings") }
         )
     }
 
@@ -588,32 +601,25 @@ private fun IdentityBar(
     guest: Boolean,
     remoteServerCount: Int,
     onOpenChannelPicker: () -> Unit,
-    onProfile: () -> Unit,
+    /** 点左侧圆形图标：本机 → 本机设置；云端 → 我的；远程 → 该服务器详情 */
+    onChannelDetails: () -> Unit,
     onSettings: () -> Unit,
 ) {
-    // 不加分隔线。
-    //
-    // 原来这里有一条 0.5dp 的 hairline。问题不在粗细，在语义：
-    // 线下面的通道胶囊是圆角 22dp + 淡底，本身就像输入框；上面再压一条
-    // 线，整体读起来更像「列表 + 输入框」而不是「列表 + 当前状态」。
-    // 分隔靠间距（上下各 9/13dp）与胶囊淡底就够，不需要线。
+    // 不加分隔线。胶囊本身是圆角 + 淡底，再压一条 hairline 会读成
+    // 「列表 + 输入框」，而它实际是「列表 + 当前运行位置」。
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = 10.dp, end = 6.dp, top = 9.dp, bottom = 13.dp),
+            .padding(start = 8.dp, end = 6.dp, top = 9.dp, bottom = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 当前通道胶囊：图标 + 名称 + 状态，右侧 chevron 表示可展开
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .height(44.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f))
-                .clickable(onClick = onOpenChannelPicker)
-                .padding(start = 5.dp, end = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // 左侧圆形图标：**独立可点**（dsh-go 的 identity-host-details）。
+        // 它做的是「看详情」，与右侧胶囊的「换地方」是两件事——
+        // 之前图标只是胶囊里的一枚装饰，用户点它等于点胶囊，少了一个入口。
+        IconButton(
+            onClick = onChannelDetails,
+            modifier = Modifier.size(44.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -624,12 +630,23 @@ private fun IdentityBar(
             ) {
                 Icon(
                     imageVector = channelIcon(activeHost),
-                    contentDescription = null,
+                    contentDescription = channelDetailsHint(activeHost),
                     tint = channelTint(activeHost),
                     modifier = Modifier.size(18.dp),
                 )
             }
-            Spacer(Modifier.width(9.dp))
+        }
+        // 通道胶囊：名称 + 状态，点击换运行位置
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .height(44.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f))
+                .clickable(onClick = onOpenChannelPicker)
+                .padding(start = 10.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Column(Modifier.weight(1f)) {
                 Text(
                     text = channelLabel(activeHost, remoteServerCount, guest),
@@ -656,23 +673,24 @@ private fun IdentityBar(
             )
         }
         Spacer(Modifier.width(4.dp))
-        IconButton(onClick = onProfile, modifier = Modifier.size(38.dp)) {
-            Icon(
-                imageVector = Icons.Filled.Person,
-                contentDescription = if (guest) "登录" else "我的",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                modifier = Modifier.size(19.dp)
-            )
-        }
-        IconButton(onClick = onSettings, modifier = Modifier.size(38.dp)) {
+        // 设置：统一进新的设置中心（本机模型/工具 + 账号 + 关于）
+        IconButton(onClick = onSettings, modifier = Modifier.size(44.dp)) {
             Icon(
                 imageVector = Icons.Filled.Settings,
                 contentDescription = "设置",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                modifier = Modifier.size(19.dp)
+                modifier = Modifier.size(20.dp)
             )
         }
     }
+}
+
+/** 左侧图标点击后去哪（无障碍文案用） */
+private fun channelDetailsHint(host: com.cjhsy.linkzone.core.host.HostRef?): String = when {
+    host == null -> "本机设置"
+    host.isCloud || host.kind == com.cjhsy.linkzone.core.host.HostKind.Account -> "我的"
+    host.kind == com.cjhsy.linkzone.core.host.HostKind.Remote -> "服务器详情"
+    else -> "本机设置"
 }
 
 /** 通道图标（与 dsh-go 的 hostKindIcon 对应） */

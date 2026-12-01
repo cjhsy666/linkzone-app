@@ -27,6 +27,7 @@ import com.cjhsy.linkzone.ui.notification.NotificationScreen
 import com.cjhsy.linkzone.ui.profile.ProfileEditScreen
 import com.cjhsy.linkzone.ui.profile.ProfileScreen
 import com.cjhsy.linkzone.ui.remote.RemoteServersScreen
+import com.cjhsy.linkzone.ui.settings.AppSettingsScreen
 import com.cjhsy.linkzone.ui.settings.SettingsScreen
 import com.cjhsy.linkzone.ui.signin.SignInScreen
 import com.cjhsy.linkzone.ui.wallet.WalletScreen
@@ -47,6 +48,8 @@ object Routes {
     const val SIGNIN = "signin"
     const val NOTIFICATION = "notification"
     const val SETTINGS = "settings"
+    /** 设置中心：抽屉 ⚙ 的落点（分组入口 + 关于） */
+    const val APP_SETTINGS = "app_settings"
     const val LLM_HUB = "llm_hub"
     const val LLM_PROVIDERS = "llm_providers"
     const val LLM_AGENTS = "llm_agents"
@@ -203,6 +206,17 @@ fun AppNavHost(
 
         composable(Routes.NOTIFICATION) {
             NotificationScreen(onBack = { navController.popBackStack() })
+        }
+
+        composable(Routes.APP_SETTINGS) {
+            AppSettingsScreen(
+                onBack = { navController.popBackStack() },
+                onLocalSettings = { navController.navigate(Routes.SETTINGS) },
+                onAiHub = { navController.navigate(Routes.LLM_HUB) },
+                onProfile = { navController.navigate(Routes.PROFILE) },
+                onRemoteServers = { navController.navigate(Routes.REMOTE_SERVERS) },
+                onStats = { navController.navigate(Routes.STATS) },
+            )
         }
 
         composable(Routes.SETTINGS) {

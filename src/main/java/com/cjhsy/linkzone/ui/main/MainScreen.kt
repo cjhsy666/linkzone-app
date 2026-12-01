@@ -108,6 +108,10 @@ fun MainScreen(
 
     // 宿主选择器可见性（「切换运行位置」）
     var showEnginePicker by remember { mutableStateOf(false) }
+    // 本次打开选择器是否要「限制在当前通道」：
+    //   · 顶栏标题点开 → false，看全部四段（这是「切换运行位置」）
+    //   · 抽屉 + 号 → true，只看当前通道的智能体（这是「在当前位置新建」）
+    var pickerChannelOnly by remember { mutableStateOf(false) }
     // 通道选择器可见性：必须在根层渲染 ModalBottomSheet，见 ChannelPickerSheet 的注释
     var showChannelPicker by remember { mutableStateOf(false) }
     // 宿主判定统一走 activeHost（dsh-go 模型）：
@@ -169,14 +173,15 @@ fun MainScreen(
                         chatViewModel.clearMainConversation()
                     },
                     onNewLocalConversation = {
-                        // 在当前宿主下新建会话（dsh-go 的 startSession）：
-                        //   · 本地 → 建本地会话
-                        //   · 服务端 → 建 harness 会话
-                        //   · 云端 → 回主会话（云端只有一个）
-                        // 不再弹「选引擎」——宿主已经选过了，那是「切宿主」的事。
+                        // 在当前通道下新建会话。
+                        // 返回 true 表示「该通道下有多个智能体，需要让用户选」——
+                        // 之前这里丢弃了返回值，于是多智能体时点了毫无反应。
                         scope.launch {
                             drawerState.close()
-                            chatViewModel.newConversationOnActiveHost()
+                            if (chatViewModel.newConversationOnActiveHost()) {
+                                pickerChannelOnly = true
+                                showEnginePicker = true
+                            }
                         }
                     },
                     onImportDeepSeekChats = { uri ->
@@ -204,11 +209,17 @@ fun MainScreen(
                 //   · 点标题 = 看/换当前运行位置
                 //   · 点新建 = 换运行位置后在该位置建会话（选择器里选中的宿主
                 //     若无历史会话会自动留空，输入第一条消息即建）
-                onOpenEnginePicker = { showEnginePicker = true },
+                onOpenEnginePicker = {
+                    pickerChannelOnly = false
+                    showEnginePicker = true
+                },
                 // 顶栏「+」= 在当前通道下新建。通道内只有一个智能体时直接建；
                 // 否则弹选择器让用户选（云端通道只有一个主会话，直接打开）。
                 onNewConversation = {
-                    if (chatViewModel.newConversationOnActiveHost()) showEnginePicker = true
+                    if (chatViewModel.newConversationOnActiveHost()) {
+                        pickerChannelOnly = true
+                        showEnginePicker = true
+                    }
                 },
                 onManageAgents = { onNavigate("llm_hub") },
                 onOpenWorkspace = { onNavigate("llm_workspace") },
@@ -245,6 +256,17 @@ fun MainScreen(
     if (showEnginePicker) {
         EnginePickerSheet(
             localAgents = localAgents,
+            // 只显示当前通道：抽屉/顶栏「+」走这条路时，用户已经选定位置了，
+            // 再让他从云端/远程里挑一次等于把「切换位置」又做一遍。
+            showCloud = !pickerChannelOnly || activeHostState?.isCloud == true,
+            showServerAgents = !pickerChannelOnly ||
+                (activeHostState?.kind == com.cjhsy.linkzone.core.host.HostKind.Account &&
+                    activeHostState?.isCloud != true),
+            showRemote = !pickerChannelOnly ||
+                activeHostState?.kind == com.cjhsy.linkzone.core.host.HostKind.Remote,
+            showLocal = !pickerChannelOnly ||
+                (activeHostState?.kind ?: com.cjhsy.linkzone.core.host.HostKind.Local) ==
+                com.cjhsy.linkzone.core.host.HostKind.Local,
             currentIsLocal = currentIsLocal,
             currentAgentId = currentPickerAgentId,
             guest = guest,

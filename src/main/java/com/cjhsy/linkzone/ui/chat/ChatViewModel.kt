@@ -440,22 +440,59 @@ class ChatViewModel(
      *   · 云端通道 → 只有一个主会话，直接打开
      *   · 其他通道 → 需要选智能体，返回 true 由界面弹选择器
      */
+    /**
+     * 在当前通道下新建会话。
+     *
+     * @return true 表示「该通道下有多个智能体，需要让用户选」，调用方应弹出
+     *   只含**该通道**智能体的选择器；false 表示已直接建好/打开。
+     *
+     * # 为什么从「智能体清单」而不是「已有会话」推断
+     *
+     * 旧实现遍历 conversations 里出现过的 HostRef。于是本机有 3 个智能体、
+     * 但一个会话都没建过时，集合为空 → 返回 true → 弹出**全通道**选择器
+     * （含云端与远程），与「本机只在本地智能体里选」的预期不符。
+     *
+     * 现在直接读通道自己的清单：本机读 llmRepository，账号读已拉取的服务端
+     * 智能体，远程按服务器逐台。
+     */
     fun newConversationOnActiveHost(): Boolean {
         val channel = _activeHost.value ?: return true
         if (channel.isCloud) {
             openMainConversation()
             return false
         }
-        // 通道下只有一个智能体时不必再问
-        val agentsInChannel = conversations.value
-            .map { ConversationHostGrouping.hostOf(it) }
-            .filter { it.belongsTo(channel) && it.id != null }
-            .distinctBy { it.id }
-        if (agentsInChannel.size == 1) {
-            openAgent(agentsInChannel.first())
+        val agents = agentsInChannel(channel)
+        if (agents.size == 1) {
+            openAgent(agents.first())
             return false
         }
+        // 0 个（还没拉取/没配置）或多 个：交给调用方弹选择器
         return true
+    }
+
+    /** 某通道下的全部可用宿主（每个智能体一个） */
+    private fun agentsInChannel(
+        channel: com.cjhsy.linkzone.core.host.HostRef,
+    ): List<com.cjhsy.linkzone.core.host.HostRef> = when (channel.kind) {
+        com.cjhsy.linkzone.core.host.HostKind.Local ->
+            llmRepository.observeAgents().value.map {
+                com.cjhsy.linkzone.core.host.HostRef.local(it.id)
+            }
+        com.cjhsy.linkzone.core.host.HostKind.Account ->
+            _harnessAgents.value.map {
+                com.cjhsy.linkzone.core.host.HostRef.account(it.id)
+            }
+        com.cjhsy.linkzone.core.host.HostKind.Remote ->
+            // 远程要按服务器查，且是网络请求：这里只给「已知的」。
+            // 一台服务器时不猜智能体，直接让选择器去拉（选择器里会展开服务器）。
+            remoteServers.servers.value
+                .filter { it.enabled }
+                .mapNotNull { srv ->
+                    _remoteAgentNames.value.keys
+                        .firstOrNull { it.startsWith("${srv.id}:") }
+                        ?.substringAfter(':')
+                        ?.let { com.cjhsy.linkzone.core.host.HostRef.remote(srv.id, it) }
+                }
     }
 
 
@@ -936,8 +973,13 @@ class ChatViewModel(
                 )
             if (maySwitch && current != main.id) openConv(main)
         } else {
-            // 离线：保留缓存/本地会话；两者都没有时才提示（本地智能体入口始终可用）
-            if (_state.value.currentConvId.isBlank()) {
+            // 离线分支：只在**云端通道**下才报错。
+            //
+            // 原来这里无条件写 CHAT_CONV_UNAVAILABLE，于是用户停在本机/远程
+            // 通道时，只要云端不可达就会在聊天页顶部弹出红色错误条——
+            // 而那条路径上本地智能体完全可用。这不是「提示」，是误报。
+            val onCloudHost = _activeHost.value?.isCloud != false
+            if (onCloudHost && _state.value.currentConvId.isBlank()) {
                 _state.value = _state.value.copy(
                     loading = false,
                     error = ErrorMessages.CHAT_CONV_UNAVAILABLE
@@ -1609,23 +1651,46 @@ class ChatViewModel(
     }
 
     /**
-     * 删除会话（长按抽屉会话项）：仅允许删除本地会话；
-     * 云端主会话是唯一云端入口，不可删除。
-     * 删的是当前会话时，自动切换到下一个本地会话（没有则回到云端主会话）。
+     * 删除会话（长按抽屉会话项）。
+     *
+     * 三类会话都能删，但方式不同：
+     *   · 本地 / 服务端 / 远程 → 本地 Room（消息缓存 + 会话行）
+     *   · 云端 → 后端 + 本地缓存（后端是权威）
+     *
+     * 原来这里一刀切 `if (!isLocalConvId) return`，于是云端与服务端智能体的
+     * 会话在长按菜单里能看到「删除」，点了却弹「云端对话不可删除」——
+     * 菜单允许、执行拒绝，是最让人困惑的组合。
      */
     fun deleteConversation(convId: String) {
-        if (!isLocalConvId(convId)) {
-            _state.value = _state.value.copy(error = "云端对话不可删除")
-            return
-        }
+        if (convId.isBlank()) return
         viewModelScope.launch {
             val wasCurrent = _state.value.currentConvId == convId
             // 删除正在生成的会话前先收尾，避免收尾逻辑把已删会话的消息重新写回
             if (wasCurrent) settleLocalGeneration()
-            localStore.deleteConversation(convId)
+            val host = com.cjhsy.linkzone.core.host.HostRef.of(convId)
+            if (host?.isCloud == true) {
+                // 云端：后端删除失败就不动本地缓存，否则界面显示已删、刷新又回来
+                val res = chatRepository.deleteConversation(convId)
+                if (res.isFailure) {
+                    _state.value = _state.value.copy(
+                        error = res.exceptionOrNull().toUserMessage("删除云端会话失败")
+                    )
+                    return@launch
+                }
+                // 本地缓存镜像：只保留后端仍存在的
+                val kept = serverConvs.value.filterNot { it.id == convId }
+                serverConvs.value = sortConvs(kept)
+                cloudStore.pruneConversations(kept.map { it.id })
+            } else {
+                // 本地 / 服务端 / 远程：消息缓存与会话行都在 Room
+                localStore.deleteConversation(convId)
+            }
             if (wasCurrent) {
-                val remaining = conversations.value.filter { it.id != convId && isLocalConvId(it.id) }
-                remaining.firstOrNull()?.let { openConv(it) } ?: openMainConversation()
+                // 优先切到同通道里剩下的会话；一个都没有就留空等新建
+                val remaining = conversations.value
+                    .filter { it.id != convId }
+                    .filter { com.cjhsy.linkzone.core.host.HostRef.of(it.id)?.belongsTo(_activeHost.value) == true }
+                remaining.maxByOrNull { it.lastTime }?.let { openConv(it) }
             }
         }
     }
