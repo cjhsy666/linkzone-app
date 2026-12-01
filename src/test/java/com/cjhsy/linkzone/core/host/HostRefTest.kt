@@ -159,15 +159,19 @@ class HostRefTest {
 
     @Test
     fun `decode cloud ignores id`() {
-        // Cloud 是单例，id 恒为 CLOUD_ID
+        // Cloud 是单例，id 恒为 CLOUD_ID。
+        // 注意 `Account`（无 id）现在是**通道**，不是 Cloud——见 HostChannelTest
         assertEquals(HostRef.Cloud, HostRef.decode("Account:cloud"))
-        assertEquals(HostRef.Cloud, HostRef.decode("Account"))
+        assertEquals(HostRef.Cloud, HostRef.decode("Cloud"))
     }
 
     @Test
-    fun `remote decode requires both server and agent`() {
-        assertNull(HostRef.decode("Remote:srv1"))
+    fun `remote decode requires server and distinguishes channel from agent`() {
+        // 有 serverId 无 agentId = 通道（该服务器下全部智能体）
+        assertEquals(HostRef.remoteChannel("srv1"), HostRef.decode("Remote:srv1"))
+        // 连 serverId 都没有 = 无法定位，返回 null（不猜）
         assertNull(HostRef.decode("Remote"))
+        // 两者都有 = 具体智能体
         assertEquals(HostRef.remote("srv1", "cs"), HostRef.decode("Remote:srv1:cs"))
     }
 
