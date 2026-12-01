@@ -101,6 +101,14 @@ fun AppDrawer(
     /** 切换宿主（点「运行位置」栏或选择器条目） */
     onSelectHost: (com.cjhsy.linkzone.core.host.HostRef) -> Unit = {},
     /**
+     * 打开通道选择器（由 MainScreen 渲染成 ModalBottomSheet）。
+     *
+     * 不在抽屉内部渲染：抽屉是 ModalNavigationDrawer 的 drawerContent，
+     * 在里面开 ModalBottomSheet 会被抽屉的裁剪与 scrim 层遮住
+     * （实测「点了没反应」）。EnginePickerSheet 也是在 MainScreen 根层。
+     */
+    onOpenChannelPicker: () -> Unit = {},
+    /**
      * 游客模式（未登录）。
      *
      * 为 true 时隐藏所有云端入口（云端主会话卡、钱包、签到、通知、
@@ -116,8 +124,6 @@ fun AppDrawer(
      * 名称与图标不在这里传：它们由 [activeHost] 决定，AppDrawer 内部渲染。
      */
     remoteServerCount: Int = 0,
-    /** 点击运行位置栏 → 打开引擎选择器 */
-    onOpenEnginePicker: () -> Unit = {},
     /** 本地智能体清单（二级 tab 分组用，按 id → 名称映射） */
     agents: List<LlmAgent> = emptyList(),
     /** 服务端智能体清单（用于给 harness 会话分组命名） */
@@ -144,8 +150,6 @@ fun AppDrawer(
     var pendingDelete by remember { mutableStateOf<ConvItem?>(null) }
     // 待确认「清空云端聊天记录」（云端单例只能清空，不能删除）
     var pendingClearMain by remember { mutableStateOf(false) }
-    // 通道选择器可见性（底部胶囊点击打开）
-    var showChannelPicker by remember { mutableStateOf(false) }
     // 长按菜单打开的会话（重命名/置顶/删除）
     var menuConv by remember { mutableStateOf<ConvItem?>(null) }
     // 重命名对话框目标（非空时弹输入框）
@@ -550,7 +554,7 @@ fun AppDrawer(
             activeHost = activeHost,
             guest = guest,
             remoteServerCount = remoteServerCount,
-            onOpenChannelPicker = { showChannelPicker = true },
+            onOpenChannelPicker = onOpenChannelPicker,
             onProfile = {
                 if (guest) onLoginClick?.invoke() else onNavigate("profile")
             },
@@ -558,27 +562,6 @@ fun AppDrawer(
         )
     }
 
-    // ---------- 通道选择器：点底部胶囊弹出，选完即切换 ----------
-    if (showChannelPicker) {
-        ChannelPickerSheet(
-            activeHost = activeHost,
-            guest = guest,
-            remoteServers = remoteServers,
-            onPick = { host ->
-                showChannelPicker = false
-                onSelectHost(host)
-            },
-            onManageRemote = {
-                showChannelPicker = false
-                onNavigate("remote_servers")
-            },
-            onRequestLogin = {
-                showChannelPicker = false
-                onLoginClick?.invoke()
-            },
-            onDismiss = { showChannelPicker = false },
-        )
-    }
 }
 
 /**
@@ -737,181 +720,6 @@ private fun channelHint(host: com.cjhsy.linkzone.core.host.HostRef?, guest: Bool
  * 贴边弹出会超出屏幕；而且三项各带一行说明，菜单项太窄。
  */
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ChannelPickerSheet(
-    activeHost: com.cjhsy.linkzone.core.host.HostRef?,
-    guest: Boolean,
-    remoteServers: List<com.cjhsy.linkzone.core.host.RemoteServerConfig>,
-    onPick: (com.cjhsy.linkzone.core.host.HostRef) -> Unit,
-    onManageRemote: () -> Unit,
-    onRequestLogin: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    com.cjhsy.linkzone.ui.chat.BottomSheetNoOverscroll {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
-        ) {
-            Text(
-                text = "运行位置",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 4.dp, bottom = 10.dp),
-            )
-            ChannelOption(
-                icon = Icons.Filled.PhoneAndroid,
-                tint = MaterialTheme.colorScheme.primary,
-                title = "本机",
-                desc = "本地智能体 · 消息不出设备",
-                selected = activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Local,
-                onClick = { onPick(com.cjhsy.linkzone.core.host.HostRef.LocalChannel) },
-            )
-            ChannelOption(
-                icon = Icons.Filled.Cloud,
-                tint = MaterialTheme.colorScheme.tertiary,
-                title = "我的账号",
-                desc = if (guest) "登录后可用" else "云端对话 + 服务端智能体",
-                selected = activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Account,
-                locked = guest,
-                onClick = {
-                    if (guest) onRequestLogin()
-                    else onPick(com.cjhsy.linkzone.core.host.HostRef.AccountChannel)
-                },
-            )
-            when {
-                guest -> ChannelOption(
-                    icon = Icons.Filled.Dns,
-                    tint = MaterialTheme.colorScheme.secondary,
-                    title = "远程服务器",
-                    desc = "登录后可用",
-                    selected = false,
-                    locked = true,
-                    onClick = onRequestLogin,
-                )
-                remoteServers.isEmpty() -> ChannelOption(
-                    icon = Icons.Filled.Dns,
-                    tint = MaterialTheme.colorScheme.secondary,
-                    title = "远程服务器",
-                    desc = "还没配置 · 点击添加",
-                    selected = false,
-                    onClick = onManageRemote,
-                )
-                // 只有一台：直接切过去，不必再选一次
-                remoteServers.size == 1 -> ChannelOption(
-                    icon = Icons.Filled.Dns,
-                    tint = MaterialTheme.colorScheme.secondary,
-                    title = remoteServers.first().name.ifBlank { "远程服务器" },
-                    desc = remoteServers.first().baseUrl,
-                    selected = activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Remote,
-                    onClick = {
-                        onPick(
-                            com.cjhsy.linkzone.core.host.HostRef.remoteChannel(
-                                remoteServers.first().id
-                            )
-                        )
-                    },
-                )
-                // 多台：逐台列出
-                else -> remoteServers.forEach { server ->
-                    ChannelOption(
-                        icon = Icons.Filled.Dns,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        title = server.name.ifBlank { server.baseUrl },
-                        desc = server.baseUrl,
-                        selected = activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Remote &&
-                            activeHost.serverId == server.id,
-                        onClick = {
-                            onPick(com.cjhsy.linkzone.core.host.HostRef.remoteChannel(server.id))
-                        },
-                    )
-                }
-            }
-            if (remoteServers.isNotEmpty() && !guest) {
-                Text(
-                    text = "管理远程服务器",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .padding(start = 4.dp, top = 10.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onManageRemote)
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                )
-            }
-        }
-    }
-}
-
-/** 选择器里的一行：图标 + 标题/说明 + 选中对勾 */
-@Composable
-private fun ChannelOption(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    tint: androidx.compose.ui.graphics.Color,
-    title: String,
-    desc: String,
-    selected: Boolean,
-    locked: Boolean = false,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f)
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(tint.copy(alpha = if (locked) 0.10f else 0.18f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (locked) tint.copy(alpha = 0.45f) else tint,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) MaterialTheme.colorScheme.primary
-                else if (locked) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = desc,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (selected) {
-            Icon(
-                imageVector = Icons.Filled.CheckCircle,
-                contentDescription = "当前运行位置",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
-}
-
 /** 分区小标题：极小、淡色 */
 /**
  * 状态筛选胶囊行：全部 / 运行中 / 待确认 / 未读。

@@ -24,6 +24,7 @@ import com.cjhsy.linkzone.ui.chat.ChatScreen
 import com.cjhsy.linkzone.ui.chat.ChatViewModel
 import com.cjhsy.linkzone.ui.chat.EnginePickerSheet
 import com.cjhsy.linkzone.ui.drawer.AppDrawer
+import com.cjhsy.linkzone.ui.drawer.ChannelPickerSheet
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -107,6 +108,8 @@ fun MainScreen(
 
     // 宿主选择器可见性（「切换运行位置」）
     var showEnginePicker by remember { mutableStateOf(false) }
+    // 通道选择器可见性：必须在根层渲染 ModalBottomSheet，见 ChannelPickerSheet 的注释
+    var showChannelPicker by remember { mutableStateOf(false) }
     // 宿主判定统一走 activeHost（dsh-go 模型）：
     // 「当前在哪个引擎」是独立状态，不再从会话 id 反推——
     // 否则「还没建会话」时无从判断，新建对话便需要先弹选择器。
@@ -132,17 +135,17 @@ fun MainScreen(
                 AppDrawer(
                     guest = guest,
                     onLoginClick = onLoginClick,
-                    // 三通道平铺（本机/账号/远程），点段即切；远程多台时才弹选择器
+                    // 底部只显示当前通道；点击弹 ChannelPickerSheet（在根层渲染）
                     activeHost = activeHostState,
                     onSelectHost = { chatViewModel.selectHost(it) },
-                    remoteServerCount = chatViewModel.remoteServerCount(),
-                    remoteServers = chatViewModel.remoteServerList(),
-                    onOpenEnginePicker = {
+                    onOpenChannelPicker = {
                         scope.launch {
                             drawerState.close()
-                            showEnginePicker = true
+                            showChannelPicker = true
                         }
                     },
+                    remoteServerCount = chatViewModel.remoteServerCount(),
+                    remoteServers = chatViewModel.remoteServerList(),
                     conversations = drawerConversations,
                     activities = convActivities,
                     agents = localAgents,
@@ -212,6 +215,30 @@ fun MainScreen(
                 viewModel = chatViewModel
             )
         }
+    }
+
+    // ---------- 通道选择器（本机 / 我的账号 / 远程） ----------
+    // 在根层渲染 ModalBottomSheet：放进抽屉内部会被 scrim/裁剪遮住，
+    // 表现为「点了没反应」。
+    if (showChannelPicker) {
+        ChannelPickerSheet(
+            activeHost = activeHostState,
+            guest = guest,
+            remoteServers = chatViewModel.remoteServerList(),
+            onPick = { host ->
+                showChannelPicker = false
+                chatViewModel.selectHost(host)
+            },
+            onManageRemote = {
+                showChannelPicker = false
+                onNavigate("remote_servers")
+            },
+            onRequestLogin = {
+                showChannelPicker = false
+                onLoginClick?.invoke()
+            },
+            onDismiss = { showChannelPicker = false },
+        )
     }
 
     // ---------- 对话引擎选择器（云端 / 本地智能体） ----------
