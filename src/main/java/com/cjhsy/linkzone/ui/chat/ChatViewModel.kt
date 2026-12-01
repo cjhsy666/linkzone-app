@@ -311,9 +311,11 @@ class ChatViewModel(
      * 因为本地会话的 id 不含 agentId）。
      */
     val activeConversations: StateFlow<List<ConvItem>> =
-        combine(conversations, _activeHost) { list, host ->
-            if (host == null) emptyList()
-            else list.filter { ConversationHostGrouping.hostOf(it) == host }
+        combine(conversations, _activeHost) { list, channel ->
+            if (channel == null) emptyList()
+            // 通道级过滤：id 为 null 时收该通道下**所有智能体**的会话。
+            // 这是按智能体分组能起作用的前提（见 HostRef.isChannel 的说明）。
+            else list.filter { ConversationHostGrouping.hostOf(it).belongsTo(channel) }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /**
@@ -340,28 +342,81 @@ class ChatViewModel(
      *
      * 之后调用方（UI）按新宿主渲染：会话列表会随 [activeConversations] 自动换掉。
      */
-    fun selectHost(host: HostRef) {
-        if (_activeHost.value == host) return
-        _activeHost.value = host
-        llmPrefs.putString(KEY_ACTIVE_HOST, host.encode())
-        // 清空会话视图但保留宿主：抽屉列表由 activeConversations 自动换掉
+    /**
+     * 打开某个智能体：切到它所属的通道，然后打开它最近一条会话（没有则新建）。
+     *
+     * 选择器点某个智能体走这里。与 [selectHost] 的区别：[selectHost] 只切通道
+     * （抽屉换成该通道的全部会话），这里还要落到具体某个智能体上。
+     */
+    fun openAgent(target: com.cjhsy.linkzone.core.host.HostRef) {
+        val channel = target.channel()
+        if (_activeHost.value != channel) {
+            _activeHost.value = channel
+            llmPrefs.putString(KEY_ACTIVE_HOST, channel.encode())
+            stopBackgroundStreams()
+        }
+        viewModelScope.launch {
+            settleLocalGeneration()
+            val recent = conversations.value
+                .filter { ConversationHostGrouping.hostOf(it) == target }
+                .maxByOrNull { com.cjhsy.linkzone.core.time.toEpochMillis(it.lastTime) }
+            if (recent != null) {
+                openConv(recent)
+            } else {
+                createConversationFor(target)
+            }
+        }
+    }
+
+    /** 切换通道（不含智能体）：抽屉列表整体换掉，清空当前会话。 */
+    fun selectHost(host: com.cjhsy.linkzone.core.host.HostRef) {
+        val channel = host.channel()
+        if (_activeHost.value == channel) return
+        _activeHost.value = channel
+        llmPrefs.putString(KEY_ACTIVE_HOST, channel.encode())
+        // 清空会话视图但保留通道：抽屉列表由 activeConversations 自动换掉
         _state.value = ChatUiState()
         harnessJob?.cancel()
-        // 换宿主时旧宿主的后台流全部作废：它们属于另一个 host 的会话，
+        // 换通道时旧通道的后台流全部作废：它们属于另一个通道的会话，
         // 继续收事件只会把数据写进不属于当前视图的会话里。
         stopBackgroundStreams()
         viewModelScope.launch {
-            // 先收尾旧宿主的在途生成（suspend，只能在协程里调）。
+            // 先收尾旧通道的在途生成（suspend，只能在协程里调）。
             // 顺序重要：必须在打开新会话之前完成，否则流式回包会写进新会话。
             settleLocalGeneration()
-            // 新宿主下打开它最近的一条会话；没有则留空等用户新建
+            // 新通道下打开最近一条会话；没有则留空等用户新建
             val recent = conversations.value
-                .filter { ConversationHostGrouping.hostOf(it) == host }
+                .filter { ConversationHostGrouping.hostOf(it).belongsTo(channel) }
                 .maxByOrNull { com.cjhsy.linkzone.core.time.toEpochMillis(it.lastTime) }
             when {
                 recent != null -> openConv(recent)
-                host.isCloud -> openMainConversation()
-                // 服务端/本地且无历史会话：留空，界面提示「新建对话」
+                channel.isCloud -> openMainConversation()
+            }
+        }
+    }
+
+    /** 在指定智能体下新建会话（[openAgent] 找不到历史会话时调用） */
+    private suspend fun createConversationFor(target: com.cjhsy.linkzone.core.host.HostRef) {
+        when {
+            target.isCloud -> openMainConversation()
+            target.kind == com.cjhsy.linkzone.core.host.HostKind.Account -> {
+                val agentId = target.id ?: return
+                val name = _harnessAgents.value.firstOrNull { it.id == agentId }?.name.orEmpty()
+                openConv(harnessStore.create(agentId, name))
+            }
+            target.kind == com.cjhsy.linkzone.core.host.HostKind.Remote -> {
+                val agentId = target.id ?: return
+                val serverId = target.serverId ?: return
+                val name = remoteAgentsFor(serverId).firstOrNull { it.id == agentId }?.name.orEmpty()
+                openConv(harnessStore.createRemote(serverId, agentId, name))
+            }
+            else -> {
+                val agentId = target.id ?: return
+                val agent = llmRepository.getAgent(agentId) ?: run {
+                    _state.value = _state.value.copy(error = "智能体不存在或已被删除")
+                    return
+                }
+                createLocalConversation(agent)
             }
         }
     }
@@ -378,59 +433,31 @@ class ChatViewModel(
      *
      * 宿主缺失或对应智能体已删除时给出明确错误，而不是静默什么都不做。
      */
-    fun newConversationOnActiveHost() {
-        val host = _activeHost.value
-        if (host == null) {
-            _state.value = _state.value.copy(error = ErrorMessages.MODEL_UNCONFIGURED)
-            return
+    /**
+     * 在当前通道下新建会话。
+     *
+     * 通道级 activeHost 不含具体智能体，所以这里**返回是否需要用户先选智能体**：
+     *   · 云端通道 → 只有一个主会话，直接打开
+     *   · 其他通道 → 需要选智能体，返回 true 由界面弹选择器
+     */
+    fun newConversationOnActiveHost(): Boolean {
+        val channel = _activeHost.value ?: return true
+        if (channel.isCloud) {
+            openMainConversation()
+            return false
         }
-        when {
-            host.isCloud -> openMainConversation()
-            host.kind == com.cjhsy.linkzone.core.host.HostKind.Account -> {
-                val agentId = host.id
-                if (agentId.isNullOrBlank()) {
-                    _state.value = _state.value.copy(error = "请先选择服务端智能体")
-                    return
-                }
-                viewModelScope.launch {
-                    // 名称先用 agentId 之外的已知名字；拿不到就留空由会话首条消息命名
-                    val name = _harnessAgents.value.firstOrNull { it.id == agentId }?.name.orEmpty()
-                    val conv = harnessStore.create(agentId, name)
-                    openConv(conv)
-                }
-            }
-            host.kind == com.cjhsy.linkzone.core.host.HostKind.Remote -> {
-                // 远程 harness：会话 id 带 serverId，事件流走远程服务器的 admin 端点
-                val agentId = host.id
-                val serverId = host.serverId
-                if (agentId.isNullOrBlank() || serverId.isNullOrBlank()) {
-                    _state.value = _state.value.copy(error = "请先配置远程服务器与智能体")
-                    return
-                }
-                viewModelScope.launch {
-                    val name = remoteAgentsFor(serverId)
-                        .firstOrNull { it.id == agentId }?.name.orEmpty()
-                    val conv = harnessStore.createRemote(serverId, agentId, name)
-                    openConv(conv)
-                }
-            }
-            else -> {
-                val agentId = host.id
-                if (agentId.isNullOrBlank()) {
-                    _state.value = _state.value.copy(error = "请先选择本地智能体")
-                    return
-                }
-                viewModelScope.launch {
-                    val agent = llmRepository.getAgent(agentId)
-                    if (agent == null) {
-                        _state.value = _state.value.copy(error = "智能体不存在或已被删除")
-                        return@launch
-                    }
-                    createLocalConversation(agent)
-                }
-            }
+        // 通道下只有一个智能体时不必再问
+        val agentsInChannel = conversations.value
+            .map { ConversationHostGrouping.hostOf(it) }
+            .filter { it.belongsTo(channel) && it.id != null }
+            .distinctBy { it.id }
+        if (agentsInChannel.size == 1) {
+            openAgent(agentsInChannel.first())
+            return false
         }
+        return true
     }
+
 
     /**
      * 某台远程服务器上的智能体（选择器与命名用）。
@@ -814,12 +841,14 @@ class ChatViewModel(
     private fun restoreActiveHost() {
         val saved = com.cjhsy.linkzone.core.host.HostRef.decode(llmPrefs.getString(KEY_ACTIVE_HOST))
         val fallback = if (guestMode.value) {
-            com.cjhsy.linkzone.core.host.HostRef(com.cjhsy.linkzone.core.host.HostKind.Local, null)
+            com.cjhsy.linkzone.core.host.HostRef.LocalChannel
         } else {
-            com.cjhsy.linkzone.core.host.HostRef.Cloud
+            com.cjhsy.linkzone.core.host.HostRef.AccountChannel
         }
-        val host = saved ?: fallback
-        // 游客态不允许停在需要账号的宿主上
+        // 统一成通道形态：旧版本存的是带 agentId 的完整形态，
+        // 这里 channel() 一次，避免「升级后列表只剩一个智能体」。
+        val host = (saved ?: fallback).channel()
+        // 游客态不允许停在需要账号的通道上
         val safe = if (guestMode.value && host.requiresAccount) fallback else host
         _activeHost.value = safe
     }

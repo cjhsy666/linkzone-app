@@ -157,6 +157,7 @@ fun MainScreen(
                     activities = convActivities,
                     agents = localAgents,
                     serverAgents = serverAgents,
+                    remoteAgents = emptyList(),
                     currentConvId = drawerChat.currentConvId,
                     connected = drawerChat.connected,
                     onSwitchConversation = { convId ->
@@ -212,8 +213,11 @@ fun MainScreen(
                 //   · 点新建 = 换运行位置后在该位置建会话（选择器里选中的宿主
                 //     若无历史会话会自动留空，输入第一条消息即建）
                 onOpenEnginePicker = { showEnginePicker = true },
-                // 顶栏「+」= 在当前宿主下新建会话（不再弹宿主选择器）
-                onNewConversation = { chatViewModel.newConversationOnActiveHost() },
+                // 顶栏「+」= 在当前通道下新建。通道内只有一个智能体时直接建；
+                // 否则弹选择器让用户选（云端通道只有一个主会话，直接打开）。
+                onNewConversation = {
+                    if (chatViewModel.newConversationOnActiveHost()) showEnginePicker = true
+                },
                 onManageAgents = { onNavigate("llm_hub") },
                 onOpenWorkspace = { onNavigate("llm_workspace") },
                 viewModel = chatViewModel
@@ -237,22 +241,24 @@ fun MainScreen(
             currentHarnessAgentId = currentHarnessAgentId,
             onPickServer = { agent ->
                 showEnginePicker = false
-                // 切换宿主；该 agent 没有历史会话时 selectHost 会留空，
-                // 用户点「+」新建。切换与新建是两件事，不再混在一个动作里。
-                chatViewModel.selectHost(
+                chatViewModel.openAgent(
                     com.cjhsy.linkzone.core.host.HostRef.account(agent.id)
                 )
             },
             onPickCloud = {
                 showEnginePicker = false
-                // 云端有且只有一个主会话：切过去即打开它
                 chatViewModel.openMainConversation()
             },
             onPickLocal = { agent ->
                 showEnginePicker = false
-                // 同上：先切宿主；已有会话则打开最近一条，没有则留空等新建
-                chatViewModel.selectHost(
+                chatViewModel.openAgent(
                     com.cjhsy.linkzone.core.host.HostRef.local(agent.id)
+                )
+            },
+            onPickRemote = { serverId, agent ->
+                showEnginePicker = false
+                chatViewModel.openAgent(
+                    com.cjhsy.linkzone.core.host.HostRef.remote(serverId, agent.id)
                 )
             },
             onManageAgents = {

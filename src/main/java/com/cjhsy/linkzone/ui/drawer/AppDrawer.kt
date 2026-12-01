@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import com.cjhsy.linkzone.ui.theme.SuccessGreen
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -123,6 +124,8 @@ fun AppDrawer(
     agents: List<LlmAgent> = emptyList(),
     /** 服务端智能体清单（用于给 harness 会话分组命名） */
     serverAgents: List<com.cjhsy.linkzone.data.remote.HarnessAgent> = emptyList(),
+    /** 远程服务器上的智能体（用于给远程会话分组命名；可能跨多台，按 id 去重） */
+    remoteAgents: List<com.cjhsy.linkzone.data.remote.HarnessAgent> = emptyList(),
     currentConvId: String,
     connected: Boolean,
     onSwitchConversation: (String) -> Unit,
@@ -155,6 +158,11 @@ fun AppDrawer(
     fun agentIdOf(conv: ConvItem): String =
         ConversationHostGrouping.hostOf(conv).id.orEmpty()
 
+    // 会话区视图：按时间（默认，对齐 DeepSeek）/ 按智能体
+    var groupByAgent by remember { mutableStateOf(false) }
+    // 收起的智能体分组（默认全部展开）
+    val collapsedAgents = remember { mutableStateListOf<String>() }
+
     // 列表可见会话：先按搜索词过滤，再按活动状态筛选（见下方 listable）。
     var filter by remember { mutableStateOf(com.cjhsy.linkzone.core.host.ConvFilter.All) }
     // 切宿主时把筛选重置为「全部」：沿用旧筛选会看到空列表，
@@ -182,6 +190,17 @@ fun AppDrawer(
     }
     val pinned = remember(listable) { listable.filter { it.pinned } }
     val normal = remember(listable) { listable.filter { !it.pinned } }
+
+    // 智能体分组：列表内可能有多个智能体（通道级 activeHost 收全部）
+    val agentGroups = remember(listable, agents, serverAgents) {
+        com.cjhsy.linkzone.ui.drawer.ConversationHostGrouping.group(
+            listable,
+            serverAgentNames = (serverAgents + remoteAgents).distinctBy { it.id }
+                .associate { it.id to it.name },
+            localAgentNames = agents.associate { it.id to it.name },
+            fallbackLabel = "其他会话",
+        )
+    }
 
     // 时间轴分组（今天 / 昨天 / 7 天内 / 30 天内 / 按月）
     // 仅分「未置顶」会话：置顶项固定在列表最前，不参与时间归档，
@@ -319,6 +338,17 @@ fun AppDrawer(
 
         SectionLabel(if (searchQuery.isBlank()) "会话" else "搜索结果") {
             if (searchQuery.isBlank()) {
+                // 视图切换：按时间 / 按智能体
+                Text(
+                    text = if (groupByAgent) "按时间" else "按智能体",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { groupByAgent = !groupByAgent }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+                Spacer(Modifier.width(2.dp))
                 Text(
                     text = "导入 DeepSeek 聊天",
                     style = MaterialTheme.typography.labelSmall,
@@ -378,6 +408,28 @@ fun AppDrawer(
                             item(key = "divider") { Spacer(Modifier.height(6.dp)) }
                         }
                         items(normal, key = { it.id }) { conv -> convRow(conv, false) }
+                    }
+                } else if (groupByAgent) {
+                    // 按智能体分组：组头可折叠，组内保持置顶优先 + 最近优先
+                    agentGroups.forEach { group ->
+                        val key = "ag-" + group.host.encode()
+                        val expanded = key !in collapsedAgents
+                        item(key = key) {
+                            AgentGroupHeader(
+                                name = group.label,
+                                count = group.conversations.size,
+                                expanded = expanded,
+                                onClick = {
+                                    if (expanded) collapsedAgents.add(key)
+                                    else collapsedAgents.remove(key)
+                                }
+                            )
+                        }
+                        if (expanded) {
+                            items(group.conversations, key = { it.id }) { conv ->
+                                convRow(conv, true)
+                            }
+                        }
                     }
                 } else {
                     // 时间轴：置顶项固定在最前（无组头），其余按今天/昨天/7 天/30 天/按月归档
@@ -762,6 +814,67 @@ private fun SectionLabel(text: String, trailing: (@Composable () -> Unit)? = nul
  * 点击进入云端主会话；长按弹「清空聊天记录」菜单（不可删除）。
  */
 @OptIn(ExperimentalFoundationApi::class)
+/**
+ * 智能体分组头：36dp 圆角图标盒 + 名称/会话数两行 + 右侧收展箭头。
+ *
+ * 与 [TimelineGroupHeader] 的区别：时间只是分隔标签，不占图标盒；
+ * 而智能体是有实体的（有头像/有配置），值得一个图标位。
+ */
+@Composable
+private fun AgentGroupHeader(
+    name: String,
+    count: Int,
+    expanded: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.SmartToy,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = name,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+        )
+        Spacer(Modifier.width(4.dp))
+        Icon(
+            imageVector = if (expanded) Icons.Filled.KeyboardArrowDown
+            else Icons.Filled.ChevronRight,
+            contentDescription = if (expanded) "收起" else "展开",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            modifier = Modifier.size(16.dp)
+        )
+    }
+}
+
 /**
  * 时间轴分组标题（今天 / 昨天 / 7 天内 / …）。
  *

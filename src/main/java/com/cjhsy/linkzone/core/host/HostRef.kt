@@ -71,6 +71,41 @@ data class HostRef(
 ) {
     val isLocal: Boolean get() = kind == HostKind.Local
 
+    /**
+     * 是不是「整条通道」而不是某个智能体。
+     *
+     * `activeHost` 用这个形式：`Local` / `Account` / `Remote:srv-x`。
+     * 具体会话的宿主永远是带 agentId 的完整形态（见 [of]）。
+     *
+     * # 为什么要有两种粒度
+     *
+     * 用户心智里只有三个地方（本机 / 我的账号 / 远程），但**会话必须归属到
+     * 具体智能体**才能分组。于是：
+     *   - 抽屉列表按 [HostKind] + [serverId] 过滤 → 一次看到该通道下所有智能体的会话
+     *   - 会话自己仍带着 agentId，用于分组标题
+     *
+     * 早期版本把两者混成一种（activeHost 也带 agentId），结果是
+     * 「切到某个智能体 → 列表只有它 → 按智能体分组恒为 1 组」，
+     * 分组功能因此被我误判为「没有信息量」而删掉。
+     */
+    val isChannel: Boolean
+        get() = id == null
+
+    /** 抹掉 agentId，得到该会话所属的通道 */
+    fun channel(): HostRef = copy(id = null)
+
+    /**
+     * 这条会话是否属于通道 [channel]。
+     *
+     * 通道的 id 为 null 表示「该通道下全部智能体」；非 null 时退化为精确匹配。
+     */
+    fun belongsTo(channel: HostRef?): Boolean {
+        if (channel == null) return false
+        if (kind != channel.kind) return false
+        if (serverId != channel.serverId) return false
+        return channel.id == null || channel.id == id
+    }
+
     /** 云端主会话（LinkZone 对话，唯一实例） */
     val isCloud: Boolean get() = kind == HostKind.Account && id == CLOUD_ID
 
@@ -117,6 +152,18 @@ data class HostRef(
 
         fun remote(serverId: String, agentId: String): HostRef =
             HostRef(HostKind.Remote, agentId, serverId)
+
+        // ---------- 通道形态（activeHost 用） ----------
+
+        /** 本机通道：所有本地智能体 */
+        val LocalChannel = HostRef(HostKind.Local)
+
+        /** 我的账号通道：云端对话 + 全部服务端智能体 */
+        val AccountChannel = HostRef(HostKind.Account)
+
+        /** 某台远程服务器的通道 */
+        fun remoteChannel(serverId: String): HostRef =
+            HostRef(HostKind.Remote, null, serverId)
 
         /**
          * 从会话 id 推断宿主。无法识别时返回 null（而不是猜一个默认值）。
@@ -248,12 +295,15 @@ data class HostRef(
                 // —— 新 kind 名 ——
                 HostKind.Local.name -> HostRef(HostKind.Local, parts.getOrNull(1)?.ifBlank { null })
                 HostKind.Account.name -> {
-                    val id = parts.getOrNull(1)?.ifBlank { null } ?: return Cloud
-                    if (id == CLOUD_ID) Cloud else HostRef(HostKind.Account, id)
+                    // 无 id = 通道（activeHost）；有 id 才是具体智能体/云端
+                    val raw = parts.getOrNull(1)?.ifBlank { null } ?: return AccountChannel
+                    if (raw == CLOUD_ID) Cloud else HostRef(HostKind.Account, raw)
                 }
                 HostKind.Remote.name -> {
                     val serverId = parts.getOrNull(1)?.ifBlank { null } ?: return null
-                    val agentId = parts.getOrNull(2)?.ifBlank { null } ?: return null
+                    // 无 agentId = 通道
+                    val agentId = parts.getOrNull(2)?.ifBlank { null }
+                        ?: return remoteChannel(serverId)
                     remote(serverId, agentId)
                 }
                 else -> null
