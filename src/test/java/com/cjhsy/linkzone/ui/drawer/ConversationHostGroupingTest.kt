@@ -1,6 +1,7 @@
 package com.cjhsy.linkzone.ui.drawer
 
 import com.cjhsy.linkzone.core.host.HostKind
+import com.cjhsy.linkzone.core.host.HostRef
 import com.cjhsy.linkzone.data.model.ConvItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -47,7 +48,7 @@ class ConversationHostGroupingTest {
         )
         assertEquals(3, groups.size)
         assertEquals(
-            listOf(HostKind.Cloud, HostKind.Server, HostKind.Local),
+            listOf(HostKind.Account, HostKind.Account, HostKind.Local),
             groups.map { it.host.kind },
         )
     }
@@ -60,7 +61,7 @@ class ConversationHostGroupingTest {
             listOf(local("b", "1", time = 9_000), cloud("x", time = 1_000), server("a", "2", time = 5_000)),
         )
         assertEquals(
-            listOf(HostKind.Cloud, HostKind.Server, HostKind.Local),
+            listOf(HostKind.Account, HostKind.Account, HostKind.Local),
             groups.map { it.host.kind },
         )
     }
@@ -73,7 +74,7 @@ class ConversationHostGroupingTest {
             listOf(server("linkzone-cs", "1"), server("lz-butler", "2")),
         )
         assertEquals(2, groups.size)
-        assertTrue(groups.all { it.host.kind == HostKind.Server })
+        assertTrue(groups.all { it.host.kind == HostKind.Account })
         // agentId 必须完整，含 '-' 的也不能被截断
         assertEquals(
             setOf("linkzone-cs", "lz-butler"),
@@ -115,10 +116,10 @@ class ConversationHostGroupingTest {
         val groups = ConversationHostGrouping.group(
             listOf(cloud("x"), server("unknown-agent", "1"), local("gone", "2")),
         )
-        val labels = groups.associate { it.host.kind to it.label }
-        assertEquals("LinkZone 云端", labels[HostKind.Cloud])
+        val labels = groups.associate { it.host to it.label }
+        assertEquals("LinkZone 云端", labels[HostRef.Cloud])
         // 未知服务端 agent → 通用名，不是空串
-        assertEquals("服务端智能体", labels[HostKind.Server])
+        assertEquals("服务端智能体", labels[HostRef.account("unknown-agent")])
     }
 
     @Test

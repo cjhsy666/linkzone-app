@@ -246,9 +246,7 @@ fun MainScreen(
                 // 切换宿主；该 agent 没有历史会话时 selectHost 会留空，
                 // 用户点「+」新建。切换与新建是两件事，不再混在一个动作里。
                 chatViewModel.selectHost(
-                    com.cjhsy.linkzone.core.host.HostRef(
-                        com.cjhsy.linkzone.core.host.HostKind.Server, agent.id
-                    )
+                    com.cjhsy.linkzone.core.host.HostRef.account(agent.id)
                 )
             },
             onPickCloud = {
@@ -260,9 +258,7 @@ fun MainScreen(
                 showEnginePicker = false
                 // 同上：先切宿主；已有会话则打开最近一条，没有则留空等新建
                 chatViewModel.selectHost(
-                    com.cjhsy.linkzone.core.host.HostRef(
-                        com.cjhsy.linkzone.core.host.HostKind.Local, agent.id
-                    )
+                    com.cjhsy.linkzone.core.host.HostRef.local(agent.id)
                 )
             },
             onManageAgents = {

@@ -93,15 +93,19 @@ object ConversationHostGrouping {
         serverAgentNames: Map<String, String>,
         localAgentNames: Map<String, String>,
         fallbackLabel: String,
-    ): String = when (host.kind) {
-        HostKind.Cloud -> "LinkZone 云端"
-        HostKind.Server -> serverAgentNames[host.id]?.ifBlank { null } ?: "服务端智能体"
-        HostKind.Local -> localAgentNames[host.id]?.ifBlank { null } ?: fallbackLabel
+    ): String = when {
+        // 云端是 Account 下的特例子集，必须先判，否则会被当成普通智能体
+        host.isCloud -> "LinkZone 云端"
+        host.kind == HostKind.Account ->
+            serverAgentNames[host.id]?.ifBlank { null } ?: "服务端智能体"
+        host.kind == HostKind.Remote ->
+            serverAgentNames[host.id]?.ifBlank { null } ?: "远程智能体"
+        else -> localAgentNames[host.id]?.ifBlank { null } ?: fallbackLabel
     }
 
     private fun kindOrder(kind: HostKind): Int = when (kind) {
-        HostKind.Cloud -> 0
-        HostKind.Server -> 1
+        HostKind.Account -> 0
+        HostKind.Remote -> 1
         HostKind.Local -> 2
     }
 }

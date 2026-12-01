@@ -189,6 +189,35 @@ val appModule = module {
             json = get(),
         ) }
 
+    // ---------- 远程 harness（别人的服务器，管理端 API） ----------
+    //
+    // 配置进 SharedPreferences、token 进 SecretStore —— 与 dsh-go 的
+    // SshHostConfig（配置）/ SshSecrets（私钥）是同一个划分。
+    single {
+        com.cjhsy.linkzone.core.host.RemoteServerStore(
+            prefs = object : com.cjhsy.linkzone.core.host.RemoteServerStore.PrefsLike {
+                private val p = androidContext()
+                    .getSharedPreferences("remote_servers", android.content.Context.MODE_PRIVATE)
+                override fun getString(key: String): String? = p.getString(key, null)
+                override fun putString(key: String, value: String?) {
+                    p.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply()
+                }
+            },
+            secretStore = get(),
+            json = get(),
+        )
+    }
+    single {
+        val store = get<com.cjhsy.linkzone.core.host.RemoteServerStore>()
+        com.cjhsy.linkzone.data.remote.RemoteHarnessClient(
+            client = get(named("harness_client")),
+            json = get(),
+        ).also { c ->
+            // token 每次请求现读：用户可能在设置页改了它，而客户端是单例
+            c.tokenProvider = { serverId -> store.getToken(serverId) }
+        }
+    }
+
     // AI 代码工作区（filesDir/workspaces）
     single { com.cjhsy.linkzone.workspace.WorkspaceManager(androidContext()) }
 
@@ -219,7 +248,7 @@ val appModule = module {
     }
 
     // 依赖倒置：HarnessApi / HarnessStreamClient / LocalChatStore
-    single { com.cjhsy.linkzone.data.repository.HarnessChatStore(get(), get(), get()) }
+    single { com.cjhsy.linkzone.data.repository.HarnessChatStore(get(), get(), get(), get(), get()) }
 
     single { LlmRepository(androidContext(), get(), get()) }
 
@@ -256,7 +285,7 @@ val appModule = module {
     viewModel { SignInViewModel(get()) }
     viewModel { NotificationViewModel(get()) }
     viewModel { MainViewModel(get(), get(), get(), get(), get()) }
-    viewModel { ChatViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), androidContext()) }
+    viewModel { ChatViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), androidContext()) }
     viewModel { LlmProviderViewModel(get(), get()) }
     viewModel { LlmAgentViewModel(get(), get()) }
     viewModel { LlmExtensionViewModel(androidContext(), get()) }

@@ -556,11 +556,12 @@ private fun RunLocationBar(
         thickness = 0.5.dp,
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     )
-    val label = when (host?.kind) {
-        com.cjhsy.linkzone.core.host.HostKind.Cloud -> "LinkZone 云端"
-        com.cjhsy.linkzone.core.host.HostKind.Server -> "服务端智能体"
-        com.cjhsy.linkzone.core.host.HostKind.Local -> "本机智能体"
-        null -> "选择运行位置"
+    val label = when {
+        host == null -> "选择运行位置"
+        host.isCloud -> "LinkZone 云端"
+        host.kind == com.cjhsy.linkzone.core.host.HostKind.Account -> "服务端智能体"
+        host.kind == com.cjhsy.linkzone.core.host.HostKind.Remote -> "远程 · " + (host.id ?: "harness")
+        else -> "本机智能体"
     }
     Row(
         modifier = Modifier
@@ -577,9 +578,10 @@ private fun RunLocationBar(
             contentAlignment = Alignment.Center
         ) {
             // 图标由宿主种类决定——这是 dsh-go hostKindIcon 的等价物
-            val icon = when (host?.kind) {
-                com.cjhsy.linkzone.core.host.HostKind.Cloud -> Icons.Filled.Cloud
-                com.cjhsy.linkzone.core.host.HostKind.Server -> Icons.Filled.Dns
+            val icon = when {
+                host == null -> Icons.Filled.PhoneAndroid
+                host.kind == com.cjhsy.linkzone.core.host.HostKind.Account -> Icons.Filled.Cloud
+                host.kind == com.cjhsy.linkzone.core.host.HostKind.Remote -> Icons.Filled.Dns
                 else -> Icons.Filled.PhoneAndroid
             }
             Icon(

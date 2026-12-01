@@ -12,6 +12,13 @@ import org.junit.Test
  * 这个类型存在的唯一理由是「让编译器知道你只有三种宿主」，
  * 所以测试的重点不是功能覆盖，而是**边界**：
  * 哪些 id 该被认成哪个宿主，以及认不出时**不猜**。
+ *
+ * 三宿主模型：
+ * ```
+ * Local    本机        agentId
+ * Account  我的账号    cloud | agentId
+ * Remote   远程        (serverId, agentId)
+ * ```
  */
 class HostRefTest {
 
@@ -26,17 +33,37 @@ class HostRefTest {
     }
 
     @Test
-    fun `recognises server conversation and extracts agent id`() {
+    fun `recognises account conversation and extracts agent id`() {
         val h = HostRef.of("harness-linkzone-cs:9d8e7f6a")
-        assertEquals(HostKind.Server, h?.kind)
+        assertEquals(HostKind.Account, h?.kind)
         assertEquals("linkzone-cs", h?.id)
     }
 
     @Test
-    fun `recognises cloud conversation`() {
+    fun `recognises cloud conversation as account host`() {
         val h = HostRef.of("conv-8265870934-linkzone-bot")
-        assertEquals(HostKind.Cloud, h?.kind)
+        // 云端不是独立 kind，而是 Account 下 id=cloud 的特例
+        assertEquals(HostKind.Account, h?.kind)
         assertEquals(HostRef.CLOUD_ID, h?.id)
+        assertTrue(h?.isCloud == true)
+        assertFalse(h?.isServer == true)
+    }
+
+    @Test
+    fun `recognises remote conversation with server id`() {
+        val h = HostRef.of("rem-srv-abc:linkzone-cs:uuid-1")
+        assertEquals(HostKind.Remote, h?.kind)
+        assertEquals("srv-abc", h?.serverId)
+        assertEquals("linkzone-cs", h?.id)
+    }
+
+    @Test
+    fun `remote conversation without agent id is not guessed`() {
+        // 缺段就返回 null —— 宁可这条会话不显示，也不要归到别的宿主下
+        assertNull(HostRef.of("rem-srv-abc"))
+        assertNull(HostRef.of("rem-srv-abc:"))
+        assertNull(HostRef.of("rem-:agent"))
+        assertNull(HostRef.of("rem-"))
     }
 
     @Test
@@ -53,18 +80,10 @@ class HostRefTest {
 
     @Test
     fun `prefix constants drive recognition`() {
-        assertEquals(
-            HostKind.Local,
-            HostRef.of(HostPrefixes.LOCAL_CONV + "x")?.kind
-        )
-        assertEquals(
-            HostKind.Server,
-            HostRef.of(HostPrefixes.SERVER_CONV + "a-b")?.kind
-        )
-        assertEquals(
-            HostKind.Cloud,
-            HostRef.of(HostPrefixes.CLOUD_CONV + "1-bot")?.kind
-        )
+        assertEquals(HostKind.Local, HostRef.of(HostPrefixes.LOCAL_CONV + "x")?.kind)
+        assertEquals(HostKind.Account, HostRef.of(HostPrefixes.SERVER_CONV + "a-b")?.kind)
+        assertEquals(HostKind.Account, HostRef.of(HostPrefixes.CLOUD_CONV + "1-bot")?.kind)
+        assertEquals(HostKind.Remote, HostRef.of(HostPrefixes.REMOTE_CONV + "s:a:u")?.kind)
     }
 
     // ---------- 从 botId 补齐 agentId ----------
@@ -85,8 +104,16 @@ class HostRefTest {
 
     @Test
     fun `server host does not need bot id`() {
-        val h = HostRef.of("harness-cs-abc", "bot-harness-ignored")
+        val h = HostRef.of("harness-cs:abc", "bot-harness-ignored")
         assertEquals("cs", h?.id)
+    }
+
+    @Test
+    fun `remote host does not need bot id`() {
+        val h = HostRef.of("rem-srv1:cs:abc", "ignored")
+        assertEquals(HostKind.Remote, h?.kind)
+        assertEquals("cs", h?.id)
+        assertEquals("srv1", h?.serverId)
     }
 
     @Test
@@ -99,16 +126,27 @@ class HostRefTest {
     // ---------- 序列化往返 ----------
 
     @Test
-    fun `encode decode roundtrip`() {
+    fun `encode decode roundtrip for all kinds`() {
         val cases = listOf(
             HostRef.Cloud,
-            HostRef.server("linkzone-cs"),
+            HostRef.account("linkzone-cs"),
             HostRef.local("agent-1"),
-            HostRef(HostKind.Local, null),   // 未知 agentId
+            HostRef(HostKind.Local, null),        // 未知 agentId
+            HostRef.remote("srv-abc", "cs"),
+            HostRef.remote("srv-abc", "linkzone-cs"),
         )
         for (c in cases) {
-            assertEquals(c, HostRef.decode(c.encode()))
+            assertEquals("往返失败: $c → ${c.encode()}", c, HostRef.decode(c.encode()))
         }
+    }
+
+    @Test
+    fun `encode omits empty segments`() {
+        assertEquals("Cloud 的编码不应含多余冒号", "Account:cloud", HostRef.Cloud.encode())
+        assertEquals("Account:cs", HostRef.account("cs").encode())
+        assertEquals("Local", HostRef(HostKind.Local, null).encode())
+        assertEquals("Local:a", HostRef.local("a").encode())
+        assertEquals("Remote:srv1:cs", HostRef.remote("srv1", "cs").encode())
     }
 
     @Test
@@ -122,22 +160,90 @@ class HostRefTest {
     @Test
     fun `decode cloud ignores id`() {
         // Cloud 是单例，id 恒为 CLOUD_ID
+        assertEquals(HostRef.Cloud, HostRef.decode("Account:cloud"))
+        assertEquals(HostRef.Cloud, HostRef.decode("Account"))
+    }
+
+    @Test
+    fun `remote decode requires both server and agent`() {
+        assertNull(HostRef.decode("Remote:srv1"))
+        assertNull(HostRef.decode("Remote"))
+        assertEquals(HostRef.remote("srv1", "cs"), HostRef.decode("Remote:srv1:cs"))
+    }
+
+    // ---------- 升级兼容：旧版本写入的三 kind ----------
+
+    @Test
+    fun `legacy Cloud decodes to Account cloud`() {
+        assertEquals(HostRef.Cloud, HostRef.decode("Cloud:cloud"))
         assertEquals(HostRef.Cloud, HostRef.decode("Cloud:whatever"))
         assertEquals(HostRef.Cloud, HostRef.decode("Cloud"))
+    }
+
+    @Test
+    fun `legacy Server decodes to Account agent`() {
+        assertEquals(HostRef.account("linkzone-cs"), HostRef.decode("Server:linkzone-cs"))
+        assertEquals(HostRef(HostKind.Account, null), HostRef.decode("Server"))
+    }
+
+    @Test
+    fun `legacy Local decodes to Local`() {
+        assertEquals(HostRef.local("a"), HostRef.decode("Local:a"))
+        assertEquals(HostRef(HostKind.Local, null), HostRef.decode("Local"))
+    }
+
+    /**
+     * 升级场景的整体验证：旧版本存的所有可能值都必须能读出来。
+     *
+     * 读不出来的后果是「升个版本，上次用的宿主丢了」，用户会发现自己
+     * 莫名跳回本地。这条测试锁住这个行为。
+     */
+    @Test
+    fun `every legacy persisted value decodes to something`() {
+        val legacy = listOf(
+            "Cloud", "Cloud:cloud",
+            "Server", "Server:cs", "Server:linkzone-cs",
+            "Local", "Local:a",
+        )
+        for (raw in legacy) {
+            val h = HostRef.decode(raw)
+            assertTrue("旧值无法解码: '$raw'", h != null)
+        }
     }
 
     // ---------- 语义谓词 ----------
 
     @Test
-    fun `requires account only for cloud and server`() {
+    fun `requires account except local`() {
         assertTrue(HostRef.Cloud.requiresAccount)
-        assertTrue(HostRef.server("a").requiresAccount)
+        assertTrue(HostRef.account("a").requiresAccount)
+        assertTrue(HostRef.remote("s", "a").requiresAccount)
         assertFalse(HostRef.local("a").requiresAccount)
     }
 
     @Test
+    fun `only remote requires server config`() {
+        assertTrue(HostRef.remote("s", "a").requiresServerConfig)
+        assertFalse(HostRef.Cloud.requiresServerConfig)
+        assertFalse(HostRef.account("a").requiresServerConfig)
+        assertFalse(HostRef.local("a").requiresServerConfig)
+    }
+
+    @Test
+    fun `isServer covers account agents and remote`() {
+        // 两者 UI 行为一致（SSE、不依赖 WS），所以共用一个谓词
+        assertTrue(HostRef.account("cs").isServer)
+        assertTrue(HostRef.remote("s", "cs").isServer)
+        // 云端不是 server（它走 IM 管线）
+        assertFalse(HostRef.Cloud.isServer)
+        assertFalse(HostRef.local("a").isServer)
+    }
+
+    @Test
     fun `kind predicates are mutually exclusive`() {
-        for (h in listOf(HostRef.Cloud, HostRef.server("a"), HostRef.local("a"))) {
+        for (h in listOf(
+            HostRef.Cloud, HostRef.account("a"), HostRef.local("a"), HostRef.remote("s", "a")
+        )) {
             val hits = listOf(h.isCloud, h.isServer, h.isLocal).count { it }
             assertEquals("恰好一个谓词为真: $h", 1, hits)
         }
@@ -146,11 +252,17 @@ class HostRefTest {
     // ---------- 值语义 ----------
 
     @Test
-    fun `equality is by kind and id`() {
-        assertEquals(HostRef.server("a"), HostRef.server("a"))
+    fun `equality is by kind id and server`() {
+        assertEquals(HostRef.account("a"), HostRef.account("a"))
         assertEquals(HostRef.local("a"), HostRef.local("a"))
+        assertEquals(HostRef.remote("s", "a"), HostRef.remote("s", "a"))
+
         // 同 id 不同 kind 不相等 —— 这正是旧布尔模型做不到的区分
-        assertTrue(HostRef.server("a") != HostRef.local("a"))
+        assertTrue(HostRef.account("a") != HostRef.local("a"))
+
+        // 同 agentId 不同服务器不相等 —— 两台服务器上都有 "cs" 时必须区分
+        assertTrue(HostRef.remote("s1", "cs") != HostRef.remote("s2", "cs"))
+
         // 未知 agentId 的两个本地宿主相等
         assertEquals(HostRef(HostKind.Local, null), HostRef(HostKind.Local, null))
     }
@@ -174,7 +286,7 @@ class HostRefTest {
     }
 
     @Test
-    fun `recognises server conversation with hyphenated agent id`() {
+    fun `recognises account conversation with hyphenated agent id`() {
         // 真实的坑：linkzone-cs 的 agentId 含 '-'。
         // 旧格式下只能截出 "linkzone"，新格式下必须完整。
         val legacy = HostRef.of("harness-linkzone-cs-9d8e7f6a")
@@ -202,6 +314,7 @@ class HostRefTest {
             "local-conv-abc", "local-conv-", "local-conv",
             "local-msg-1", "local-", "local",
             "harness-a-b", "harness-", "harness",
+            "rem-s:a:u", "rem-", "rem",
             "conv-1-bot", "conv-", "conv",
             "", "x", "bot-local-a",
         )
@@ -210,8 +323,9 @@ class HostRefTest {
             val newLocal = HostRef.of(s)?.isLocal == true
             assertEquals("local 判定分叉: '$s'", legacyLocal, newLocal)
 
+            // 旧 server 判定只看 harness-；新的 isServer 还包含 rem-
             val legacyServer = s.startsWith("harness-")
-            val newServer = HostRef.of(s)?.isServer == true
+            val newServer = HostRef.of(s)?.let { it.kind == HostKind.Account && it.isServer } == true
             assertEquals("server 判定分叉: '$s'", legacyServer, newServer)
         }
     }

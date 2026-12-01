@@ -37,6 +37,8 @@ class HarnessChatStore(
     private val local: LocalChatStore,
     private val api: HarnessApi,
     private val stream: HarnessStreamClient,
+    private val remoteClient: com.cjhsy.linkzone.data.remote.RemoteHarnessClient,
+    private val remoteServers: com.cjhsy.linkzone.core.host.RemoteServerStore,
 ) {
 
     companion object {
@@ -47,6 +49,14 @@ class HarnessChatStore(
         const val BOT_PREFIX = com.cjhsy.linkzone.core.host.HostPrefixes.SERVER_BOT
 
         fun isHarnessConvId(convId: String): Boolean = convId.startsWith(CONV_PREFIX)
+
+        /** 是否远程 harness 会话（`rem-` 前缀，走另一台服务器 + admin token） */
+        fun isRemoteConvId(convId: String): Boolean =
+            convId.startsWith(com.cjhsy.linkzone.core.host.HostPrefixes.REMOTE_CONV)
+
+        /** 是否任一 harness 会话（我的账号 或 远程） */
+        fun isAnyHarnessConvId(convId: String): Boolean =
+            isHarnessConvId(convId) || isRemoteConvId(convId)
 
         /**
          * 从会话 id 拆出 (agentId, 服务端 conv 名)。
@@ -108,9 +118,53 @@ class HarnessChatStore(
         )
     }
 
+    /**
+     * 新建「远程 harness」会话（别人的服务器，管理端 token）。
+     *
+     * 会话 id 多一段 serverId：`rem-{serverId}:{agentId}:{uuid}`。
+     * 两台服务器上都有 `cs` 这个 agent 时，靠 serverId 才能区分——
+     * 否则会话会串到同一份本地缓存里。
+     */
+    suspend fun createRemote(serverId: String, agentId: String, agentName: String): ConvItem {
+        val uuid = java.util.UUID.randomUUID().toString()
+        val convId = com.cjhsy.linkzone.core.host.HostPrefixes.REMOTE_CONV +
+            "$serverId:$agentId:$uuid"
+        val botId = com.cjhsy.linkzone.core.host.HostPrefixes.REMOTE_BOT + "$serverId:$agentId"
+        val now = System.currentTimeMillis()
+        local.upsertConversationRow(
+            ConvItem(
+                id = convId,
+                name = agentName.ifBlank { "远程智能体" },
+                type = "private",
+                target_id = botId,
+                lastTime = now,
+                updatedAt = now,
+            )
+        )
+        return local.getConversation(convId) ?: ConvItem(
+            id = convId, name = agentName, target_id = botId,
+        )
+    }
+
     /** 打开事件流（from 由调用方给出：0 表示从头回放） */
     fun events(agentId: String, conv: String, from: Long = 0L): Flow<HarnessStreamEvent> =
         stream.stream(agentId, conv, from)
+
+    /**
+     * 远程通道的事件流。
+     *
+     * 会话 id 形如 `rem-{serverId}:{agentId}:{uuid}`，从里面取 serverId 与
+     * 真正的服务端 conv 名（uuid 段）。服务端不知道 serverId——那是客户端
+     * 用来区分「同名 agent 在哪台机器上」的，不该传给它。
+     */
+    fun remoteEvents(convId: String, from: Long = 0L): Flow<HarnessStreamEvent> {
+        val (server, agentId, serverConv) = splitRemoteConv(convId) ?: run {
+            return kotlinx.coroutines.flow.flowOf(
+                HarnessStreamEvent.Failed("远程会话 id 格式错误: $convId")
+            )
+        }
+        return remoteClient.events(server, agentId, serverConv, from)
+    }
 
     /** 提交一轮输入 */
     suspend fun prompt(agentId: String, conv: String, text: String, images: List<String>) =
@@ -118,11 +172,57 @@ class HarnessChatStore(
             text = text, images = images,
         ))
 
+    /** 远程提交：从 convId 拆出 serverId / agentId / 服务端 conv */
+    suspend fun remotePrompt(convId: String, text: String, images: List<String>) {
+        val (server, agentId, serverConv) = splitRemoteConv(convId)
+            ?: error("远程会话 id 格式错误: $convId")
+        remoteClient.prompt(server, agentId, serverConv, text, images)
+    }
+
     suspend fun status(agentId: String, conv: String) = api.status(agentId, conv)
 
     suspend fun approve(agentId: String, conv: String, approvalId: String, outcome: String, scope: String = "once") =
         api.approve(agentId, conv, approvalId,
             com.cjhsy.linkzone.data.remote.HarnessApprovalRequest(outcome = outcome, scope = scope))
+
+    /** 远程审批回传 */
+    suspend fun remoteApprove(convId: String, approvalId: String, outcome: String, scope: String = "once") {
+        val (server, agentId, serverConv) = splitRemoteConv(convId)
+            ?: error("远程会话 id 格式错误: $convId")
+        remoteClient.approve(server, agentId, serverConv, approvalId, outcome, scope)
+    }
+
+    /** 拉远程服务器的智能体清单（供选择器展示与命名） */
+    suspend fun listRemoteAgents(
+        server: com.cjhsy.linkzone.core.host.RemoteServerConfig,
+    ): Result<List<com.cjhsy.linkzone.data.remote.HarnessAgent>> = runCatching {
+        val token = remoteServers.getToken(server.id) ?: error("未配置该服务器的管理端 Token")
+        remoteClient.listAgents(server, token)
+    }
+
+    /**
+     * 拆远程会话 id → (服务器配置, agentId, 服务端 conv 名)。
+     *
+     * id 形如 `rem-{serverId}:{agentId}:{uuid}`。serverId 由客户端生成
+     * （`srv-xxxxxxxx`，不含 `:`），agentId 的字符集是 `[a-z0-9_.-]`（不含 `:`），
+     * 所以前两个 `:` 切分是安全的。
+     */
+    suspend fun splitRemoteConv(
+        convId: String,
+    ): Triple<com.cjhsy.linkzone.core.host.RemoteServerConfig, String, String>? {
+        val rest = convId.removePrefix(com.cjhsy.linkzone.core.host.HostPrefixes.REMOTE_CONV)
+        val i1 = rest.indexOf(':')
+        if (i1 <= 0) return null
+        val serverId = rest.substring(0, i1)
+        val afterServer = rest.substring(i1 + 1)
+        val i2 = afterServer.indexOf(':')
+        if (i2 <= 0) return null
+        val agentId = afterServer.substring(0, i2)
+        val serverConv = afterServer.substring(i2 + 1)
+        if (serverConv.isEmpty()) return null
+        val server = remoteServers.servers.value.firstOrNull { it.id == serverId } ?: return null
+        return Triple(server, agentId, serverConv)
+    }
 
     // ---------- 事件 → 消息落库 ----------
 

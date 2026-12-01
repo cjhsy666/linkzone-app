@@ -67,7 +67,7 @@ class ActiveHostSelectionTest {
             server("lz-butler", "c"),
             local("writer"),
         )
-        val shown = listFor(HostRef(HostKind.Server, "linkzone-cs"), all)
+        val shown = listFor(HostRef(HostKind.Account, "linkzone-cs"), all)
         assertEquals(2, shown.size)
         assertTrue(shown.all { it.id.contains("linkzone-cs") })
     }
@@ -121,15 +121,19 @@ class ActiveHostSelectionTest {
     fun `host with same kind and id compares equal`() {
         // selectHost 里用 `==` 判「是否已是当前宿主」，
         // 值相等而非引用相等是这套逻辑成立的前提。
-        assertEquals(HostRef(HostKind.Server, "a"), HostRef(HostKind.Server, "a"))
-        assertNotEquals(HostRef(HostKind.Server, "a"), HostRef(HostKind.Local, "a"))
-        assertNotEquals(HostRef(HostKind.Server, "a"), HostRef(HostKind.Server, "b"))
+        assertEquals(HostRef(HostKind.Account, "a"), HostRef(HostKind.Account, "a"))
+        assertNotEquals(HostRef(HostKind.Account, "a"), HostRef(HostKind.Local, "a"))
+        assertNotEquals(HostRef(HostKind.Account, "a"), HostRef(HostKind.Account, "b"))
     }
 
     @Test
-    fun `cloud and server with same id are different hosts`() {
-        // agentId 恰好叫 "cloud" 时不能与云端宿主混淆
-        assertNotEquals(HostRef.Cloud, HostRef(HostKind.Server, "cloud"))
+    fun `cloud is account host with reserved id`() {
+        // 三宿主模型下云端不是独立 kind，而是 Account 下的保留 id。
+        // 这条锁定「它是同一个对象」——避免有人新增 Account 智能体时
+        // 用 "cloud" 当 id，与主会话撞车。
+        assertEquals(HostRef.Cloud, HostRef(HostKind.Account, HostRef.CLOUD_ID))
+        assertTrue(HostRef.Cloud.isCloud)
+        assertFalse(HostRef(HostKind.Account, "cloud2").isCloud)
     }
 
     // ---------- 游客约束 ----------
@@ -139,7 +143,7 @@ class ActiveHostSelectionTest {
         // 游客态切到云端/服务端会被服务端 401，且会污染全局 sessionExpired。
         assertFalse(HostRef(HostKind.Local, "writer").requiresAccount)
         assertTrue(HostRef.Cloud.requiresAccount)
-        assertTrue(HostRef(HostKind.Server, "linkzone-cs").requiresAccount)
+        assertTrue(HostRef(HostKind.Account, "linkzone-cs").requiresAccount)
     }
 
     // ---------- 新建会话的宿主 ----------
@@ -148,9 +152,9 @@ class ActiveHostSelectionTest {
     fun `new conversation lands on the host it was created under`() {
         val conv = server("linkzone-cs", "new")
         val host = ConversationHostGrouping.hostOf(conv)
-        assertEquals(HostKind.Server, host.kind)
+        assertEquals(HostKind.Account, host.kind)
         assertEquals("linkzone-cs", host.id)
         // 且它必须属于该宿主的列表——否则「新建后看不见」的 bug 会复现
-        assertTrue(listFor(HostRef(HostKind.Server, "linkzone-cs"), listOf(conv)).isNotEmpty())
+        assertTrue(listFor(HostRef(HostKind.Account, "linkzone-cs"), listOf(conv)).isNotEmpty())
     }
 }

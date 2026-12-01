@@ -260,6 +260,8 @@ class ChatViewModel(
     private val usageStats: com.cjhsy.linkzone.data.stats.UsageStatsStore,
     /** 服务端智能体（harness）会话：走 SSE，与本地智能体/云端 LinkZone 三足鼎立 */
     private val harnessStore: com.cjhsy.linkzone.data.repository.HarnessChatStore,
+    /** 远程 harness 服务器配置（第三宿主：别人的服务器 + admin token） */
+    private val remoteServers: com.cjhsy.linkzone.core.host.RemoteServerStore,
     /** 应用级 Context：本地工具（剪贴板/日历）与权限查询使用，不持 UI 引用 */
     private val appContext: Context
 ) : ViewModel() {
@@ -387,9 +389,9 @@ class ChatViewModel(
             _state.value = _state.value.copy(error = ErrorMessages.MODEL_UNCONFIGURED)
             return
         }
-        when (host.kind) {
-            com.cjhsy.linkzone.core.host.HostKind.Cloud -> openMainConversation()
-            com.cjhsy.linkzone.core.host.HostKind.Server -> {
+        when {
+            host.isCloud -> openMainConversation()
+            host.kind == com.cjhsy.linkzone.core.host.HostKind.Account -> {
                 val agentId = host.id
                 if (agentId.isNullOrBlank()) {
                     _state.value = _state.value.copy(error = "请先选择服务端智能体")
@@ -402,7 +404,22 @@ class ChatViewModel(
                     openConv(conv)
                 }
             }
-            com.cjhsy.linkzone.core.host.HostKind.Local -> {
+            host.kind == com.cjhsy.linkzone.core.host.HostKind.Remote -> {
+                // 远程 harness：会话 id 带 serverId，事件流走远程服务器的 admin 端点
+                val agentId = host.id
+                val serverId = host.serverId
+                if (agentId.isNullOrBlank() || serverId.isNullOrBlank()) {
+                    _state.value = _state.value.copy(error = "请先配置远程服务器与智能体")
+                    return
+                }
+                viewModelScope.launch {
+                    val name = remoteAgentsFor(serverId)
+                        .firstOrNull { it.id == agentId }?.name.orEmpty()
+                    val conv = harnessStore.createRemote(serverId, agentId, name)
+                    openConv(conv)
+                }
+            }
+            else -> {
                 val agentId = host.id
                 if (agentId.isNullOrBlank()) {
                     _state.value = _state.value.copy(error = "请先选择本地智能体")
@@ -418,6 +435,18 @@ class ChatViewModel(
                 }
             }
         }
+    }
+
+    /**
+     * 某台远程服务器上的智能体（选择器与命名用）。
+     *
+     * 不带缓存：远程配置刚改过、或服务器刚启动时，缓存会给出过期的名字。
+     * 调用方都是「用户点了某个宿主」这类低频路径，多一次请求不心疼。
+     */
+    private suspend fun remoteAgentsFor(serverId: String): List<com.cjhsy.linkzone.data.remote.HarnessAgent> {
+        val server = remoteServers.servers.value.firstOrNull { it.id == serverId }
+            ?: return emptyList()
+        return harnessStore.listRemoteAgents(server).getOrDefault(emptyList())
     }
 
     /** DeepSeek 聊天记录导入的一次性提示（由主界面以 Toast 消费） */
@@ -592,12 +621,25 @@ class ChatViewModel(
      */
     private fun resolveHarnessApproval(approved: Boolean, alwaysAllow: Boolean) {
         val req = _state.value.toolApproval ?: return
-        val (agentId, conv) = com.cjhsy.linkzone.data.repository.HarnessChatStore
-            .splitConvId(_state.value.currentConvId) ?: return
+        val convId = _state.value.currentConvId
+        val isRemote = com.cjhsy.linkzone.data.repository.HarnessChatStore.isRemoteConvId(convId)
         _state.value = _state.value.copy(toolApproval = null, generating = true)
         viewModelScope.launch {
             val outcome = if (approved) "allowed-once" else "rejected"
             val scope = if (approved && alwaysAllow) "session" else "once"
+            if (isRemote) {
+                runCatching {
+                    harnessStore.remoteApprove(convId, req.toolCallId, outcome, scope)
+                }.onFailure { e ->
+                    _state.value = _state.value.copy(
+                        error = e.message ?: "审批提交失败",
+                        generating = false,
+                    )
+                }
+                return@launch
+            }
+            val (agentId, conv) = com.cjhsy.linkzone.data.repository.HarnessChatStore
+                .splitConvId(convId) ?: return@launch
             val env = harnessStore.approve(agentId, conv, req.toolCallId, outcome, scope)
             if (!env.isSuccess) {
                 _state.value = _state.value.copy(
@@ -926,11 +968,7 @@ class ChatViewModel(
         viewModelScope.launch {
             val conv = harnessStore.create(agentId, agentName)
             // 新建会话即切到该服务端智能体：会话列表随 activeHost 换成它的历史
-            switchHostSilently(
-                com.cjhsy.linkzone.core.host.HostRef(
-                    com.cjhsy.linkzone.core.host.HostKind.Server, agentId
-                )
-            )
+            switchHostSilently(com.cjhsy.linkzone.core.host.HostRef.account(agentId))
             // 新会话立刻出现在抽屉：会话列表来自 localStore 的 Flow，
             // upsert 后自动发射新值，这里不需要手动触发。
             openConv(conv)
@@ -980,16 +1018,19 @@ class ChatViewModel(
         val s = _state.value
         if (!s.ready || text.isBlank()) return false
         if (com.cjhsy.linkzone.core.host.HostRef.of(s.currentConvId)?.isServer != true) return false
-        val parts = com.cjhsy.linkzone.data.repository.HarnessChatStore
-            .splitConvId(s.currentConvId) ?: return false
-        val (agentId, conv) = parts
+        val convId = s.currentConvId
+        val isRemote = com.cjhsy.linkzone.data.repository.HarnessChatStore.isRemoteConvId(convId)
+        // 我的账号通道才需要 (agentId, conv)；远程通道从 convId 里拆 serverId
+        val parts = if (isRemote) null else com.cjhsy.linkzone.data.repository.HarnessChatStore
+            .splitConvId(convId)
+        if (!isRemote && parts == null) return false
 
         // 先落用户气泡：SSE 回放会带来同 seq 的 user/message，
         // 但用户发完立刻要看到自己的消息，不能等回放。
         val now = System.currentTimeMillis()
         val msg = MessageItem(
             id = UUID.randomUUID().toString(),
-            convId = s.currentConvId,
+            convId = convId,
             senderId = myId,
             senderName = "我",
             segments = listOf(Segments.text(text)),
@@ -999,9 +1040,24 @@ class ChatViewModel(
         )
         appendMessage(msg)
         _state.value = _state.value.copy(error = null, generating = true)
-        viewModelScope.launch { localStore.insertMessage(msg); localStore.touch(s.currentConvId, text.take(40), now * 1000) }
+        viewModelScope.launch { localStore.insertMessage(msg); localStore.touch(convId, text.take(40), now * 1000) }
 
         viewModelScope.launch {
+            if (isRemote) {
+                // 远程通道：走那台服务器的 admin 端点
+                runCatching { harnessStore.remotePrompt(convId, text, emptyList()) }
+                    .onFailure { e ->
+                        _state.value = _state.value.copy(
+                            error = e.message ?: "发送失败",
+                            generating = false,
+                        )
+                    }
+                    .onSuccess {
+                        markRunning(convId = convId, running = true)
+                    }
+                return@launch
+            }
+            val (agentId, conv) = parts!!
             val env = harnessStore.prompt(agentId, conv, text, emptyList())
             if (!env.isSuccess) {
                 _state.value = _state.value.copy(
@@ -1010,7 +1066,7 @@ class ChatViewModel(
                 )
             } else {
                 // 已受理：服务端开始跑本轮（抽屉据此显示「运行中」）
-                markRunning(convId = s.currentConvId, running = true)
+                markRunning(convId = convId, running = true)
             }
         }
         return true
@@ -1062,14 +1118,22 @@ class ChatViewModel(
      */
     private fun ensureBackgroundStream(convId: String) {
         if (backgroundStreams[convId]?.isActive == true) return
-        val parts = com.cjhsy.linkzone.data.repository.HarnessChatStore
-            .splitConvId(convId) ?: return
-        val (agentId, conv) = parts
+        val isRemote = com.cjhsy.linkzone.data.repository.HarnessChatStore.isRemoteConvId(convId)
+        // 远程会话不需要 (agentId, conv)：remoteEvents 自己从 convId 拆
+        val (agentId, conv) = if (isRemote) {
+            ("" to "")
+        } else {
+            com.cjhsy.linkzone.data.repository.HarnessChatStore
+                .splitConvId(convId) ?: return
+        }
         val agentName = conversations.value.firstOrNull { it.id == convId }?.name.orEmpty()
 
         backgroundStreams[convId] = viewModelScope.launch {
             runCatching {
-                harnessStore.events(agentId, conv, from = 0L).collect { ev ->
+                // 远程会话走另一台服务器（admin 端点 + 那台的 token）
+                val src = if (isRemote) harnessStore.remoteEvents(convId, from = 0L)
+                          else harnessStore.events(agentId, conv, from = 0L)
+                src.collect { ev ->
                     if (ev is com.cjhsy.linkzone.data.remote.HarnessStreamEvent.Event) {
                         handleBackgroundHarnessEvent(convId, agentName, ev)
                     } else if (ev is com.cjhsy.linkzone.data.remote.HarnessStreamEvent.Failed) {
@@ -1157,10 +1221,16 @@ class ChatViewModel(
     private fun startHarnessStream() {
         val s = _state.value
         if (com.cjhsy.linkzone.core.host.HostRef.of(s.currentConvId)?.isServer != true) return
-        val (agentId, conv) = com.cjhsy.linkzone.data.repository.HarnessChatStore
-            .splitConvId(s.currentConvId) ?: return
-        val agentName = s.currentName
         val convId = s.currentConvId
+        val isRemote = com.cjhsy.linkzone.data.repository.HarnessChatStore.isRemoteConvId(convId)
+        // 我的账号通道需要 (agentId, conv)；远程通道从 convId 拆，事件流走远程客户端
+        val (agentId, conv) = if (isRemote) {
+            ("" to "")
+        } else {
+            com.cjhsy.linkzone.data.repository.HarnessChatStore
+                .splitConvId(convId) ?: return
+        }
+        val agentName = s.currentName
         // 切走前把旧会话转成后台流：它的轮次还在服务端跑，直接 cancel 会让
         // 事件无人接收（用户回来才补，期间抽屉看不到「运行中」）。
         harnessJob?.let { old ->
@@ -1181,7 +1251,9 @@ class ChatViewModel(
         var streamStartTs = 0L
 
         harnessJob = viewModelScope.launch {
-            harnessStore.events(agentId, conv, from = 0L).collect { ev ->
+            val src = if (isRemote) harnessStore.remoteEvents(convId, from = 0L)
+                      else harnessStore.events(agentId, conv, from = 0L)
+            src.collect { ev ->
                 if (_state.value.currentConvId != convId) return@collect
                 when (ev) {
                     is com.cjhsy.linkzone.data.remote.HarnessStreamEvent.Event -> {
