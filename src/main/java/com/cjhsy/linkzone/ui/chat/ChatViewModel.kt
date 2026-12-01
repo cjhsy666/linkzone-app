@@ -3149,7 +3149,7 @@ class ChatViewModel(
      * @param searchOptions 联网搜索配置；null 表示未启用
      * @param memoryAgentId 记忆归属 id（全局记忆或本智能体）
      */
-    private fun buildLocalTools(
+    private suspend fun buildLocalTools(
         agent: LlmAgent,
         model: Model,
         searchOptions: com.cjhsy.linkzone.data.search.SearchServiceOptions?,
