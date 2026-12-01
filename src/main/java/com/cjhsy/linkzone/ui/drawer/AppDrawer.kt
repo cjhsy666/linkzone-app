@@ -27,6 +27,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.PhoneAndroid
 import com.cjhsy.linkzone.ui.theme.SuccessGreen
 import androidx.compose.material.icons.filled.Add
@@ -86,7 +88,18 @@ fun AppDrawer(
     profile: UserProfile?,
     /** 唯一云端主会话（固定置顶项；null 时显示占位，点击触发重建） */
     mainConv: ConvItem?,
+    /**
+     * 当前宿主的会话（**唯一列表数据源**）。
+     *
+     * 按 dsh-go 的模型：会话列表只显示 activeHost 的会话，切换宿主整个列表换掉。
+     * 三种会话（云端 / 服务端 / 本地）不再混在一个列表里——
+     * 那会让「切换引擎」和「切换会话」在界面上无法区分。
+     */
     conversations: List<ConvItem>,
+    /** 当前宿主（决定列表里显示谁、以及运行位置栏的图标/名称） */
+    activeHost: com.cjhsy.linkzone.core.host.HostRef? = null,
+    /** 切换宿主（点「运行位置」栏或选择器条目） */
+    onSelectHost: (com.cjhsy.linkzone.core.host.HostRef) -> Unit = {},
     /**
      * 游客模式（未登录）。
      *
@@ -98,13 +111,10 @@ fun AppDrawer(
     /** 游客态点击「登录」，由导航层跳 LOGIN */
     onLoginClick: (() -> Unit)? = null,
     /**
-     * 当前「运行位置」摘要（对应 dsh 抽屉底部的「本机 · 运行中」栏）。
+     * 当前「运行位置」状态文案（英文后缀形式，如「已连接」/「服务端 · SSE」）。
      *
-     * 三个引擎在用户心智里是「消息在哪跑」：LinkZone 服务器 / 自建服务器 /
-     * 这台手机。把这件事放在抽屉底部常驻，用户随时知道当前一轮去了哪，
-     * 而不是只能在「新建对话」时被动选择一次。
+     * 名称与图标不在这里传：它们由 [activeHost] 决定，AppDrawer 内部渲染。
      */
-    engineLabel: String = "本机",
     engineState: String = "",
     engineOnline: Boolean = false,
     /** 点击运行位置栏 → 打开引擎选择器 */
@@ -136,10 +146,6 @@ fun AppDrawer(
     var renamingConv by remember { mutableStateOf<ConvItem?>(null) }
     // 会话搜索关键词（按会话名过滤）
     var searchQuery by remember { mutableStateOf("") }
-    // 收起的智能体分组（默认全部展开）
-    val collapsedAgents = remember { mutableStateListOf<String>() }
-    // 会话区视图模式：按时间轴（默认，对齐 DeepSeek 会话列表）/ 按智能体
-    var timelineMode by remember { mutableStateOf(true) }
     // 收起的时间轴分组（默认全部展开）
     val collapsedBuckets = remember { mutableStateListOf<String>() }
 
@@ -151,30 +157,17 @@ fun AppDrawer(
     //
     // 云端会话不进入列表：它由上方 LinkZoneMainCard 独占展示
     // （不可删除、只能清空，交互与普通会话行不同）。若不过滤会出现两次。
+    // 列表可见会话：只按搜索词过滤。
+    //
+    // 宿主过滤已在 ViewModel（activeConversations）完成——抽屉拿到的就是
+    // 当前宿主的会话。这里不再按前缀二次过滤：那正是「服务端会话建完就消失」
+    // 的成因（harness- 前缀被 local-conv- 的条件排除）。
     val listable = remember(searchQuery, conversations) {
-        conversations
-            .filter { searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true) }
-            .filter { !ConversationHostGrouping.hostOf(it).isCloud }
+        if (searchQuery.isBlank()) conversations
+        else conversations.filter { it.name.contains(searchQuery, ignoreCase = true) }
     }
     val pinned = remember(listable) { listable.filter { it.pinned } }
     val normal = remember(listable) { listable.filter { !it.pinned } }
-
-    // 智能体分组（按宿主拆成「服务端」与「本地」两个区）
-    val hostGroups = remember(listable, agents, serverAgents) {
-        val serverNames = serverAgents.associate { it.id to it.name }
-        val localNames = agents.associate { it.id to it.name }
-        ConversationHostGrouping.group(listable, serverNames, localNames)
-    }
-    // 服务端区：按 agentId 分组，组名取服务端智能体名
-    val serverGroups = remember(hostGroups) {
-        hostGroups.filter { it.host.isServer }
-            .map { AgentGroup(it.host.id.orEmpty(), it.label, it.conversations) }
-    }
-    // 本地区：按 agentId 分组，组名取本地智能体名
-    val localGroups = remember(hostGroups) {
-        hostGroups.filter { it.host.isLocal }
-            .map { AgentGroup(it.host.id.orEmpty(), it.label, it.conversations) }
-    }
 
     // 时间轴分组（今天 / 昨天 / 7 天内 / 30 天内 / 按月）
     // 仅分「未置顶」会话：置顶项固定在列表最前，不参与时间归档，
@@ -341,17 +334,6 @@ fun AppDrawer(
 
         SectionLabel(if (searchQuery.isBlank()) "会话" else "搜索结果") {
             if (searchQuery.isBlank()) {
-                // 视图模式切换：按时间（默认）/ 按智能体
-                Text(
-                    text = if (timelineMode) "按智能体" else "按时间",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { timelineMode = !timelineMode }
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-                Spacer(Modifier.width(2.dp))
                 Text(
                     text = "导入 DeepSeek 聊天",
                     style = MaterialTheme.typography.labelSmall,
@@ -396,7 +378,7 @@ fun AppDrawer(
                         }
                         items(normal, key = { it.id }) { conv -> convRow(conv, false) }
                     }
-                } else if (timelineMode) {
+                } else {
                     // 时间轴：置顶项固定在最前（无组头），其余按今天/昨天/7 天/30 天/按月归档
                     if (pinned.isNotEmpty()) {
                         items(pinned, key = { "p-" + it.id }) { conv -> convRow(conv, false) }
@@ -418,43 +400,6 @@ fun AppDrawer(
                         }
                         if (expanded) {
                             items(group.convs, key = { it.id }) { conv -> convRow(conv, false) }
-                        }
-                    }
-                } else {
-                    // 分区渲染：服务端智能体 → 本地智能体
-                    // 云端不在此列（上方 LinkZoneMainCard 已承担）
-                    serverGroups.forEach { group ->
-                        val expanded = "srv-" + group.agentId !in collapsedAgents
-                        item(key = "sg-" + group.agentId) {
-                            AgentGroupHeader(
-                                name = group.name,
-                                count = group.convs.size,
-                                expanded = expanded,
-                                onClick = {
-                                    val key = "srv-" + group.agentId
-                                    if (expanded) collapsedAgents.add(key) else collapsedAgents.remove(key)
-                                }
-                            )
-                        }
-                        if (expanded) {
-                            items(group.convs, key = { "s-" + it.id }) { conv -> convRow(conv, true) }
-                        }
-                    }
-                    localGroups.forEach { group ->
-                        val expanded = group.agentId !in collapsedAgents
-                        item(key = "g-" + group.agentId) {
-                            AgentGroupHeader(
-                                name = group.name,
-                                count = group.convs.size,
-                                expanded = expanded,
-                                onClick = {
-                                    if (expanded) collapsedAgents.add(group.agentId)
-                                    else collapsedAgents.remove(group.agentId)
-                                }
-                            )
-                        }
-                        if (expanded) {
-                            items(group.convs, key = { it.id }) { conv -> convRow(conv, true) }
                         }
                     }
                 }
@@ -533,7 +478,7 @@ fun AppDrawer(
         // 参考 dsh 抽屉底部的「本机 · 运行中 ⌄」：它把「用什么跑」当作
         // 一个持续可见的状态，而不是一次性选择。点它才弹出引擎选择器。
         RunLocationBar(
-            label = engineLabel,
+            host = activeHost,
             stateText = engineState,
             online = engineOnline,
             onClick = onOpenEnginePicker
@@ -570,7 +515,7 @@ fun AppDrawer(
  */
 @Composable
 private fun RunLocationBar(
-    label: String,
+    host: com.cjhsy.linkzone.core.host.HostRef?,
     stateText: String,
     online: Boolean,
     onClick: () -> Unit
@@ -579,6 +524,12 @@ private fun RunLocationBar(
         thickness = 0.5.dp,
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     )
+    val label = when (host?.kind) {
+        com.cjhsy.linkzone.core.host.HostKind.Cloud -> "LinkZone 云端"
+        com.cjhsy.linkzone.core.host.HostKind.Server -> "服务端智能体"
+        com.cjhsy.linkzone.core.host.HostKind.Local -> "本机智能体"
+        null -> "选择运行位置"
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -593,8 +544,14 @@ private fun RunLocationBar(
                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)),
             contentAlignment = Alignment.Center
         ) {
+            // 图标由宿主种类决定——这是 dsh-go hostKindIcon 的等价物
+            val icon = when (host?.kind) {
+                com.cjhsy.linkzone.core.host.HostKind.Cloud -> Icons.Filled.Cloud
+                com.cjhsy.linkzone.core.host.HostKind.Server -> Icons.Filled.Dns
+                else -> Icons.Filled.PhoneAndroid
+            }
             Icon(
-                imageVector = Icons.Filled.PhoneAndroid,
+                imageVector = icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(17.dp)
@@ -787,71 +744,10 @@ private fun LinkZoneMainCard(selected: Boolean, onClick: () -> Unit, onLongClick
 }
 
 /**
- * 智能体分组头：36dp 圆角图标盒 + 名称/会话数两行 + 右侧收展箭头。
- * 无底色轻量行式，可点击折叠/展开组内会话。
- */
-@Composable
-private fun AgentGroupHeader(name: String, count: Int, expanded: Boolean, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Filled.SmartToy,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(19.dp)
-            )
-        }
-        Spacer(Modifier.width(11.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = name,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(Modifier.height(1.dp))
-            Text(
-                text = "$count 个会话",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-            )
-        }
-        Icon(
-            imageVector = if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.ChevronRight,
-            contentDescription = if (expanded) "收起" else "展开",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-            modifier = Modifier.size(20.dp)
-        )
-    }
-}
-
-/** 抽屉本地会话的智能体分组 */
-private data class AgentGroup(
-    val agentId: String,
-    val name: String,
-    val convs: List<ConvItem>
-)
-
-/**
  * 时间轴分组标题（今天 / 昨天 / 7 天内 / …）。
  *
- * 比 [AgentGroupHeader] 更轻：时间只是分隔标签，没有实体含义，
- * 因此不占 36dp 图标盒，只用小号文字 + 可点击折叠的箭头。
+ * 时间只是分隔标签，没有实体含义，因此不占图标盒，
+ * 只用小号文字 + 可点击折叠的箭头。
  */
 @Composable
 private fun TimelineGroupHeader(label: String, expanded: Boolean, onClick: () -> Unit) {

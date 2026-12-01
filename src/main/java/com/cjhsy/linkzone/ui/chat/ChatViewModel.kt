@@ -282,33 +282,135 @@ class ChatViewModel(
             sortConvs(srv + loc)
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    /** 唯一云端主会话（抽屉固定置顶项，独立于历史列表） */
+    /** 唯一云端主会话（切到 Cloud 宿主时打开的那一条） */
     val mainConv: StateFlow<ConvItem?> = conversations
         .map { list -> list.firstOrNull { isMainConv(it.id) } }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    // ============ 当前宿主（对应 dsh-go 的 activeHost） ============
+    //
+    // 旧实现里「现在在哪个引擎」靠 currentConvId 的前缀推断。这有三个问题：
+    //   1. 没有会话时无从判断（新建对话要选引擎，但此时还没有 convId）
+    //   2. 切引擎与开新会话被混为一谈，于是存在 5 条不同的建会话路径
+    //   3. 三种会话混在一个列表里，用户看不出「切换引擎」和「切换会话」的区别
+    //
+    // dsh-go 把 host 当作独立状态：select(host) 换掉整个会话列表，
+    // 并清空当前会话（不迁移消息——不同 host 的数据本来就不互通）。
+    // 这里照此建模。
+
+    private val _activeHost = MutableStateFlow<com.cjhsy.linkzone.core.host.HostRef?>(null)
+
+    /** 当前宿主；null 表示还没确定（启动引导中） */
+    val activeHost: StateFlow<com.cjhsy.linkzone.core.host.HostRef?> = _activeHost.asStateFlow()
+
+    /**
+     * 当前宿主的会话列表（抽屉唯一数据源）。
+     *
+     * 只用 [com.cjhsy.linkzone.core.host.HostRef] 判等：同 kind 同 agentId 即同宿主。
+     * 会话的宿主由 [ConversationHostGrouping.hostOf] 判定（用 id + target_id，
+     * 因为本地会话的 id 不含 agentId）。
+     */
+    val activeConversations: StateFlow<List<ConvItem>> =
+        combine(conversations, _activeHost) { list, host ->
+            if (host == null) emptyList()
+            else list.filter { ConversationHostGrouping.hostOf(it) == host }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     /**
      * 全部会话（云端 + 服务端智能体 + 本地智能体），供抽屉按宿主分区渲染。
      *
-     * # 为什么不再按 isLocalConvId 过滤
-     *
-     * 这里曾经导出 `localConversations`（只留 `local-conv-` 前缀）。服务端智能体
-     * 会话（`harness-`）与本地会话共用同一张表，于是新建后立刻被过滤掉——
-     * 用户建完服务端会话，抽屉里什么也没有，看起来像功能没做。
-     *
-     * 现在抽屉自己按 [com.cjhsy.linkzone.core.host.HostRef] 分区，
-     * ViewModel 只负责给出权威的合并列表。
+     * 保留这个导出的用途：调试/统计需要一次看到全部。列表渲染用 [activeConversations]。
      */
     val allConversations: StateFlow<List<ConvItem>> = conversations
-
-    /** 本地智能体会话（兼容旧调用方；新代码请用 [allConversations] + HostRef 分区） */
-    val localConversations: StateFlow<List<ConvItem>> = conversations
-        .map { list -> list.filter { isLocalConvId(it.id) } }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** 本地智能体列表（抽屉「新建本地对话」选择器用） */
     val localAgents: StateFlow<List<LlmAgent>> = llmRepository.observeAgents()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    // ============ 宿主切换 ============
+
+    /**
+     * 切换宿主（dsh-go `ActiveHostController.select` 的等价物）。
+     *
+     * 三件事，顺序不能反：
+     *   1. 收尾正在生成的本地回复（否则它会写进新宿主的状态）
+     *   2. 清空当前会话——**不迁移消息**。不同宿主的会话本就互不存在，
+     *      把旧消息搬过去会让用户看到一个「凭空多出来」的会话。
+     *   3. 持久化，下次启动直接回到这里
+     *
+     * 之后调用方（UI）按新宿主渲染：会话列表会随 [activeConversations] 自动换掉。
+     */
+    fun selectHost(host: com.cjhsy.linkzone.core.host.HostRef) {
+        if (_activeHost.value == host) return
+        settleLocalGeneration()
+        _activeHost.value = host
+        llmPrefs.putString(KEY_ACTIVE_HOST, host.encode())
+        // 清空会话视图但保留宿主：抽屉列表由 activeConversations 自动换掉
+        _state.value = ChatUiState()
+        harnessJob?.cancel()
+        viewModelScope.launch {
+            // 新宿主下打开它最近的一条会话；没有则留空等用户新建
+            val recent = conversations.value
+                .filter { ConversationHostGrouping.hostOf(it) == host }
+                .maxByOrNull { com.cjhsy.linkzone.core.time.toEpochMillis(it.lastTime) }
+            when {
+                recent != null -> openConv(recent)
+                host.isCloud -> openMainConversation()
+                // 服务端/本地且无历史会话：留空，界面提示「新建对话」
+            }
+        }
+    }
+
+    /**
+     * 在当前宿主下新建会话（dsh-go `startSession` 的等价物）。
+     *
+     * 宿主已经选过了——这里只负责「在这个位置开一个新会话」，
+     * 不再弹选择器让用户重选一次。三种宿主的差异：
+     *
+     *   · Cloud  —— 云端只有一个主会话，直接打开它（不新建）
+     *   · Server —— 建一条新的 harness 会话，该 agentId 下
+     *   · Local  —— 建一条新的本地会话，该 agentId 下
+     *
+     * 宿主缺失或对应智能体已删除时给出明确错误，而不是静默什么都不做。
+     */
+    fun newConversationOnActiveHost() {
+        val host = _activeHost.value
+        if (host == null) {
+            _state.value = _state.value.copy(error = ErrorMessages.MODEL_UNCONFIGURED)
+            return
+        }
+        when (host.kind) {
+            com.cjhsy.linkzone.core.host.HostKind.Cloud -> openMainConversation()
+            com.cjhsy.linkzone.core.host.HostKind.Server -> {
+                val agentId = host.id
+                if (agentId.isNullOrBlank()) {
+                    _state.value = _state.value.copy(error = "请先选择服务端智能体")
+                    return
+                }
+                viewModelScope.launch {
+                    // 名称先用 agentId 之外的已知名字；拿不到就留空由会话首条消息命名
+                    val name = _harnessAgents.value.firstOrNull { it.id == agentId }?.name.orEmpty()
+                    val conv = harnessStore.create(agentId, name)
+                    openConv(conv)
+                }
+            }
+            com.cjhsy.linkzone.core.host.HostKind.Local -> {
+                val agentId = host.id
+                if (agentId.isNullOrBlank()) {
+                    _state.value = _state.value.copy(error = "请先选择本地智能体")
+                    return
+                }
+                viewModelScope.launch {
+                    val agent = llmRepository.getAgent(agentId)
+                    if (agent == null) {
+                        _state.value = _state.value.copy(error = "智能体不存在或已被删除")
+                        return@launch
+                    }
+                    createLocalConversation(agent)
+                }
+            }
+        }
+    }
 
     /** DeepSeek 聊天记录导入的一次性提示（由主界面以 Toast 消费） */
     private val _chatImportNotice = MutableStateFlow<String?>(null)
@@ -648,12 +750,33 @@ class ChatViewModel(
                 // 无账号 → 游客模式：只跑本地智能体，不碰云端任何东西
                 guestMode.value = true
                 myId = GUEST_SENDER_ID
+                restoreActiveHost()
                 bootstrapGuestConversations()
                 return@launch
             }
+            restoreActiveHost()
             bootstrapConversations()
             socketManager.connect()
         }
+    }
+
+    /**
+     * 恢复上次使用的宿主（启动时调用一次）。
+     *
+     * 与 dsh-go 一致：activeHost 持久化，下次启动直接回到上次的宿主。
+     * 恢复失败（智能体已删除 / 未登录时选了云端）时退回默认。
+     */
+    private fun restoreActiveHost() {
+        val saved = com.cjhsy.linkzone.core.host.HostRef.decode(llmPrefs.getString(KEY_ACTIVE_HOST))
+        val fallback = if (guestMode.value) {
+            com.cjhsy.linkzone.core.host.HostRef(com.cjhsy.linkzone.core.host.HostKind.Local, null)
+        } else {
+            com.cjhsy.linkzone.core.host.HostRef.Cloud
+        }
+        val host = saved ?: fallback
+        // 游客态不允许停在需要账号的宿主上
+        val safe = if (guestMode.value && host.requiresAccount) fallback else host
+        _activeHost.value = safe
     }
 
     // ============ 会话管理 ============
@@ -694,10 +817,16 @@ class ChatViewModel(
         }
         // 已经打开会话（如手动重试）就不抢，尊重用户当前所在会话
         if (_state.value.currentConvId.isBlank()) {
-            val cachedTarget = serverConvs.value.firstOrNull { isMainConv(it.id) }
-                // 归一化后再比：本地会话的 lastTime 新建时是毫秒、touch 后是微秒
-                ?: localStore.getConversations()
+            val host = _activeHost.value
+            val cachedTarget = if (host == null) {
+                // 宿主尚未确定（极早期）：沿用旧行为，优先云端主会话
+                serverConvs.value.firstOrNull { isMainConv(it.id) }
+            } else {
+                // 只从**当前宿主的**会话里挑最近一条：切宿主后不该跳回别的宿主
+                conversations.value
+                    .filter { ConversationHostGrouping.hostOf(it) == host }
                     .maxByOrNull { com.cjhsy.linkzone.core.time.toEpochMillis(it.lastTime) }
+            }
             if (cachedTarget != null) openConv(cachedTarget)
         }
         val autoOpenedConvId = _state.value.currentConvId
@@ -710,10 +839,13 @@ class ChatViewModel(
         if (main != null) {
             refreshConvList()
             val current = _state.value.currentConvId
-            // 用户已切到别的会话（尤其本地智能体会话）时不跳转；
-            // 只有仍停在自动打开的云端会话（或没打开会话）才切到主会话
-            val maySwitch = current.isBlank() ||
-                (current == autoOpenedConvId && !isLocalConvId(current))
+            // 只有当前宿主是云端、且用户仍停在自动打开的会话（或没打开会话）时才切主会话。
+            // 用户在本地/服务端宿主的会话里聊天时绝不跳转——那是切宿主才能做的事。
+            val onCloudHost = _activeHost.value?.isCloud != false
+            val maySwitch = onCloudHost && (
+                current.isBlank() ||
+                    (current == autoOpenedConvId && !isLocalConvId(current))
+                )
             if (maySwitch && current != main.id) openConv(main)
         } else {
             // 离线：保留缓存/本地会话；两者都没有时才提示（本地智能体入口始终可用）
@@ -748,11 +880,11 @@ class ChatViewModel(
      */
     fun openMainConversation() {
         // 游客模式没有云端主会话：明确拒绝而不是发一个必然失败的请求。
-        // 界面侧（引擎选择器）应隐藏「云端」入口，这里是兜底。
         if (guestMode.value) {
             _state.value = _state.value.copy(error = ErrorMessages.GUEST_NO_CLOUD)
             return
         }
+        switchHostSilently(com.cjhsy.linkzone.core.host.HostRef.Cloud)
         viewModelScope.launch {
             val existing = serverConvs.value.firstOrNull { isMainConv(it.id) }
             if (existing != null) {
@@ -785,10 +917,24 @@ class ChatViewModel(
     fun createHarnessConversation(agentId: String, agentName: String) {
         viewModelScope.launch {
             val conv = harnessStore.create(agentId, agentName)
+            // 新建会话即切到该服务端智能体：会话列表随 activeHost 换成它的历史
+            switchHostSilently(
+                com.cjhsy.linkzone.core.host.HostRef(
+                    com.cjhsy.linkzone.core.host.HostKind.Server, agentId
+                )
+            )
             // 新会话立刻出现在抽屉：会话列表来自 localStore 的 Flow，
             // upsert 后自动发射新值，这里不需要手动触发。
             openConv(conv)
         }
+    }
+
+    /** 切换宿主但不重开会话（调用方随后自己 openConv） */
+    private fun switchHostSilently(host: com.cjhsy.linkzone.core.host.HostRef) {
+        if (_activeHost.value == host) return
+        settleLocalGeneration()
+        _activeHost.value = host
+        llmPrefs.putString(KEY_ACTIVE_HOST, host.encode())
     }
 
     /** 服务端可用智能体列表（抽屉「服务端智能体」分组用） */
@@ -1024,6 +1170,12 @@ class ChatViewModel(
     fun createLocalConversation(agent: LlmAgent) {
         viewModelScope.launch {
             val conv = localStore.createConversation(agent)
+            // 新建会话即切到该本地智能体：会话列表随 activeHost 换成它的历史
+            switchHostSilently(
+                com.cjhsy.linkzone.core.host.HostRef(
+                    com.cjhsy.linkzone.core.host.HostKind.Local, agent.id
+                )
+            )
             // 预设对话（RikkaHub presetMessages）：新建会话时注入为用户/助手消息
             if (agent.presetMessages.isNotEmpty()) {
                 val baseTs = System.currentTimeMillis() * 1000
@@ -4377,6 +4529,9 @@ class ChatViewModel(
 
         /** SharedPreferences 键：最近使用的聊天模型 id 列表 */
         private const val KEY_RECENT = "recent_chat_model_ids"
+
+        /** SharedPreferences 键：当前宿主（dsh-go activeHost 的等价物） */
+        private const val KEY_ACTIVE_HOST = "active_host"
 
         /** OCR 视觉模型的系统提示：要求逐字提取文字并描述画面（对齐 RikkaHub OcrPrompt） */
         private const val OCR_PROMPT =

@@ -69,7 +69,10 @@ fun MainScreen(
     val chatViewModel: ChatViewModel = koinViewModel()
     // 抽屉固定置顶的唯一云端主会话 + 本地会话历史列表
     val drawerMainConv by chatViewModel.mainConv.collectAsStateWithLifecycle()
-    val drawerConversations by chatViewModel.localConversations.collectAsStateWithLifecycle()
+    /** 当前宿主（dsh-go activeHost 的等价物）：决定抽屉列表与运行位置栏 */
+    val activeHostState by chatViewModel.activeHost.collectAsStateWithLifecycle()
+    /** 当前宿主的会话列表（抽屉唯一数据源） */
+    val drawerConversations by chatViewModel.activeConversations.collectAsStateWithLifecycle()
     val drawerChat by remember(chatViewModel) {
         chatViewModel.state
             .map {
@@ -99,23 +102,15 @@ fun MainScreen(
         }
     }
 
-    // 对话引擎选择器：抽屉「新建对话」= 新建；顶栏引擎 chip = 切换（换引擎分叉）
+    // 宿主选择器可见性（「切换运行位置」）
     var showEnginePicker by remember { mutableStateOf(false) }
-    var pickerForNew by remember { mutableStateOf(true) }
-    // 宿主判定统一走 HostRef（含 agentId 补齐）
-    val currentHost = com.cjhsy.linkzone.core.host.HostRef.of(
-        drawerChat.currentConvId,
-        drawerChat.currentBotId,
-    )
-    val currentIsLocal = currentHost?.isLocal == true
-    val currentIsHarness = currentHost?.isServer == true
-    // 服务端会话的 agentId 由 HostRef 从会话 id 解析
-    val currentHarnessAgentId = currentHost?.takeIf { it.isServer }?.id
-    val currentPickerAgentId = drawerChat.currentAgentId.takeIf { currentIsLocal }
-    // 当前 harness 会话对应的智能体（抽屉「运行位置」栏显示名称用）
-    val currentHarnessAgent = remember(currentHarnessAgentId, serverAgents) {
-        serverAgents.firstOrNull { it.id == currentHarnessAgentId }
-    }
+    // 宿主判定统一走 activeHost（dsh-go 模型）：
+    // 「当前在哪个引擎」是独立状态，不再从会话 id 反推——
+    // 否则「还没建会话」时无从判断，新建对话便需要先弹选择器。
+    val currentIsLocal = activeHostState?.isLocal == true
+    val currentIsHarness = activeHostState?.isServer == true
+    val currentHarnessAgentId = activeHostState?.takeIf { it.isServer }?.id
+    val currentPickerAgentId = activeHostState?.takeIf { it.isLocal }?.id
 
     LaunchedEffect(loggedOut) {
         if (loggedOut) onLoggedOut()
@@ -135,29 +130,25 @@ fun MainScreen(
                     profile = profile,
                     guest = guest,
                     onLoginClick = onLoginClick,
-                    // 运行位置栏：当前会话的引擎 → 名称 + 状态
-                    engineLabel = when {
-                        currentIsHarness -> currentHarnessAgent?.name?.ifBlank { "服务端智能体" } ?: "服务端智能体"
-                        currentIsLocal -> drawerChat.currentAgentName.ifBlank { "本地智能体" }
-                        guest -> "本机"
-                        else -> "LinkZone 云端"
-                    },
+                    // 运行位置栏：图标与名称由 activeHost 决定（AppDrawer 内部渲染），
+                    // 这里只给状态文案与在线标志——它们依赖连接/登录状态，是 UI 层信息。
+                    activeHost = activeHostState,
+                    onSelectHost = { chatViewModel.selectHost(it) },
                     engineState = when {
                         guest -> "未登录 · 仅本地可用"
-                        currentIsHarness -> "服务端 · SSE"
-                        currentIsLocal -> "本机 · 直连 AI"
+                        activeHostState?.isServer == true -> "服务端 · SSE"
+                        activeHostState?.isLocal == true -> "本机 · 直连 AI"
                         else -> if (drawerChat.connected) "已连接" else "未连接"
                     },
                     engineOnline = when {
                         guest -> false
-                        currentIsHarness -> true
-                        currentIsLocal -> true
+                        activeHostState?.isLocal == true -> true
+                        activeHostState?.isServer == true -> true
                         else -> drawerChat.connected
                     },
                     onOpenEnginePicker = {
                         scope.launch {
                             drawerState.close()
-                            pickerForNew = false
                             showEnginePicker = true
                         }
                     },
@@ -188,13 +179,14 @@ fun MainScreen(
                         chatViewModel.clearMainConversation()
                     },
                     onNewLocalConversation = {
-                        // 串行化动画：drawerState.close() 挂起直到抽屉收起动画结束，
-                        // 再弹引擎选择器。否则抽屉滑出 + sheet 滑入两个全屏动画同帧抢渲染，
-                        // 压在消息列表上会明显掉帧
+                        // 在当前宿主下新建会话（dsh-go 的 startSession）：
+                        //   · 本地 → 建本地会话
+                        //   · 服务端 → 建 harness 会话
+                        //   · 云端 → 回主会话（云端只有一个）
+                        // 不再弹「选引擎」——宿主已经选过了，那是「切宿主」的事。
                         scope.launch {
                             drawerState.close()
-                            pickerForNew = true
-                            showEnginePicker = true
+                            chatViewModel.newConversationOnActiveHost()
                         }
                     },
                     onImportDeepSeekChats = { uri ->
@@ -218,14 +210,13 @@ fun MainScreen(
             // 引擎差异在页面内部通过能力参数与插槽收敛，切换会话不再重建整屏
             ChatScreen(
                 onOpenDrawer = { scope.launch { drawerState.open() } },
-                onOpenEnginePicker = {
-                    pickerForNew = false
-                    showEnginePicker = true
-                },
-                onNewConversation = {
-                    pickerForNew = true
-                    showEnginePicker = true
-                },
+                // 两个入口都打开宿主选择器：
+                //   · 点标题 = 看/换当前运行位置
+                //   · 点新建 = 换运行位置后在该位置建会话（选择器里选中的宿主
+                //     若无历史会话会自动留空，输入第一条消息即建）
+                onOpenEnginePicker = { showEnginePicker = true },
+                // 顶栏「+」= 在当前宿主下新建会话（不再弹宿主选择器）
+                onNewConversation = { chatViewModel.newConversationOnActiveHost() },
                 onManageAgents = { onNavigate("llm_hub") },
                 onOpenWorkspace = { onNavigate("llm_workspace") },
                 viewModel = chatViewModel
@@ -249,16 +240,27 @@ fun MainScreen(
             currentHarnessAgentId = currentHarnessAgentId,
             onPickServer = { agent ->
                 showEnginePicker = false
-                chatViewModel.createHarnessConversation(agent.id, agent.name)
+                // 切换宿主；该 agent 没有历史会话时 selectHost 会留空，
+                // 用户点「+」新建。切换与新建是两件事，不再混在一个动作里。
+                chatViewModel.selectHost(
+                    com.cjhsy.linkzone.core.host.HostRef(
+                        com.cjhsy.linkzone.core.host.HostKind.Server, agent.id
+                    )
+                )
             },
             onPickCloud = {
                 showEnginePicker = false
-                // 云端有且只有一个主会话：无论"新建"还是"切换"，都回到主会话
+                // 云端有且只有一个主会话：切过去即打开它
                 chatViewModel.openMainConversation()
             },
             onPickLocal = { agent ->
                 showEnginePicker = false
-                if (pickerForNew) chatViewModel.createLocalConversation(agent) else chatViewModel.switchEngineToLocal(agent)
+                // 同上：先切宿主；已有会话则打开最近一条，没有则留空等新建
+                chatViewModel.selectHost(
+                    com.cjhsy.linkzone.core.host.HostRef(
+                        com.cjhsy.linkzone.core.host.HostKind.Local, agent.id
+                    )
+                )
             },
             onManageAgents = {
                 showEnginePicker = false
