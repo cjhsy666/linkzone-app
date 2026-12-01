@@ -71,6 +71,8 @@ fun MainScreen(
     val drawerMainConv by chatViewModel.mainConv.collectAsStateWithLifecycle()
     /** 当前宿主（dsh-go activeHost 的等价物）：决定抽屉列表与运行位置栏 */
     val activeHostState by chatViewModel.activeHost.collectAsStateWithLifecycle()
+    /** 每个会话的活动状态（运行中/待确认/未读），驱动抽屉筛选与状态点 */
+    val convActivities by chatViewModel.convActivities.collectAsStateWithLifecycle()
     /** 当前宿主的会话列表（抽屉唯一数据源） */
     val drawerConversations by chatViewModel.activeConversations.collectAsStateWithLifecycle()
     val drawerChat by remember(chatViewModel) {
@@ -154,6 +156,7 @@ fun MainScreen(
                     },
                     mainConv = drawerMainConv,
                     conversations = drawerConversations,
+                    activities = convActivities,
                     agents = localAgents,
                     serverAgents = serverAgents,
                     currentConvId = drawerChat.currentConvId,

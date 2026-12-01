@@ -98,6 +98,8 @@ fun AppDrawer(
     conversations: List<ConvItem>,
     /** 当前宿主（决定列表里显示谁、以及运行位置栏的图标/名称） */
     activeHost: com.cjhsy.linkzone.core.host.HostRef? = null,
+    /** 每个会话的活动状态（运行中/待确认/未读），决定筛选与角标 */
+    activities: Map<String, Set<com.cjhsy.linkzone.core.host.ConvActivity>> = emptyMap(),
     /** 切换宿主（点「运行位置」栏或选择器条目） */
     onSelectHost: (com.cjhsy.linkzone.core.host.HostRef) -> Unit = {},
     /**
@@ -157,14 +159,32 @@ fun AppDrawer(
     //
     // 云端会话不进入列表：它由上方 LinkZoneMainCard 独占展示
     // （不可删除、只能清空，交互与普通会话行不同）。若不过滤会出现两次。
-    // 列表可见会话：只按搜索词过滤。
+    var filter by remember { mutableStateOf(com.cjhsy.linkzone.core.host.ConvFilter.All) }
+    // 切宿主时把筛选重置为「全部」：沿用旧筛选会看到空列表，
+    // 用户会误以为该宿主下没有会话（dsh-go 的 DrawerFilterController 同样如此）。
+    LaunchedEffect(activeHost) { filter = com.cjhsy.linkzone.core.host.ConvFilter.All }
+
+    // 列表可见会话：只按搜索词与状态筛选。
     //
     // 宿主过滤已在 ViewModel（activeConversations）完成——抽屉拿到的就是
     // 当前宿主的会话。这里不再按前缀二次过滤：那正是「服务端会话建完就消失」
     // 的成因（harness- 前缀被 local-conv- 的条件排除）。
-    val listable = remember(searchQuery, conversations) {
-        if (searchQuery.isBlank()) conversations
-        else conversations.filter { it.name.contains(searchQuery, ignoreCase = true) }
+    //
+    // 云端会话由上方 LinkZoneMainCard 独占展示（不可删除、只能清空），
+    // 这里排除，否则列表里会出现第二次。
+    val hostConvs = remember(conversations) {
+        conversations.filter { !ConversationHostGrouping.hostOf(it).isCloud }
+    }
+    val searched = remember(searchQuery, hostConvs) {
+        if (searchQuery.isBlank()) hostConvs
+        else hostConvs.filter { it.name.contains(searchQuery, ignoreCase = true) }
+    }
+    val listable = remember(searched, activities, filter) {
+        com.cjhsy.linkzone.core.host.ConvActivityState.filter(searched, activities, filter)
+    }
+    // 各筛选项的条数（显示在胶囊上，如「待确认 3」）
+    val filterCounts = remember(searched, activities) {
+        com.cjhsy.linkzone.core.host.ConvActivityState.counts(searched, activities)
     }
     val pinned = remember(listable) { listable.filter { it.pinned } }
     val normal = remember(listable) { listable.filter { !it.pinned } }
@@ -182,6 +202,7 @@ fun AppDrawer(
             ConversationDrawerItem(
                 conv = conv,
                 leadingDot = indent,
+                activity = activities[conv.id] ?: emptySet(),
                 selected = conv.id == currentConvId,
                 onClick = { onSwitchConversation(conv.id) },
                 onLongClick = { menuConv = conv },
@@ -344,6 +365,16 @@ fun AppDrawer(
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
+        }
+
+        // ---------- 状态筛选胶囊（全部 / 运行中 / 待确认 / 未读） ----------
+        // 只在有会话时出现：空列表下摆一排「0」没有信息量。
+        if (hostConvs.isNotEmpty()) {
+            ConvFilterBar(
+                selected = filter,
+                counts = filterCounts,
+                onSelect = { filter = it }
+            )
         }
 
         // ---------- 会话区（搜索时拍平；否则按智能体分组折叠） ----------
@@ -671,6 +702,52 @@ private fun GuestLoginCard(
 }
 
 /** 分区小标题：极小、淡色 */
+/**
+ * 状态筛选胶囊行：全部 / 运行中 / 待确认 / 未读。
+ *
+ * 数字只在非零时显示（对应 dsh-go 的「待确认 3」）。
+ * 选中态用主色淡填充，未选中用中性底——这一行属于「控制」，
+ * 不做视觉焦点，避免压过下面的会话列表。
+ */
+@Composable
+private fun ConvFilterBar(
+    selected: com.cjhsy.linkzone.core.host.ConvFilter,
+    counts: Map<com.cjhsy.linkzone.core.host.ConvFilter, Int>,
+    onSelect: (com.cjhsy.linkzone.core.host.ConvFilter) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, end = 16.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        com.cjhsy.linkzone.core.host.ConvFilter.entries.forEach { f ->
+            val n = counts[f] ?: 0
+            // 「全部」不显示数字：它等于列表长度，没有信息量
+            val label = if (f == com.cjhsy.linkzone.core.host.ConvFilter.All || n == 0) {
+                f.label
+            } else {
+                "${f.label} $n"
+            }
+            val active = f == selected
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (active) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                    )
+                    .clickable { onSelect(f) }
+                    .padding(horizontal = 11.dp, vertical = 5.dp)
+            )
+        }
+    }
+}
+
 @Composable
 private fun SectionLabel(text: String, trailing: (@Composable () -> Unit)? = null) {
     Row(
@@ -786,6 +863,8 @@ private fun ConversationDrawerItem(
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    /** 该会话的活动状态（运行中/待确认/未读），决定行尾的状态点 */
+    activity: Set<com.cjhsy.linkzone.core.host.ConvActivity> = emptySet(),
     menuOpen: Boolean = false,
     onDismissMenu: () -> Unit = {},
     onRename: () -> Unit = {},
@@ -831,6 +910,38 @@ private fun ConversationDrawerItem(
                 else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
             )
+            // 活动状态点：运行中（主色脉动）/ 待确认（橙）/ 未读（主色实心）
+            // 三者互斥显示，优先级 运行中 > 待确认 > 未读——同时成立时
+            // 只画最重要的那个，避免一行两个点却看不出哪个更要紧。
+            when {
+                com.cjhsy.linkzone.core.host.ConvActivity.Running in activity -> {
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+                }
+                com.cjhsy.linkzone.core.host.ConvActivity.Pending in activity -> {
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.tertiary)
+                    )
+                }
+                com.cjhsy.linkzone.core.host.ConvActivity.Unread in activity -> {
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                    )
+                }
+            }
             // 置顶标记
             if (conv.pinned) {
                 Icon(

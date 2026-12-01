@@ -350,6 +350,9 @@ class ChatViewModel(
         // 清空会话视图但保留宿主：抽屉列表由 activeConversations 自动换掉
         _state.value = ChatUiState()
         harnessJob?.cancel()
+        // 换宿主时旧宿主的后台流全部作废：它们属于另一个 host 的会话，
+        // 继续收事件只会把数据写进不属于当前视图的会话里。
+        stopBackgroundStreams()
         viewModelScope.launch {
             // 先收尾旧宿主的在途生成（suspend，只能在协程里调）。
             // 顺序重要：必须在打开新会话之前完成，否则流式回包会写进新会话。
@@ -1005,13 +1008,134 @@ class ChatViewModel(
                     error = env.message ?: "发送失败",
                     generating = false,
                 )
+            } else {
+                // 已受理：服务端开始跑本轮（抽屉据此显示「运行中」）
+                markRunning(convId = s.currentConvId, running = true)
             }
         }
         return true
     }
 
-    /** 当前会话的 harness 事件流 Job（切会话/离开时取消） */
+    /** 当前会话的 harness 事件流 Job（切会话时取消，避免多连接） */
     private var harnessJob: kotlinx.coroutines.Job? = null
+
+    /** 上一条前台 harness 会话（切换时据此把它转入后台流） */
+    private var previousHarnessConvId: String? = null
+
+    /**
+     * 后台会话的 SSE 流（真正的并发）。
+     *
+     * # 为什么这层是必要的
+     *
+     * 服务端本来就支持多会话并发：`SessionHub.begin` 按 SessionKey 各自加锁，
+     * 每条连接独立订阅。但客户端只有一个 [harnessJob]，切会话就 cancel，
+     * 于是「让它在后台跑着，我去问另一个」变成不可能——轮次还在服务端执行，
+     * 事件却没人收了。
+     *
+     * 这里给**每个非当前会话**维护一条流，事件直接落 Room（[HarnessChatStore.ingest]），
+     * 不碰 `_state.messages`。用户回到该会话时由 `openConv` 的
+     * `reloadHarnessMessages` 从库读出来，所以不需要任何「后台缓冲」。
+     *
+     * 本地智能体不在此列：它的流式生成直接改 `_state.messages`
+     * （只有 showStreamingBubble 带 convId 守卫），并发需要给 385 行加守卫，
+     * 收益不抵风险。
+     */
+    private val backgroundStreams = mutableMapOf<String, kotlinx.coroutines.Job>()
+
+    /** 正在后台跑的服务端会话 id（供抽屉「运行中」筛选） */
+    private val _runningConvIds = MutableStateFlow<Set<String>>(emptySet())
+
+    /** 等待用户确认的会话 id（本地审批 + harness 审批合并） */
+    private val _pendingConvIds = MutableStateFlow<Set<String>>(emptySet())
+
+    /** 每个会话的活动状态（抽屉筛选与角标的数据源） */
+    val convActivities: StateFlow<Map<String, Set<com.cjhsy.linkzone.core.host.ConvActivity>>> =
+        combine(activeConversations, _runningConvIds, _pendingConvIds) { convs, running, pending ->
+            com.cjhsy.linkzone.core.host.ConvActivityState.of(convs, running, pending)
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    /**
+     * 为指定会话维持一条后台事件流（幂等）。
+     *
+     * 仅用于**非当前**会话：当前会话走 [startHarnessStream]，
+     * 因为它要更新 `_state.messages` 做流式渲染。
+     */
+    private fun ensureBackgroundStream(convId: String) {
+        if (backgroundStreams[convId]?.isActive == true) return
+        val parts = com.cjhsy.linkzone.data.repository.HarnessChatStore
+            .splitConvId(convId) ?: return
+        val (agentId, conv) = parts
+        val agentName = conversations.value.firstOrNull { it.id == convId }?.name.orEmpty()
+
+        backgroundStreams[convId] = viewModelScope.launch {
+            runCatching {
+                harnessStore.events(agentId, conv, from = 0L).collect { ev ->
+                    if (ev is com.cjhsy.linkzone.data.remote.HarnessStreamEvent.Event) {
+                        handleBackgroundHarnessEvent(convId, agentName, ev)
+                    } else if (ev is com.cjhsy.linkzone.data.remote.HarnessStreamEvent.Failed) {
+                        // 后台流断开：不重连（服务端日志是权威，下次进会话会全量回放）
+                        markRunning(convId, false)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 后台会话收到一条事件：只落库 + 打状态标记，不碰 UI 状态。
+     *
+     * 未读的判定放在这里而不是界面层：只有「不是当前会话」才可能是未读，
+     * 而本函数只会被后台流调用。
+     */
+    private suspend fun handleBackgroundHarnessEvent(
+        convId: String,
+        agentName: String,
+        ev: com.cjhsy.linkzone.data.remote.HarnessStreamEvent.Event,
+    ) {
+        val e = ev.event
+        when (e.kind) {
+            com.cjhsy.linkzone.data.remote.HarnessEventKind.ASSISTANT_MESSAGE -> {
+                harnessStore.ingest(convId, agentName, e)
+                markRunning(convId, false)
+                localStore.bumpUnread(convId)
+            }
+            com.cjhsy.linkzone.data.remote.HarnessEventKind.USER_MESSAGE -> {
+                harnessStore.ingest(convId, agentName, e)
+            }
+            com.cjhsy.linkzone.data.remote.HarnessEventKind.TURN_INTERRUPTED -> {
+                markRunning(convId, false)
+            }
+            com.cjhsy.linkzone.data.remote.HarnessEventKind.APPROVAL_ASKED -> {
+                setPending(convId, true)
+                localStore.bumpUnread(convId)
+            }
+            com.cjhsy.linkzone.data.remote.HarnessEventKind.APPROVAL_DECIDED -> {
+                setPending(convId, false)
+            }
+            else -> Unit
+        }
+    }
+
+    private fun markRunning(convId: String, running: Boolean) {        _runningConvIds.value = if (running) _runningConvIds.value + convId
+        else _runningConvIds.value - convId
+    }
+
+    private fun setPending(convId: String, pending: Boolean) {
+        _pendingConvIds.value = if (pending) _pendingConvIds.value + convId
+        else _pendingConvIds.value - convId
+    }
+
+    /**
+     * 停掉所有后台流（离开主界面 / 切换宿主时调用）。
+     *
+     * 服务端轮次不受影响：断开 SSE 只是不再收事件，日志仍在追加。
+     */
+    private fun stopBackgroundStreams() {
+        backgroundStreams.values.forEach { it.cancel() }
+        backgroundStreams.clear()
+        _runningConvIds.value = emptySet()
+    }
+
 
     /**
      * 打开当前 harness 会话的事件流。
@@ -1037,7 +1161,18 @@ class ChatViewModel(
             .splitConvId(s.currentConvId) ?: return
         val agentName = s.currentName
         val convId = s.currentConvId
-        harnessJob?.cancel()
+        // 切走前把旧会话转成后台流：它的轮次还在服务端跑，直接 cancel 会让
+        // 事件无人接收（用户回来才补，期间抽屉看不到「运行中」）。
+        harnessJob?.let { old ->
+            val oldConvId = previousHarnessConvId
+            if (old.isActive && !oldConvId.isNullOrBlank() && oldConvId != convId) {
+                ensureBackgroundStream(oldConvId)
+            }
+            old.cancel()
+        }
+        previousHarnessConvId = convId
+        // 当前会话不再需要后台流（否则同一会话双连接，事件重复落库）
+        backgroundStreams.remove(convId)?.cancel()
 
         // 流式累积器：本轮（turn）内的文本/思考/工具/审批，跨事件共享
         var streamText = StringBuilder()
@@ -1086,6 +1221,7 @@ class ChatViewModel(
                             }
 
                             com.cjhsy.linkzone.data.remote.HarnessEventKind.APPROVAL_ASKED -> {
+                                setPending(convId, true)
                                 // 审批卡挂在界面上，不进历史。带上 approvalId 供回传。
                                 _state.value = _state.value.copy(
                                     toolApproval = ToolApprovalRequest(
@@ -1098,6 +1234,7 @@ class ChatViewModel(
                             }
 
                             com.cjhsy.linkzone.data.remote.HarnessEventKind.APPROVAL_DECIDED -> {
+                                setPending(convId, false)
                                 _state.value = _state.value.copy(toolApproval = null)
                             }
 
@@ -1108,6 +1245,7 @@ class ChatViewModel(
                                     e.kind == com.cjhsy.linkzone.data.remote.HarnessEventKind.TURN_INTERRUPTED
                                 ) {
                                     // 本轮结束：清空累积器，移除临时流式气泡
+                                    markRunning(convId, false)
                                     streamText = StringBuilder()
                                     streamReasoning = StringBuilder()
                                     streamTools = mutableListOf()

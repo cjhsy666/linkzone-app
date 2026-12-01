@@ -166,6 +166,11 @@ class LocalChatStore(
         dao.clearConversationUnread(convId)
     }
 
+    /** 未读 +1：后台会话收到新消息（当前会话由 UI 层自行清零，不走这里） */
+    suspend fun bumpUnread(convId: String) {
+        dao.bumpConversationUnread(convId)
+    }
+
     /** 刷新最近消息预览/时间（发送与生成结束时调用） */
     suspend fun touch(convId: String, lastMsg: String, lastTime: Long) {
         dao.touchConversation(convId, lastMsg, lastTime)

@@ -88,6 +88,10 @@ interface LocalChatDao {
     @Query("UPDATE llm_local_conversation SET unread = 0 WHERE id = :convId")
     suspend fun clearConversationUnread(convId: String)
 
+    /** 未读 +1（后台会话收到新消息时调用；用 SQL 自增避免读-改-写竞态） */
+    @Query("UPDATE llm_local_conversation SET unread = unread + 1 WHERE id = :convId")
+    suspend fun bumpConversationUnread(convId: String)
+
     @Query("DELETE FROM llm_local_conversation WHERE id = :convId")
     suspend fun deleteConversation(convId: String)
 
