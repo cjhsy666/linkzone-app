@@ -49,6 +49,8 @@ object ConversationHostGrouping {
         serverAgentNames: Map<String, String> = emptyMap(),
         localAgentNames: Map<String, String> = emptyMap(),
         fallbackLabel: String = "其他会话",
+        /** 远程智能体名：key 用 [remoteKey]（`serverId:agentId`） */
+        remoteAgentNames: Map<String, String> = emptyMap(),
     ): List<Group> {
         if (conversations.isEmpty()) return emptyList()
 
@@ -63,7 +65,7 @@ object ConversationHostGrouping {
             .map { (host, convs) ->
                 Group(
                     host = host,
-                    label = labelOf(host, serverAgentNames, localAgentNames, fallbackLabel),
+                    label = labelOf(host, serverAgentNames, localAgentNames, fallbackLabel, remoteAgentNames),
                     // 分区内保持「置顶优先 + 最近优先」，与全局排序一致
                     conversations = convs.sortedWith(
                         compareByDescending<ConvItem> { it.pinned }.thenByDescending { it.lastTime }
@@ -93,15 +95,28 @@ object ConversationHostGrouping {
         serverAgentNames: Map<String, String>,
         localAgentNames: Map<String, String>,
         fallbackLabel: String,
+        remoteAgentNames: Map<String, String> = emptyMap(),
     ): String = when {
         // 云端是 Account 下的特例子集，必须先判，否则会被当成普通智能体
         host.isCloud -> "LinkZone 云端"
         host.kind == HostKind.Account ->
             serverAgentNames[host.id]?.ifBlank { null } ?: "服务端智能体"
         host.kind == HostKind.Remote ->
-            serverAgentNames[host.id]?.ifBlank { null } ?: "远程智能体"
+            // 远程的 key 必须带 serverId：两台服务器上都有个叫 cs 的 agent 很常见
+            remoteAgentNames[remoteKey(host.serverId, host.id)]?.ifBlank { null }
+                ?: serverAgentNames[host.id]?.ifBlank { null }
+                ?: "远程智能体"
         else -> localAgentNames[host.id]?.ifBlank { null } ?: fallbackLabel
     }
+
+    /**
+     * 远程智能体名字映射的 key：`serverId:agentId`。
+     *
+     * 不能用裸 agentId：家里和公司的服务器上各有一个 `cs` 时，
+     * 后写入的会覆盖前一个，分组标题就张冠李戴了。
+     */
+    fun remoteKey(serverId: String?, agentId: String?): String =
+        "${serverId.orEmpty()}:${agentId.orEmpty()}"
 
     private fun kindOrder(kind: HostKind): Int = when (kind) {
         HostKind.Account -> 0

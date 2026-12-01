@@ -122,8 +122,8 @@ fun AppDrawer(
     agents: List<LlmAgent> = emptyList(),
     /** 服务端智能体清单（用于给 harness 会话分组命名） */
     serverAgents: List<com.cjhsy.linkzone.data.remote.HarnessAgent> = emptyList(),
-    /** 远程服务器上的智能体（用于给远程会话分组命名；可能跨多台，按 id 去重） */
-    remoteAgents: List<com.cjhsy.linkzone.data.remote.HarnessAgent> = emptyList(),
+    /** 远程智能体名（`serverId:agentId → 名称`）：远程会话的分组标题用 */
+    remoteAgentNames: Map<String, String> = emptyMap(),
     /** 已配置的远程服务器（通道选择器里逐台列出） */
     remoteServers: List<com.cjhsy.linkzone.core.host.RemoteServerConfig> = emptyList(),
     currentConvId: String,
@@ -196,10 +196,10 @@ fun AppDrawer(
     val agentGroups = remember(listable, agents, serverAgents) {
         com.cjhsy.linkzone.ui.drawer.ConversationHostGrouping.group(
             listable,
-            serverAgentNames = (serverAgents + remoteAgents).distinctBy { it.id }
-                .associate { it.id to it.name },
+            serverAgentNames = serverAgents.associate { it.id to it.name },
             localAgentNames = agents.associate { it.id to it.name },
             fallbackLabel = "其他会话",
+            remoteAgentNames = remoteAgentNames,
         )
     }
 

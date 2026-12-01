@@ -70,6 +70,8 @@ fun MainScreen(
     // 抽屉固定置顶的唯一云端主会话 + 本地会话历史列表
     /** 当前宿主（dsh-go activeHost 的等价物）：决定抽屉列表与运行位置栏 */
     val activeHostState by chatViewModel.activeHost.collectAsStateWithLifecycle()
+    /** 远程智能体名缓存（`serverId:agentId → 名称`）：抽屉分组标题用 */
+    val remoteAgentNames by chatViewModel.remoteAgentNames.collectAsStateWithLifecycle()
     /** 每个会话的活动状态（运行中/待确认/未读），驱动抽屉筛选与状态点 */
     val convActivities by chatViewModel.convActivities.collectAsStateWithLifecycle()
     /** 当前宿主的会话列表（抽屉唯一数据源） */
@@ -145,7 +147,7 @@ fun MainScreen(
                     activities = convActivities,
                     agents = localAgents,
                     serverAgents = serverAgents,
-                    remoteAgents = emptyList(),
+                    remoteAgentNames = remoteAgentNames,
                     currentConvId = drawerChat.currentConvId,
                     onSwitchConversation = { convId ->
                         closeDrawer()

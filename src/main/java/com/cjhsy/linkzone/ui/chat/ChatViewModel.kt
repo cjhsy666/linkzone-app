@@ -468,7 +468,14 @@ class ChatViewModel(
     private suspend fun remoteAgentsFor(serverId: String): List<com.cjhsy.linkzone.data.remote.HarnessAgent> {
         val server = remoteServers.servers.value.firstOrNull { it.id == serverId }
             ?: return emptyList()
-        return harnessStore.listRemoteAgents(server).getOrDefault(emptyList())
+        val list = harnessStore.listRemoteAgents(server).getOrDefault(emptyList())
+        // 顺手更新名字缓存：抽屉的分组标题要用（见 _remoteAgentNames 的说明）
+        if (list.isNotEmpty()) {
+            _remoteAgentNames.value = _remoteAgentNames.value + list.associate {
+                com.cjhsy.linkzone.ui.drawer.ConversationHostGrouping.remoteKey(serverId, it.id) to it.name
+            }
+        }
+        return list
     }
 
     /** 已启用的远程服务器（通道选择器逐台列出） */
@@ -1024,6 +1031,22 @@ class ChatViewModel(
     /** 服务端可用智能体列表（抽屉「服务端智能体」分组用） */
     private val _harnessAgents = MutableStateFlow<List<com.cjhsy.linkzone.data.remote.HarnessAgent>>(emptyList())
     val harnessAgents: StateFlow<List<com.cjhsy.linkzone.data.remote.HarnessAgent>> = _harnessAgents.asStateFlow()
+
+    /**
+     * 远程智能体名缓存：`serverId:agentId → 名称`。
+     *
+     * # 为什么要缓存
+     *
+     * 抽屉给远程会话分组时要显示智能体名。名字只能从各台服务器拉
+     * （`/admin/agents`），而抽屉每秒可能重组多次——不能每次都发请求。
+     *
+     * # 什么时候失效
+     *
+     * 不主动失效。智能体改名是低频动作，而这里只影响分组标题；
+     * 用户切到该通道或重启 App 时自然刷新。为它加定时器不值得。
+     */
+    private val _remoteAgentNames = MutableStateFlow<Map<String, String>>(emptyMap())
+    val remoteAgentNames: StateFlow<Map<String, String>> = _remoteAgentNames.asStateFlow()
 
     /** 拉取服务端智能体清单（登录后进引擎选择器时调用） */
     fun refreshHarnessAgents() {
