@@ -579,7 +579,6 @@ fun AppDrawer(
             onDismiss = { showChannelPicker = false },
         )
     }
-    }
 }
 
 /**
