@@ -3612,7 +3612,6 @@ class ChatViewModel(
                 )
             }
     }
-    }
 
     /**
      * `todo_write` 工具：整份替换当前会话的待办清单。
@@ -3726,6 +3725,7 @@ class ChatViewModel(
             )
         },
     )
+    }
 
 
 
