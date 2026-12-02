@@ -142,12 +142,10 @@ fun MainScreen(
                     // 底部只显示当前通道；点击弹 ChannelPickerSheet（在根层渲染）
                     activeHost = activeHostState,
                     onSelectHost = { chatViewModel.selectHost(it) },
-                    onOpenChannelPicker = {
-                        scope.launch {
-                            drawerState.close()
-                            showChannelPicker = true
-                        }
-                    },
+                    // 不关抽屉：弹层在根层渲染，抽屉留在下面当背景。
+                    // 关掉再弹会让用户看到「抽屉滑走 → 弹层升起」两段动画，
+                    // 而他点的只是「切换运行位置」，不该丢掉抽屉。
+                    onOpenChannelPicker = { showChannelPicker = true },
                     remoteServerCount = chatViewModel.remoteServerCount(),
                     remoteServers = chatViewModel.remoteServerList(),
                     conversations = drawerConversations,
@@ -172,17 +170,12 @@ fun MainScreen(
                     onClearMainConversation = {
                         chatViewModel.clearMainConversation()
                     },
+                    // 抽屉「+」：从**所有智能体**里挑一个（不限当前通道）。
+                    // 用户在这里的意图是「新建一个会话」，位置可以在选择器里一并改。
                     onNewLocalConversation = {
-                        // 在当前通道下新建会话。
-                        // 返回 true 表示「该通道下有多个智能体，需要让用户选」——
-                        // 之前这里丢弃了返回值，于是多智能体时点了毫无反应。
-                        scope.launch {
-                            drawerState.close()
-                            if (chatViewModel.newConversationOnActiveHost()) {
-                                pickerChannelOnly = true
-                                showEnginePicker = true
-                            }
-                        }
+                        drawerState.close()
+                        pickerChannelOnly = false
+                        showEnginePicker = true
                     },
                     onImportDeepSeekChats = { uri ->
                         Toast.makeText(context, "正在导入 DeepSeek 聊天记录…", Toast.LENGTH_SHORT).show()
@@ -215,13 +208,11 @@ fun MainScreen(
                 },
                 // 顶栏「+」= 在当前通道下新建。通道内只有一个智能体时直接建；
                 // 否则弹选择器让用户选（云端通道只有一个主会话，直接打开）。
+                // 顶栏「+」= 用**当前智能体**直接开一个新会话，不弹选择器。
+                // 用户已经在跟这个智能体对话，再加一个会话是最常见的诉求；
+                // 让他从四个通道里再挑一次纯属打断。
                 onNewConversation = {
-                    scope.launch {
-                        if (chatViewModel.newConversationOnActiveHost()) {
-                            pickerChannelOnly = true
-                            showEnginePicker = true
-                        }
-                    }
+                    scope.launch { chatViewModel.newConversationForCurrentAgent() }
                 },
                 onManageAgents = { onNavigate("llm_hub") },
                 onOpenWorkspace = { onNavigate("llm_workspace") },

@@ -354,15 +354,21 @@ fun AppDrawer(
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
                 Spacer(Modifier.width(2.dp))
-                Text(
-                    text = "导入 DeepSeek 聊天",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { importLauncher.launch(arrayOf("*/*")) }
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
+                // 导入只对本机有效：DeepSeek 记录进的是 Room 里的本地会话。
+                // 云端/服务端/远程通道下显示它，用户会以为能把记录导进那台服务器。
+                if (activeHost?.kind != com.cjhsy.linkzone.core.host.HostKind.Account &&
+                    activeHost?.kind != com.cjhsy.linkzone.core.host.HostKind.Remote
+                ) {
+                    Text(
+                        text = "导入 DeepSeek 聊天",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { importLauncher.launch(arrayOf("*/*")) }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
             }
         }
 

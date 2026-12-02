@@ -43,9 +43,12 @@ class MainViewModel(
 
     init {
         if (secureStore.isLoggedIn()) {
-            // 登录进入主界面即建立实时连接并启动前台保活，
-            // 不依赖用户是否打开过聊天页；connect 幂等。
-            socketManager.connect()
+            // 登录后**不**立刻建连接：用户可能只想用本机通道。
+            //
+            // 之前的注释说「不依赖用户是否打开过聊天页」，理由是前台保活，
+            // 但代价是每次打开 App 都连一次云端——包括只想用本机的人。
+            // 连接改由「切到账号通道」触发（ChatViewModel.selectHost），
+            // 以及云端发送失败时兜底重连。
             refresh()
             observeSessionExpired()
         } else {

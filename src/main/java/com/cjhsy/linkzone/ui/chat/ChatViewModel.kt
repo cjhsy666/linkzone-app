@@ -396,6 +396,12 @@ class ChatViewModel(
             // 先收尾旧通道的在途生成（suspend，只能在协程里调）。
             // 顺序重要：必须在打开新会话之前完成，否则流式回包会写进新会话。
             settleLocalGeneration()
+
+            // 云端的实时连接是**按需**的：切到需要账号的通道才建。
+            // 本机通道不需要（消息不出设备），切走也不主动断
+            // —— 用户可能还要在后台收云端会话的消息。
+            if (channel.requiresAccount) socketManager.connect()
+
             // 新通道下打开最近一条会话；没有则开一个空的
             val recent = conversations.value
                 .filter { ConversationHostGrouping.hostOf(it).belongsTo(channel) }
@@ -507,6 +513,48 @@ class ChatViewModel(
         }
         // 0 个（还没拉取/没配置）或多个：交给调用方弹选择器
         return true
+    }
+
+    /**
+     * 顶栏「+」：用当前智能体再开一个会话。
+     *
+     * 与 [newConversationOnActiveHost] 的差别：
+     *   · 那个是「在当前通道里新建」，多个智能体时还得让用户选
+     *   · 这个是「还是这个智能体，再来一条」，不产生任何选择
+     *
+     * 当前会话绑定的 agent 优先（`currentBotId` 里就是它），
+     * 拿不到时退到通道里第一个可用的。
+     */
+    fun newConversationForCurrentAgent() {
+        viewModelScope.launch {
+            val s = _state.value
+            // 云端只有一个主会话：没有「再来一条」这回事
+            if (HostRef.of(s.currentConvId)?.isCloud == true ||
+                _activeHost.value?.isCloud == true
+            ) {
+                openMainConversation()
+                return@launch
+            }
+            // 当前会话的智能体：本机/服务端/远程都从 target_id 或 convId 推
+            val currentAgent = HostRef.of(s.currentConvId)
+                ?.takeIf { it.id != null }
+                ?: agentsInChannel(_activeHost.value ?: HostRef.LocalChannel).firstOrNull()
+
+            if (currentAgent != null) {
+                createConversationFor(currentAgent)
+                return@launch
+            }
+
+            // 没有任何可用智能体（例如远程未配置）：给出原因，
+            // 不退化成「弹选择器」——那不是用户点这个按钮的意思。
+            _state.value = _state.value.copy(
+                error = when (_activeHost.value?.kind) {
+                    HostKind.Remote -> "还没有可用的远程服务器，请先在设置里添加"
+                    HostKind.Account -> "账号下还没有可用的服务端智能体"
+                    else -> "还没有可用的智能体，请先创建或配置模型"
+                }
+            )
+        }
     }
 
     /** 某通道下的全部可用宿主（每个智能体一个） */
@@ -927,7 +975,9 @@ class ChatViewModel(
             }
             restoreActiveHost()
             bootstrapConversations()
-            socketManager.connect()
+            // 只在本机以外才连云端：默认通道现在是本机，
+            // 打开 App 就建 WS 会让「只想用本机」的人白耗电和流量。
+            if (_activeHost.value?.requiresAccount == true) socketManager.connect()
         }
     }
 

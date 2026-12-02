@@ -85,6 +85,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
@@ -286,7 +287,17 @@ fun ChatScreen(
                 onOpenDrawer = onOpenDrawer,
                 onOpenSearch = viewModel::openSearch,
                 onOpenEnginePicker = onOpenEnginePicker,
-                onNewConversation = onNewConversation
+                onNewConversation = onNewConversation,
+                // 模型胶囊：只在智能体会话里显示（云端没有「选模型」这回事）
+                modelLabel = agent?.chatModelId?.substringAfterLast('/').orEmpty(),
+                onOpenModelPicker = { showModelPicker = true },
+                // 标题下那行：区分本机直连 / 服务端 SSE / 云端连接状态
+                statusLabel = when {
+                    isHarness -> "服务端 · SSE"
+                    isLocal -> "本机 · 直连"
+                    else -> if (state.connected) "已连接" else "未连接"
+                },
+                statusOk = if (notCloud) true else state.connected,
             )
 
             // 连接状态条：断开时红色条滑入，连接后滑出（本地/服务端智能体会话不展示）
@@ -603,112 +614,169 @@ private fun ChatTopBar(
     onOpenSearch: () -> Unit,
     /** 点击标题区切换引擎（云端/服务端/本地三选一） */
     onOpenEnginePicker: () -> Unit,
-    /** 右上角新建对话（先选引擎再建） */
-    onNewConversation: () -> Unit
+    /** 右上角新建对话：用当前智能体直接开一条 */
+    onNewConversation: () -> Unit,
+    /** 当前模型名（胶囊里显示，空则不显示胶囊） */
+    modelLabel: String = "",
+    /** 点模型胶囊换模型 */
+    onOpenModelPicker: () -> Unit = {},
+    /** 标题下那行状态（"生成中" / "已连接" / "本机"） */
+    statusLabel: String = "",
+    statusOk: Boolean = true,
 ) {
+    // 形态对齐 dsh-go 的 ChatHeader（app/lib/ui/chat/chat_header.dart）：
+    //
+    //   (≡)  ( 标题        )  ( ✦ 模型 ⌄ )  (+)
+    //        ( ● 状态     )
+    //
+    // 差别：
+    //   · dsh-go 的标题胶囊自带状态行；这里照做，但标题仍可点开引擎选择器
+    //   · dsh-go 右侧是模型胶囊 + 新建圆键；这里是模型胶囊 + 搜索 + 新建
+    //     （搜索是这个 App 既有能力，dsh-go 把它放进了菜单）
+    //   · 没有整条色带：背景与页面同色，只在下方压一条极淡的分隔线
     Column {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                // 沉浸式：与页面同底色（悬浮输入栏风格的"一整张画布"感）
                 .background(MaterialTheme.colorScheme.background)
                 .statusBarsPadding()
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = 6.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onOpenDrawer) {
-                Icon(Icons.Filled.Menu, contentDescription = "菜单")
+            // 菜单：44dp 圆形热区（dsh-go 的 keySize）
+            TopBarKey(onClick = onOpenDrawer) {
+                Icon(Icons.Filled.Menu, contentDescription = "菜单", modifier = Modifier.size(21.dp))
             }
-            // 标题区：点击切换对话引擎（云端 / 服务端智能体 / 本地智能体）。
-            // 用一个下拉箭头明示可点——之前这里不可点，也没有任何其他入口
-            // 能打开引擎选择器，导致云端会话下完全切不到别的引擎。
+
+            Spacer(Modifier.width(6.dp))
+
+            // 标题胶囊：两行（标题 + 状态），点击切引擎
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f))
                     .clickable(onClick = onOpenEnginePicker)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(start = 12.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (isLocal) {
-                    AgentAvatar(avatarEmoji, size = 30.dp, iconSize = 18.dp)
+                    AgentAvatar(avatarEmoji, size = 28.dp, iconSize = 17.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = agentName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                } else {
-                    Text(
-                        text = cloudTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
-                // 下拉箭头：明示标题区可点（否则用户不知道该在哪切引擎）
-                Spacer(Modifier.width(2.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = if (isLocal) agentName else cloudTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (statusLabel.isNotBlank()) {
+                        Spacer(Modifier.height(1.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (statusOk) SuccessGreen
+                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                    )
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = statusLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
                 Icon(
                     imageVector = Icons.Filled.KeyboardArrowDown,
                     contentDescription = "切换引擎",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(18.dp),
                 )
             }
-            // 连接状态指示点（颜色平滑过渡）；断线时展开"未连接"提示。
-            // 本地智能体会话不依赖服务端连接，隐藏全部连接指示
-            val dotColor by animateColorAsState(
-                targetValue = if (connected) SuccessGreen
-                else MaterialTheme.colorScheme.outline,
-                animationSpec = tween(300),
-                label = "connDot"
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // 新建对话（选引擎后创建）—— 之前这个参数传进了 ChatScreen
-                // 却从未被顶栏使用，等于没有入口
-                IconButton(onClick = onNewConversation) {
-                    Icon(Icons.Filled.Add, contentDescription = "新建对话")
-                }
-                // 会话内搜索
-                IconButton(onClick = onOpenSearch) {
-                    Icon(Icons.Filled.Search, contentDescription = "搜索")
-                }
-                AnimatedVisibility(
-                    // 调用方传进来的 isLocal 已包含 harness（notCloud），
-                    // 两者都不依赖 WS 连接状态，所以这里直接用它。
-                    visible = !connected && !isLocal,
-                    enter = expandHorizontally(tween(180)) + fadeIn(tween(180)),
-                    exit = shrinkHorizontally(tween(180)) + fadeOut(tween(180))
+
+            // 模型胶囊（dsh-go 的 ModelChip 位置）：只在智能体会话里出现
+            if (isLocal && modelLabel.isNotBlank()) {
+                Spacer(Modifier.width(6.dp))
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                        .clickable(onClick = onOpenModelPicker)
+                        .padding(start = 9.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "未连接",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(end = 6.dp)
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
                     )
-                }
-                AnimatedVisibility(
-                    visible = !isLocal,
-                    enter = expandHorizontally(tween(180)) + fadeIn(tween(180)),
-                    exit = shrinkHorizontally(tween(180)) + fadeOut(tween(180))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(end = 12.dp)
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = modelLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = "切换模型",
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                        modifier = Modifier.size(15.dp),
                     )
                 }
             }
+
+            Spacer(Modifier.width(4.dp))
+
+            // 搜索
+            TopBarKey(onClick = onOpenSearch) {
+                Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.size(20.dp))
+            }
+            // 新建：当前智能体再接一条（不弹选择器）
+            TopBarKey(onClick = onNewConversation) {
+                Icon(Icons.Filled.Add, contentDescription = "新建对话", modifier = Modifier.size(21.dp))
+            }
         }
-        Divider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        Divider(
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+        )
+    }
+}
+
+/** 顶栏圆键：44dp 热区 + 36dp 圆形底（dsh-go 的 GlassSurface circle 对应物） */
+@Composable
+private fun TopBarKey(
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+            contentAlignment = Alignment.Center,
+        ) { content() }
     }
 }
 
