@@ -138,6 +138,8 @@ fun MainScreen(
             ) {
                 AppDrawer(
                     guest = guest,
+                    userName = profile?.username.orEmpty(),
+                    userAccountId = profile?.linkzoneId.orEmpty(),
                     onLoginClick = onLoginClick,
                     // 底部只显示当前通道；点击弹 ChannelPickerSheet（在根层渲染）
                     activeHost = activeHostState,

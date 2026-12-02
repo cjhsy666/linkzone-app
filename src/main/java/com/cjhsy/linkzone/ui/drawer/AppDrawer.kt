@@ -87,6 +87,10 @@ import com.cjhsy.linkzone.ui.components.LzConfirmDialog
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun AppDrawer(
+    /** 登录用户名（账号通道下显示在底部身份栏） */
+    userName: String = "",
+    /** 账号 ID（LinkZone ID，10 位数字；与用户名并列显示） */
+    userAccountId: String = "",
     /**
      * 当前宿主的会话（**唯一列表数据源**）。
      *
@@ -598,6 +602,8 @@ fun AppDrawer(
             activeHost = activeHost,
             guest = guest,
             remoteServerCount = remoteServerCount,
+            userName = userName,
+            userAccountId = userAccountId,
             onOpenChannelPicker = onOpenChannelPicker,
             // 左侧图标按通道分流（dsh-go 的 identity-host-details）：
             //   本机 → 本机设置（模型/工具/智能体）
@@ -645,6 +651,10 @@ private fun IdentityBar(
     activeHost: com.cjhsy.linkzone.core.host.HostRef?,
     guest: Boolean,
     remoteServerCount: Int,
+    /** 登录用户名：账号通道下顶行显示它，而不是「我的账号」 */
+    userName: String = "",
+    /** 账号 ID：账号通道下副行显示，用户靠它确认登录的是哪个号 */
+    userAccountId: String = "",
     onOpenChannelPicker: () -> Unit,
     /** 点左侧圆形图标：本机 → 本机设置；云端 → 我的；远程 → 该服务器详情 */
     onChannelDetails: () -> Unit,
@@ -694,7 +704,7 @@ private fun IdentityBar(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = channelLabel(activeHost, remoteServerCount, guest),
+                    text = channelLabel(activeHost, remoteServerCount, guest, userName),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
@@ -703,7 +713,7 @@ private fun IdentityBar(
                 )
                 Spacer(Modifier.height(1.dp))
                 Text(
-                    text = channelHint(activeHost, guest),
+                    text = channelHint(activeHost, guest, userAccountId),
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -760,19 +770,31 @@ private fun channelLabel(
     host: com.cjhsy.linkzone.core.host.HostRef?,
     remoteServerCount: Int,
     guest: Boolean,
+    userName: String = "",
 ): String = when {
     host == null -> "选择运行位置"
-    host.kind == com.cjhsy.linkzone.core.host.HostKind.Account -> "我的账号"
+    // 账号通道：顶行显示**用户名**而不是「我的账号」。
+    // 这一栏回答「我现在以谁的身份说话」，名字比通道类型更直接。
+    // 拿不到资料（刚登录 / 网络失败）时退回通道名，不留空。
+    host.kind == com.cjhsy.linkzone.core.host.HostKind.Account ->
+        userName.ifBlank { "我的账号" }
     host.kind == com.cjhsy.linkzone.core.host.HostKind.Remote ->
         if (remoteServerCount > 1) "远程 · $remoteServerCount 台" else "远程服务器"
     else -> "本机"
 }
 
 /** 胶囊下行：一句状态说明 */
-private fun channelHint(host: com.cjhsy.linkzone.core.host.HostRef?, guest: Boolean): String = when {
+private fun channelHint(
+    host: com.cjhsy.linkzone.core.host.HostRef?,
+    guest: Boolean,
+    userAccountId: String = "",
+): String = when {
     guest -> "未登录 · 仅本机可用"
     host == null -> "点击选择"
-    host.kind == com.cjhsy.linkzone.core.host.HostKind.Account -> "云端 + 服务端智能体"
+    // 账号通道：副行显示**账号 ID**。它是用户确认「登的是哪个号」的唯一凭据，
+    // 比「云端 + 服务端智能体」这句说明有用。
+    host.kind == com.cjhsy.linkzone.core.host.HostKind.Account ->
+        userAccountId.ifBlank { "云端 + 服务端智能体" }
     host.kind == com.cjhsy.linkzone.core.host.HostKind.Remote -> "管理端 token"
     else -> "本地智能体 · 直连 AI"
 }
