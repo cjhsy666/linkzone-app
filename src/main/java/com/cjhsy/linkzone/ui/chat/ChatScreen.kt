@@ -138,7 +138,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
@@ -326,6 +325,8 @@ fun ChatScreen(
                     modifier = Modifier.weight(1f),
                     userName = userProfile?.username.orEmpty(),
                     userAvatarUrl = userProfile?.avatarUrl.orEmpty(),
+                    noModel = isLocal && chatModels.isEmpty(),
+                    onSetupModel = { onNavigate?.invoke(Routes.LLM_PROVIDERS) },
                     // 传完整模型 id：头像图标匹配用全量 id，署名显示取末段
                     modelName = agent?.chatModelId.orEmpty()
                 )
@@ -765,7 +766,11 @@ private fun MessageList(
     /** 当前用户昵称/头像 + 当前模型名（消息气泡署名显示用） */
     userName: String = "",
     userAvatarUrl: String = "",
-    modelName: String = ""
+    modelName: String = "",
+    /** 本机通道下没有任何可用模型：空态改为配置引导（见 EmptyState 的 noModel） */
+    noModel: Boolean = false,
+    /** 空态「添加模型服务」点击 */
+    onSetupModel: (() -> Unit)? = null,
 ) {
     val listState = rememberLazyListState()
 
@@ -904,8 +909,8 @@ private fun MessageList(
             enabled = state.ready,
             // 本机通道下没有任何 chat 模型时，界面上「问我任何问题」是空承诺：
             // 点建议会立刻报「尚未配置可用模型」。改成显式的配置引导。
-            noModel = isLocal && chatModels.isEmpty(),
-            onSetupModel = { onNavigate?.invoke(Routes.LLM_PROVIDERS) },
+            noModel = noModel,
+            onSetupModel = onSetupModel,
             modifier = modifier
         )
         return
