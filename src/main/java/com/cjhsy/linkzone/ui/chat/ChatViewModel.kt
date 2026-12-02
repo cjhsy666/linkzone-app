@@ -22,6 +22,7 @@ import com.cjhsy.linkzone.data.repository.CloudChatStore
 import com.cjhsy.linkzone.data.repository.ImportConversation
 import com.cjhsy.linkzone.data.repository.LocalChatStore
 import com.cjhsy.linkzone.data.repository.UserRepository
+import com.cjhsy.linkzone.ai.core.InputSchema
 import com.cjhsy.linkzone.ai.core.MessageRole
 import com.cjhsy.linkzone.ai.core.TokenUsage
 import com.cjhsy.linkzone.ai.core.Tool
@@ -80,16 +81,19 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
+import JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
+import JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import java.time.Instant
 import java.time.LocalDateTime
@@ -3608,6 +3612,7 @@ class ChatViewModel(
                 )
             }
     }
+    }
 
     /**
      * `todo_write` 工具：整份替换当前会话的待办清单。
@@ -3642,21 +3647,21 @@ class ChatViewModel(
             - The list is what the person sees as progress, so it must match what you are actually doing.
         """.trimIndent().replace("\n", " "),
         parameters = {
-            com.cjhsy.linkzone.ai.core.InputSchema.Obj(
-                properties = kotlinx.serialization.json.buildJsonObject {
-                    put("todos", kotlinx.serialization.json.buildJsonObject {
+            InputSchema.Obj(
+                properties = buildJsonObject {
+                    put("todos", buildJsonObject {
                         put("type", "array")
                         put("description", "The complete task list, in order. Empty array clears it.")
-                        put("items", kotlinx.serialization.json.buildJsonObject {
+                        put("items", buildJsonObject {
                             put("type", "object")
-                            put("properties", kotlinx.serialization.json.buildJsonObject {
-                                put("content", kotlinx.serialization.json.buildJsonObject {
+                            put("properties", buildJsonObject {
+                                put("content", buildJsonObject {
                                     put("type", "string")
                                     put("description", "One short line describing the task.")
                                 })
-                                put("status", kotlinx.serialization.json.buildJsonObject {
+                                put("status", buildJsonObject {
                                     put("type", "string")
-                                    put("enum", kotlinx.serialization.json.buildJsonArray {
+                                    put("enum", buildJsonArray {
                                         com.cjhsy.linkzone.data.ai.TodoItem.STATUSES.forEach { add(it) }
                                     })
                                     put(
@@ -3666,7 +3671,7 @@ class ChatViewModel(
                                     )
                                 })
                             })
-                            put("required", kotlinx.serialization.json.buildJsonArray {
+                            put("required", buildJsonArray {
                                 add("content")
                                 add("status")
                             })
@@ -3677,11 +3682,11 @@ class ChatViewModel(
             )
         },
         execute = { args ->
-            val arr = args.jsonObject["todos"] as? kotlinx.serialization.json.JsonArray
+            val arr = args.jsonObject["todos"] as? JsonArray
                 ?: error("todos is required and must be an array")
 
             val todos = arr.mapNotNull { el ->
-                val o = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+                val o = el as? JsonObject ?: return@mapNotNull null
                 val content = o["content"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 if (content.isBlank()) return@mapNotNull null
                 val raw = o["status"]?.jsonPrimitive?.contentOrNull
@@ -3711,7 +3716,7 @@ class ChatViewModel(
             val active = normalised.firstOrNull { it.isActive }
             listOf(
                 com.cjhsy.linkzone.ai.ui.UIMessagePart.Text(
-                    kotlinx.serialization.json.buildJsonObject {
+                    buildJsonObject {
                         put("success", true)
                         put("total", normalised.size)
                         put("completed", done)
@@ -4101,7 +4106,7 @@ class ChatViewModel(
 
     private fun errorJson(message: String): String =
         json.encodeToString(
-            kotlinx.serialization.json.JsonObject.serializer(),
+            JsonObject.serializer(),
             buildJsonObject { put("error", message) }
         )
 
@@ -5012,7 +5017,7 @@ class ChatViewModel(
             add(0, modelRef)
         }.take(8)
         recentPrefs.edit()
-            .putString(KEY_RECENT, kotlinx.serialization.json.JsonArray(list.map { kotlinx.serialization.json.JsonPrimitive(it) }).toString())
+            .putString(KEY_RECENT, JsonArray(list.map { kotlinx.serialization.json.JsonPrimitive(it) }).toString())
             .apply()
         _recentModelIds.value = list
     }
