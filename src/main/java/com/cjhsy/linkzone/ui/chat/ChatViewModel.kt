@@ -3103,153 +3103,105 @@ class ChatViewModel(
             appendMessage(placeholder)
         }
 
-        val handler = StreamChunkHandler(model)
-        var uiMessages = baseContext
-        // 续写模式从已有正文开始追加
-        var latestText = continueFromMsg?.content ?: ""
-        var latestThinking = ""
-        var lastEmitAt = 0L
-        // 上次真正刷进 UI 的文本快照：内容没变就不重组（见 stream collect 里的判断）
-        var lastEmittedText: String? = null
-        var lastEmittedThinking: String? = null
-        // 工具产出的图片（image_generate 等）：收尾时追加进回复气泡并落库
+        // 生成循环交给引擎：它只发事件、返回结果，不碰 UI 状态。
+        // 这样同一份逻辑能被前台会话、后台会话、子代理复用（互不覆盖）。
+        val engine = com.cjhsy.linkzone.ai.exec.LocalExecutionEngine()
+
+        // 这些变量在收尾（finally）里要用，所以声明在 try 之外，
+        // 由引擎的事件回调与返回值填充。
+        var uiMessages: List<UIMessage> = baseContext
+        var latestText: String = continueFromMsg?.content ?: ""
+        var latestThinking: String = ""
         val generatedImageUrls = mutableListOf<String>()
-        // 思考计时：首个思考 chunk / 首个正文 chunk 的时间点，收尾时算出「已思考 N 秒」
-        var thinkingStartedAt = 0L
-        var thinkingEndedAt = 0L
-        // 联网搜索来源（url_citation 注解，按 url 去重）：收尾时落为 sources 段
         val sourceMap = LinkedHashMap<String, String>()
+        var thinkingMs = 0L
+
+        val host = com.cjhsy.linkzone.ai.exec.ViewModelExecutionHost(
+            streamFn = { messages, toolList ->
+                providerManager.getProviderByType(setting).streamText(
+                    providerSetting = setting,
+                    messages = messages,
+                    params = TextGenerationParams(
+                        model = model,
+                        temperature = agent.temperature,
+                        topP = agent.topP,
+                        maxTokens = agent.maxTokens,
+                        tools = toolList,
+                        reasoningLevel = agent.reasoningLevel,
+                        customHeaders = setting.customHeaders + agent.customHeaders,
+                        customBody = agent.customBodies,
+                    )
+                )
+            },
+            executeFn = { calls -> executeToolCalls(tools, calls) },
+            usageFn = { u ->
+                runCatching {
+                    usageStats.record(
+                        modelId = model.modelId,
+                        promptTokens = u.promptTokens,
+                        completionTokens = u.completionTokens,
+                        durationMs = u.durationMs,
+                    )
+                }
+            },
+        )
+
+        val spec = com.cjhsy.linkzone.ai.exec.ExecutionSpec(
+            convId = convId,
+            botMessageId = botMsgId,
+            messages = baseContext,
+            tools = tools,
+            maxToolSteps = agent.maxToolSteps.takeIf { it > 0 }?.coerceAtMost(200)
+                ?: MAX_TOOL_STEPS,
+            continueFromText = continueFromMsg?.content.orEmpty(),
+        )
 
         try {
-            var step = 0
-            val maxToolSteps = agent.maxToolSteps.takeIf { it > 0 }?.coerceAtMost(200) ?: MAX_TOOL_STEPS
-            while (true) {
-                if (++step > maxToolSteps) {
-                    _state.value = _state.value.copy(error = "工具调用步数超过 $maxToolSteps，已中止")
-                    break
-                }
-                val stepStartedAt = System.currentTimeMillis()
-                providerManager.getProviderByType(setting)
-                    .streamText(
-                        providerSetting = setting,
-                        messages = uiMessages,
-                        params = TextGenerationParams(
-                            model = model,
-                            temperature = agent.temperature,
-                            topP = agent.topP,
-                            maxTokens = agent.maxTokens,
-                            tools = tools,
-                            reasoningLevel = agent.reasoningLevel,
-                            customHeaders = setting.customHeaders + agent.customHeaders,
-                            customBody = agent.customBodies,
-                        )
-                    )
-                    .collect { chunk ->
-                        uiMessages = handler.handle(uiMessages, chunk)
-                        val now = System.currentTimeMillis()
-                        // 关键：全文拼接（toText）与思考过程聚合都是 O(全文长度) 的工作，
-                        // 每来一个 chunk 就做一次会让长回复变成 O(n²)，主线程被 gc/拼接拖慢
-                        // 从而掉帧（表现为"流式一顿一顿"）。这里只在真正要刷 UI 的那一帧才做。
-                        if (chunk is StreamChunk.Finish ||
-                            now - lastEmitAt >= streamThrottleMs(latestText.length + latestThinking.length)
-                        ) {
-                            lastEmitAt = now
-                            if (uiMessages.last().role == MessageRole.ASSISTANT) {
-                                val tail = uiMessages.last().toText()
-                                // 续写模式：handler 每轮从 baseContext 重新开始，新输出只含增量尾部，
-                                // 气泡显示 = 已有正文 + 新增量；避免被重置丢内容
-                                 latestText = if (continueMode) (continueFromMsg?.content ?: "") + tail else tail
-                                 // 活动条只关心「长了多少」，不需要每个 chunk 都重组 UI：
-                                 // 与正文同频更新即可（已经有节流）。
-                                 if (_state.value.currentConvId == convId) {
-                                     _state.value = _state.value.copy(generatingChars = latestText.length)
-                                 }
-                                // 思考过程（reasoning part）随流式累积，气泡内折叠展示
-                                latestThinking = uiMessages.last().parts
-                                    .filterIsInstance<UIMessagePart.Reasoning>()
-                                    .joinToString("") { it.reasoning }
-                                // 联网搜索来源：url_citation 注解按 url 去重累积
-                                uiMessages.last().annotations
-                                    .filterIsInstance<UIMessageAnnotation.UrlCitation>()
-                                    .forEach { citation ->
-                                        if (citation.url.isNotBlank()) {
-                                            sourceMap.putIfAbsent(citation.url, citation.title)
-                                        }
-                                    }
-                                // 思考计时：首个思考片段开始，正文出现即结束
-                                if (latestThinking.isNotBlank() && thinkingStartedAt == 0L) {
-                                    thinkingStartedAt = now
-                                }
-                                if (latestText.isNotBlank() && latestThinking.isNotBlank() &&
-                                    thinkingEndedAt == 0L
-                                ) {
-                                    thinkingEndedAt = now
-                                }
-                            }
-                            // 无内容变化的 chunk（usage / 元数据 / 空 delta）不触发重组
-                            if (latestText != lastEmittedText || latestThinking != lastEmittedThinking) {
-                                lastEmittedText = latestText
-                                lastEmittedThinking = latestThinking
-                                updateLocalBotBubble(convId, botMsgId, latestText, latestThinking)
-                            }
+            val result = engine.run(spec, host) { event ->
+                when (event) {
+                    is com.cjhsy.linkzone.ai.exec.ExecutionEvent.TextUpdate -> {
+                        latestText = event.text
+                        if (_state.value.currentConvId == convId) {
+                            _state.value = _state.value.copy(generatingChars = event.text.length)
                         }
+                        updateLocalBotBubble(convId, botMsgId, latestText, latestThinking)
                     }
-
-                // 用量统计：本轮 tokens 记入 usage_stats.json。
-                // Usage chunk 会被 merge 到流末尾的 assistant 消息上（新一轮覆盖旧值），
-                // 所以每轮记录后清零，保证多步工具循环逐轮累计不重复
-                val lastMsg = uiMessages.lastOrNull()
-                val lastUsage = lastMsg?.takeIf { it.role == MessageRole.ASSISTANT }?.usage
-                if (lastUsage != null && (lastUsage.promptTokens > 0 || lastUsage.completionTokens > 0)) {
-                    try {
-                        usageStats.record(
-                            modelId = model.modelId,
-                            promptTokens = lastUsage.promptTokens.toLong(),
-                            completionTokens = lastUsage.completionTokens.toLong(),
-                            durationMs = System.currentTimeMillis() - stepStartedAt,
+                    is com.cjhsy.linkzone.ai.exec.ExecutionEvent.ThinkingUpdate -> {
+                        latestThinking = event.thinking
+                        // 思考过程要实时可见：不刷新的话，思考期间气泡只有省略号。
+                        // 正文尚未开始时 text 为空，updateLocalBotBubble 会保留占位。
+                        updateLocalBotBubble(convId, botMsgId, latestText, latestThinking)
+                    }
+                    is com.cjhsy.linkzone.ai.exec.ExecutionEvent.ToolsPending -> {
+                        updateLocalBotBubble(
+                            convId, botMsgId, latestText, latestThinking,
+                            statusHint = "⚙ 正在调用 ${event.toolNames.joinToString("、")} …"
                         )
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        // 统计写盘失败不影响生成流程
                     }
-                    uiMessages = uiMessages.dropLast(1) + lastMsg.copy(usage = TokenUsage())
-                }
-
-                // 本轮回复是否携带未执行的工具调用；没有则生成结束
-                val lastMessage = uiMessages.lastOrNull() ?: break
-                val pendingCalls = lastMessage
-                    .takeIf { it.role == MessageRole.ASSISTANT }
-                    ?.getTools()
-                    ?.filter { !it.isExecuted }
-                    .orEmpty()
-                if (pendingCalls.isEmpty() || tools.isEmpty()) break
-
-                // 执行工具（技能加载等），气泡在**保留正文**的前提下于尾部追加执行状态，
-                // 而不是整段替换（否则已生成的回复在工具执行期间会"消失"）
-                if (pendingCalls.isNotEmpty()) {
-                    val hint = pendingCalls.joinToString("、") { it.toolName }
-                    updateLocalBotBubble(
-                        convId, botMsgId, latestText, latestThinking,
-                        statusHint = "⚙ 正在调用 $hint …"
-                    )
-                }
-                val executedTools = executeToolCalls(tools, pendingCalls)
-                // 收集工具输出中的图片（image_generate），收尾时渲染进回复气泡
-                executedTools.flatMap { it.output }
-                    .filterIsInstance<UIMessagePart.Image>()
-                    .map { it.url }
-                    .filter { it.startsWith("file://") && it !in generatedImageUrls }
-                    .let { generatedImageUrls.addAll(it) }
-                uiMessages = uiMessages.dropLast(1) + lastMessage.copy(
-                    parts = lastMessage.parts.map { part ->
-                        if (part is UIMessagePart.Tool) {
-                            executedTools.firstOrNull { it.toolCallId == part.toolCallId } ?: part
-                        } else part
+                    is com.cjhsy.linkzone.ai.exec.ExecutionEvent.ToolsExecuted -> {
+                        generatedImageUrls.clear()
+                        generatedImageUrls.addAll(event.imageUrls)
+                        updateLocalBotBubble(convId, botMsgId, latestText, latestThinking)
                     }
-                )
-                // 工具结果回传后继续下一轮生成（同一助手消息继续追加文本）
+                    is com.cjhsy.linkzone.ai.exec.ExecutionEvent.Sources -> {
+                        event.sources.forEach { sourceMap.putIfAbsent(it.url, it.title) }
+                    }
+                    is com.cjhsy.linkzone.ai.exec.ExecutionEvent.Failed -> {
+                        _state.value = _state.value.copy(error = event.message)
+                    }
+                    else -> Unit
+                }
             }
+            // 引擎的返回值是权威结果：事件可能因节流漏掉若干条，
+            // 落库必须用完整的文本与消息列表。
+            uiMessages = result.messages
+            latestText = result.text
+            latestThinking = result.thinking
+            thinkingMs = result.thinkingMs
+            sourceMap.clear()
+            result.sources.forEach { sourceMap[it.url] = it.title }
+            generatedImageUrls.clear()
+            generatedImageUrls.addAll(result.imageUrls)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -3270,11 +3222,7 @@ class ChatViewModel(
                         ?.parts?.filterIsInstance<UIMessagePart.Tool>()
                         ?.filter { it.isExecuted }
                         .orEmpty()
-                    // 思考耗时：有开始时间才记录（思考结束即正文开始；未结束按当前时间截止）
-                    val thinkingMs = if (thinkingStartedAt > 0L) {
-                        (thinkingEndedAt.takeIf { it > 0L } ?: System.currentTimeMillis()) -
-                            thinkingStartedAt
-                    } else 0L
+                    // 思考耗时由引擎算好（thinkingMs 在外层声明）
                     finalizeLocalBotMessage(
                         convId, botId, agent, model, botMsgId, senderName,
                         latestText, latestThinking, generatedImageUrls, executedToolParts,
