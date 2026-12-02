@@ -198,7 +198,15 @@ data class ChatUiState(
     val searching: Boolean = false,
     /** 定位高亮的消息 id（搜索结果点击跳转） */
     val highlightMessageId: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    /**
+     * 当前会话的待办清单（模型用 todo_write 维护）。
+     *
+     * 空列表 = 没有清单（不显示进度条）。放在 UI state 而不是单独 Flow：
+     * 它必须和当前会话同时切换，两个数据源分开更新会出现
+     * 「切了会话但还显示上一条清单」的瞬间。
+     */
+    val todos: List<com.cjhsy.linkzone.data.ai.TodoItem> = emptyList(),
 )
 
 /**
@@ -271,6 +279,11 @@ class ChatViewModel(
 
     /** LLM 功能域偏好（「历史保留工具调用」开关等）：SharedPreferences 同步读写，按需懒加载 */
     private val llmPrefs by lazy { com.cjhsy.linkzone.core.storage.LlmPrefs(appContext, json) }
+
+    /** 待办清单存取（模型用 todo_write 维护，UI 显示进度） */
+    private val todoStore by lazy {
+        com.cjhsy.linkzone.data.ai.TodoStore(com.cjhsy.linkzone.core.storage.LlmPrefs(appContext, json))
+    }
 
     /** 工具权限档位（允许/每次询问/禁止），按工具名持久化 */
     private val toolPermissions by lazy { ToolPermissionStore(appContext) }
@@ -1889,7 +1902,8 @@ class ChatViewModel(
                 ready = true,
                 hasMore = false,
                 generating = false,
-                error = null
+                error = null,
+                todos = todoStore.load(conv.id),
             )
             // 先显本地缓存（秒开），再开 SSE 回放覆盖
             reloadHarnessMessages(conv.id)
@@ -1918,7 +1932,8 @@ class ChatViewModel(
                 ready = true,
                 hasMore = false,
                 generating = false,
-                error = null
+                error = null,
+                todos = todoStore.load(conv.id),
             )
             loadHistory()
             localStore.clearUnread(conv.id)
@@ -1934,7 +1949,8 @@ class ChatViewModel(
             ready = true,
             hasMore = false,
             generating = false,
-            error = null
+            error = null,
+            todos = todoStore.load(conv.id),
         )
         // QQ 式本地为主：缓存有消息则零等待渲染（不转圈），网络回来后静默覆盖
         val cached = cloudStore.loadMessagesPage(conv.id, before = null)
@@ -3503,6 +3519,19 @@ class ChatViewModel(
         searchOptions: com.cjhsy.linkzone.data.search.SearchServiceOptions?,
         memoryAgentId: String,
     ): List<Tool> = buildList {
+            // 待办清单：多步任务时模型用它规划进度，UI 在输入栏上方显示。
+            // 无论是否绑定工作区都提供 —— 它是「任务管理」而不是「文件操作」。
+            addAll(
+                buildTodoTools(
+                    json = json,
+                    currentConvId = { _state.value.currentConvId },
+                    onChanged = { todos ->
+                        val convId = _state.value.currentConvId
+                        todoStore.save(convId, todos)
+                        _state.value = _state.value.copy(todos = todos)
+                    },
+                )
+            )
             if (agent.enableMemory) {
                 addAll(
                     buildMemoryTools(

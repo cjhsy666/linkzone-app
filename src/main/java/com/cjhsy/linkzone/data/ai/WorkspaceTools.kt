@@ -22,6 +22,11 @@ import java.io.File
  * - workspace_write_file：写入/覆盖文件（自动建父目录）
  * - workspace_edit_file：局部替换（精确 → 忽略空白行级 → 报错）
  * - workspace_shell：在工作区执行命令（本地 sh/PRoot 或远端 SSH exec）
+ * - workspace_glob：按路径模式找文件（** / * / ?）
+ * - workspace_grep：按正则搜索文件内容，返回路径 + 行号
+ *
+ * 后两个是只读的，不走审批；它们替代「用 shell 跑 grep/find」，
+ * 因为那条路要确认、依赖系统工具差异、SSH 上还要另开命令通道。
  *
  * 路径经后端校验，禁止越出工作区根目录。
  */
@@ -30,6 +35,9 @@ fun createWorkspaceTools(backend: WorkspaceBackend): List<Tool> = listOf(
     buildWriteFileTool(backend),
     buildEditFileTool(backend),
     buildShellTool(backend),
+    // 只读搜索：不需要审批，所以在 shell 之外单独提供
+    buildGlobTool(backend),
+    buildGrepTool(backend),
 )
 
 /** read_file 单次返回上限：行数与字符数双闸，超出走 offset 分页续读 */
@@ -281,5 +289,5 @@ private fun buildShellTool(backend: WorkspaceBackend): Tool {
     )
 }
 
-private fun JsonObject.stringParam(key: String): String? =
+internal fun JsonObject.stringParam(key: String): String? =
     this[key]?.jsonPrimitive?.let { if (it is JsonNull) null else it.content }

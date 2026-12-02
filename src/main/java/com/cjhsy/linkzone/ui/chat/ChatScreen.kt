@@ -76,6 +76,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Build
@@ -520,7 +526,10 @@ fun ChatScreen(
                             } ?: 0
                         )
                     }
-                } else null
+                } else null,
+                todoBar = if (state.todos.isNotEmpty()) {
+                    { TodoProgressBar(todos = state.todos) }
+                } else null,
             )
         }
     }
@@ -1606,7 +1615,9 @@ internal fun ChatInputBar(
     onCancelEdit: () -> Unit = {},
     /** 附件预上传：选中入列后立即调用，完成回调更新条目状态 */
     onUploadPending: (java.io.File, (Result<com.cjhsy.linkzone.data.model.UploadResponse>) -> Unit) -> Unit,
-    extensionChips: (@Composable () -> Unit)? = null
+    extensionChips: (@Composable () -> Unit)? = null,
+    /** 待办进度条：模型维护的清单（空列表时调用方应传 null） */
+    todoBar: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var input by remember { mutableStateOf("") }
@@ -1938,6 +1949,12 @@ internal fun ChatInputBar(
                         }
                     }
                 }
+            }
+
+            // 待办进度：放在扩展 chips 之上，因为它比 chips 更重要
+            // （它回答「现在做到哪了」，chips 只是功能开关）。
+            if (todoBar != null) {
+                todoBar()
             }
 
             // AI 扩展 chips（本地会话：联网搜索 / 扩展入口等）
@@ -2799,6 +2816,126 @@ internal fun SearchPanel(
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 待办进度条：一行摘要 + 可展开的完整清单。
+ *
+ * # 为什么默认收起
+ *
+ * 清单会有 5-10 项，全部铺开要占掉小半屏，而用户大多数时候只想知道
+ * 「还剩几项」。展开是他主动的动作。
+ *
+ * # 为什么不用 LinearProgressIndicator
+ *
+ * Material 的进度条有既定的最小高度与内边距，压到 3dp 后会显得空。
+ * 手绘一个 3dp 的圆角条更好控制，也和聊天页其他细线元素一致。
+ */
+@Composable
+internal fun TodoProgressBar(
+    todos: List<com.cjhsy.linkzone.data.ai.TodoItem>,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val done = todos.count { it.isDone }
+    val total = todos.size
+    val active = todos.firstOrNull { it.isActive }
+    val fraction = if (total == 0) 0f else done.toFloat() / total
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Filled.Checklist,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = active?.content ?: if (done == total && total > 0) "全部完成" else "待办",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "$done/$total",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                contentDescription = if (expanded) "收起" else "展开",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        // 3dp 进度条：底色 + 填充。完成时用 success 色，让人一眼看出收尾了。
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(
+                        if (fraction >= 1f) com.cjhsy.linkzone.ui.theme.SuccessGreen
+                        else MaterialTheme.colorScheme.primary
+                    ),
+            )
+        }
+        if (expanded) {
+            Spacer(Modifier.height(10.dp))
+            todos.forEach { item ->
+                Row(
+                    modifier = Modifier.padding(vertical = 3.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        imageVector = when {
+                            item.isDone -> Icons.Filled.CheckCircle
+                            item.isActive -> Icons.Filled.RadioButtonChecked
+                            else -> Icons.Filled.RadioButtonUnchecked
+                        },
+                        contentDescription = null,
+                        tint = when {
+                            item.isDone -> com.cjhsy.linkzone.ui.theme.SuccessGreen
+                            item.isActive -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        },
+                        modifier = Modifier.size(14.dp).padding(top = 2.dp),
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        text = item.content,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (item.isDone) {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
