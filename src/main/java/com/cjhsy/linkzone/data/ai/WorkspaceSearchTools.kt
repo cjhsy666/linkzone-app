@@ -149,9 +149,9 @@ fun buildGlobTool(backend: WorkspaceBackend): Tool = Tool(
         )
     },
     execute = { args ->
-        val pattern = args.stringParam("pattern")?.trim()
+        val pattern = args.jsonObject.stringParam("pattern")?.trim()
             ?: error("pattern is required")
-        val root = args.stringParam("path")?.trim().orEmpty().ifBlank { "." }
+        val root = args.jsonObject.stringParam("path")?.trim().orEmpty().ifBlank { "." }
         val regex = runCatching { globToRegex(pattern) }
             .getOrElse { error("Invalid pattern '$pattern': ${it.message}") }
 
@@ -208,10 +208,10 @@ fun buildGrepTool(backend: WorkspaceBackend): Tool = Tool(
         )
     },
     execute = { args ->
-        val rawPattern = args.stringParam("pattern")?.trim()
+        val rawPattern = args.jsonObject.stringParam("pattern")?.trim()
             ?: error("pattern is required")
-        val root = args.stringParam("path")?.trim().orEmpty().ifBlank { "." }
-        val glob = args.stringParam("glob")?.trim().orEmpty()
+        val root = args.jsonObject.stringParam("path")?.trim().orEmpty().ifBlank { "." }
+        val glob = args.jsonObject.stringParam("glob")?.trim().orEmpty()
         val ignoreCase = args.jsonObject["ignore_case"]?.jsonPrimitive?.let {
             if (it is JsonNull) false else it.content == "true"
         } ?: false
