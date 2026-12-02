@@ -61,7 +61,6 @@ import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -161,7 +160,6 @@ fun MessageItemView(
     /** 仅编辑（用户消息/AI 回答·本地）：直接改本条内容，不产生版本、不触发回复 */
     onModify: () -> Unit = {},
     onRegenerate: () -> Unit,
-    onRegenerateWithModel: () -> Unit,
     /** 中断后「继续生成」回调；null 时不显示该按钮 */
     onContinue: (() -> Unit)? = null,
     versionCount: Int = 1,
@@ -452,8 +450,7 @@ fun MessageItemView(
                         speakText = copyableText,
                         onCopy = { clipboard.setText(AnnotatedString(copyableText)) },
                         onEdit = onModify,
-                        onRegenerate = onRegenerate,
-                        onRegenerateWithModel = onRegenerateWithModel
+                        onRegenerate = onRegenerate
                     )
                 }
             }
@@ -521,15 +518,6 @@ fun MessageItemView(
                             onRegenerate()
                         }
                     )
-                    if (!message.isSelf) {
-                        DropdownMenuItem(
-                            text = { Text("多模型重答") },
-                            onClick = {
-                                menuOpen = false
-                                onRegenerateWithModel()
-                            }
-                        )
-                    }
                 }
                 // 撤回：云端乐观消息（local- 前缀)服务端尚不存在，不能撤回
                 if (canRecall && message.isSelf &&
@@ -901,8 +889,7 @@ private fun MessageActionBar(
     speakText: String? = null,
     onCopy: () -> Unit,
     onEdit: () -> Unit,
-    onRegenerate: () -> Unit,
-    onRegenerateWithModel: () -> Unit
+    onRegenerate: () -> Unit
 ) {
     if (!hasText && !canRegenerate && versionCount <= 1) return
     Row(
@@ -928,7 +915,6 @@ private fun MessageActionBar(
         }
         if (canRegenerate) {
             ActionBarIcon(Icons.Filled.Refresh, "重新生成", onRegenerate)
-            ActionBarIcon(Icons.Filled.SwapHoriz, "多模型重答", onRegenerateWithModel)
         }
         Spacer(Modifier.weight(1f))
         // 行尾时间戳（RikkaHub 式弱化展示）

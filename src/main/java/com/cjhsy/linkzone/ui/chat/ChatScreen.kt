@@ -84,8 +84,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Keyboard
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
@@ -96,7 +94,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Divider
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -210,16 +208,17 @@ fun ChatScreen(
     val allQuickMessages by viewModel.allQuickMessages.collectAsStateWithLifecycle()
     val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
 
-    // 多模型重答选择器开关（本地）
-    var showModelPicker by remember { mutableStateOf(false) }
-    // 顶栏模型选择面板（本地，Rikka 式按服务商分组）
+    // 多模型重答已移除：与「重新生成」语义重叠且易误触。
+    // 顶栏模型选择面板保留（扩展面板的「换模型」仍走它）。
     var showModelSheet by remember { mutableStateOf(false) }
     // AI 扩展面板（本地：推理/MCP/技能/记忆/本地工具）
     var showExtensionSheet by remember { mutableStateOf(false) }
+    // 会话详情（点顶栏标题打开）
+    var showSessionDetail by remember { mutableStateOf(false) }
 
     // 模型选择面板打开时加载全部启用 Provider 的模型
-    LaunchedEffect(showModelSheet, showModelPicker) {
-        if (showModelSheet || showModelPicker) viewModel.loadChatModels()
+    LaunchedEffect(showModelSheet) {
+        if (showModelSheet) viewModel.loadChatModels()
     }
 
     // 首次本地生成时申请通知权限（Android 13+，前台服务通知需要）
@@ -283,14 +282,10 @@ fun ChatScreen(
                     if (it.isBlank() || it == ChatViewModel.NEW_CONV_NAME) "新对话" else it
                 },
                 avatarEmoji = agent?.avatarEmoji.orEmpty(),
-                connected = state.connected,
                 onOpenDrawer = onOpenDrawer,
                 onOpenSearch = viewModel::openSearch,
-                onOpenEnginePicker = onOpenEnginePicker,
+                onOpenDetail = { showSessionDetail = true },
                 onNewConversation = onNewConversation,
-                // 模型胶囊：只在智能体会话里显示（云端没有「选模型」这回事）
-                modelLabel = agent?.chatModelId?.substringAfterLast('/').orEmpty(),
-                onOpenModelPicker = { showModelPicker = true },
                 // 标题下那行：区分本机直连 / 服务端 SSE / 云端连接状态
                 statusLabel = when {
                     isHarness -> "服务端 · SSE"
@@ -327,10 +322,6 @@ fun ChatScreen(
                     onEdit = viewModel::startEditMessage,
                     onModify = viewModel::startModifyMessage,
                     onRegenerate = viewModel::regenerateAt,
-                    onRegenerateWithModel = {
-                        viewModel.loadChatModels()
-                        showModelPicker = true
-                    },
                     onContinue = viewModel::continueGeneration,
                     onSelectVersion = viewModel::selectVersion,
                     modifier = Modifier.weight(1f),
@@ -527,18 +518,6 @@ fun ChatScreen(
         }
     }
 
-    // ---------- 多模型重答选择器（本地 AI 消息） ----------
-    if (showModelPicker) {
-        ModelPickerDialog(
-            models = chatModels,
-            onPick = { modelId ->
-                showModelPicker = false
-                viewModel.regenerateWithModel(modelId)
-            },
-            onDismiss = { showModelPicker = false }
-        )
-    }
-
     // ---------- 顶栏模型选择面板（本地，按服务商分组，点选即改默认模型） ----------
     if (showModelSheet) {
         LocalModelSheet(
@@ -587,6 +566,34 @@ fun ChatScreen(
         )
     }
 
+    // ---------- 会话详情（点顶栏标题打开） ----------
+    if (showSessionDetail) {
+        SessionDetailSheet(
+            title = state.currentName.let {
+                if (it.isBlank() || it == ChatViewModel.NEW_CONV_NAME) {
+                    if (notCloud) "新对话" else "LinkZone"
+                } else it
+            },
+            avatarEmoji = agent?.avatarEmoji.orEmpty(),
+            agentName = state.currentAgent?.name
+                ?: if (isHarness) "服务端智能体" else "",
+            modelLabel = agent?.chatModelId?.substringAfterLast('/').orEmpty(),
+            locationLabel = when {
+                isHarness && host?.kind == com.cjhsy.linkzone.core.host.HostKind.Remote -> "远程服务器"
+                isHarness -> "我的账号"
+                isLocal -> "本机"
+                else -> "我的账号"
+            },
+            locationHint = when {
+                isHarness -> (host?.id ?: "").ifBlank { "SSE 直连" }
+                isLocal -> "本地智能体 · 消息不出设备"
+                else -> "云端主会话"
+            },
+            convId = state.currentConvId,
+            onDismiss = { showSessionDetail = false },
+        )
+    }
+
     // 手动压缩结果提示（一次性 Toast）
     val compressNotice by viewModel.manualCompressNotice.collectAsStateWithLifecycle()
     val noticeCtx = LocalContext.current
@@ -599,9 +606,31 @@ fun ChatScreen(
 }
 
 /**
- * 统一顶部栏：汉堡菜单 + 标题区（点击行为随引擎变化）+ 新建对话 + 搜索 + 连接状态。
- * - 云端：居中粗体标题 chip，点击弹出引擎选择器；右侧连接指示点/未连接文案
- * - 本地：智能体头像 + 名称/模型副标题 chip，点击弹出模型选择面板；无连接指示
+ * 统一顶部栏：菜单 + 标题（点开详情）+ 搜索 + 新建。
+ *
+ * ```text
+ *  (≡)  ( 🤖 标题           )  (🔍) (+)
+ *       ( ● 状态            )
+ * ```
+ *
+ * # 与 dsh-go 的对齐
+ *
+ * `chat_header.dart` 的标题胶囊点击是 `onTitleTap → SessionDetailPage`，
+ * 也就是「看这个会话是什么」，不是「换一个会话」。
+ *
+ * 之前这里点标题会弹引擎选择器——那是个错误的前提：**标题回答的是
+ * 「我在跟谁聊」**，点它的自然追问是详情。换位置有专门的入口
+ * （抽屉底部胶囊），不该复用标题。
+ *
+ * # 去掉了什么
+ *
+ * - **模型胶囊**：换模型退回到「设置 → 模型服务」与长按消息的菜单。
+ *   顶栏每多一个可点元素，标题就少一分辨识度。
+ * - **重答（多模型）**：本地会话的「换个模型再答一遍」是低频且容易
+ *   误触的操作，且它和「重新生成」在语义上高度重叠。
+ * - **引擎切换下拉箭头**：标题不再暗示可切换。
+ *
+ * 保留搜索：它是这个 App 既有能力，且比 dsh-go 放进菜单更常用。
  */
 @Composable
 private fun ChatTopBar(
@@ -609,31 +638,16 @@ private fun ChatTopBar(
     cloudTitle: String,
     agentName: String,
     avatarEmoji: String,
-    connected: Boolean,
     onOpenDrawer: () -> Unit,
     onOpenSearch: () -> Unit,
-    /** 点击标题区切换引擎（云端/服务端/本地三选一） */
-    onOpenEnginePicker: () -> Unit,
+    /** 点标题 → 会话详情 */
+    onOpenDetail: () -> Unit,
     /** 右上角新建对话：用当前智能体直接开一条 */
     onNewConversation: () -> Unit,
-    /** 当前模型名（胶囊里显示，空则不显示胶囊） */
-    modelLabel: String = "",
-    /** 点模型胶囊换模型 */
-    onOpenModelPicker: () -> Unit = {},
     /** 标题下那行状态（"生成中" / "已连接" / "本机"） */
     statusLabel: String = "",
     statusOk: Boolean = true,
 ) {
-    // 形态对齐 dsh-go 的 ChatHeader（app/lib/ui/chat/chat_header.dart）：
-    //
-    //   (≡)  ( 标题        )  ( ✦ 模型 ⌄ )  (+)
-    //        ( ● 状态     )
-    //
-    // 差别：
-    //   · dsh-go 的标题胶囊自带状态行；这里照做，但标题仍可点开引擎选择器
-    //   · dsh-go 右侧是模型胶囊 + 新建圆键；这里是模型胶囊 + 搜索 + 新建
-    //     （搜索是这个 App 既有能力，dsh-go 把它放进了菜单）
-    //   · 没有整条色带：背景与页面同色，只在下方压一条极淡的分隔线
     Column {
         Row(
             modifier = Modifier
@@ -643,22 +657,21 @@ private fun ChatTopBar(
                 .padding(start = 6.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 菜单：44dp 圆形热区（dsh-go 的 keySize）
             TopBarKey(onClick = onOpenDrawer) {
                 Icon(Icons.Filled.Menu, contentDescription = "菜单", modifier = Modifier.size(21.dp))
             }
 
             Spacer(Modifier.width(6.dp))
 
-            // 标题胶囊：两行（标题 + 状态），点击切引擎
+            // 标题胶囊：两行（标题 + 状态）。点击看详情，**不**换引擎。
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(22.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f))
-                    .clickable(onClick = onOpenEnginePicker)
-                    .padding(start = 12.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+                    .clickable(onClick = onOpenDetail)
+                    .padding(start = 10.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (isLocal) {
@@ -696,52 +709,10 @@ private fun ChatTopBar(
                         }
                     }
                 }
-                Icon(
-                    imageVector = Icons.Filled.KeyboardArrowDown,
-                    contentDescription = "切换引擎",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-
-            // 模型胶囊（dsh-go 的 ModelChip 位置）：只在智能体会话里出现
-            if (isLocal && modelLabel.isNotBlank()) {
-                Spacer(Modifier.width(6.dp))
-                Row(
-                    modifier = Modifier
-                        .heightIn(min = 36.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
-                        .clickable(onClick = onOpenModelPicker)
-                        .padding(start = 9.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = modelLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                    )
-                    Icon(
-                        imageVector = Icons.Filled.KeyboardArrowDown,
-                        contentDescription = "切换模型",
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
             }
 
             Spacer(Modifier.width(4.dp))
 
-            // 搜索
             TopBarKey(onClick = onOpenSearch) {
                 Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.size(20.dp))
             }
@@ -750,7 +721,7 @@ private fun ChatTopBar(
                 Icon(Icons.Filled.Add, contentDescription = "新建对话", modifier = Modifier.size(21.dp))
             }
         }
-        Divider(
+        HorizontalDivider(
             thickness = 0.5.dp,
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
         )
@@ -827,7 +798,6 @@ private fun MessageList(
     onEdit: (com.cjhsy.linkzone.data.model.MessageItem) -> Unit,
     onModify: (com.cjhsy.linkzone.data.model.MessageItem) -> Unit,
     onRegenerate: (com.cjhsy.linkzone.data.model.MessageItem) -> Unit,
-    onRegenerateWithModel: (com.cjhsy.linkzone.data.model.MessageItem) -> Unit,
     onContinue: () -> Unit = {},
     onSelectVersion: (String, Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -1077,7 +1047,6 @@ private fun MessageList(
                         onEdit = { onEdit(msg) },
                         onModify = { onModify(msg) },
                         onRegenerate = { onRegenerate(msg) },
-                        onRegenerateWithModel = { onRegenerateWithModel(msg) },
                         onContinue = onContinue.takeIf { isLocal && !streaming },
                         userName = userName,
                         userAvatarUrl = userAvatarUrl,
