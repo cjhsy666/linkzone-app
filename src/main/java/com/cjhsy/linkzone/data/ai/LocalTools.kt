@@ -167,6 +167,11 @@ private fun buildAskUserTool(askUser: AskUserBridge): Tool = Tool(
         The user may provide a free-text answer for every question, including single and multi selection questions.
         For multi selection questions, custom text can be combined with selected options.
         The answers will be returned as a JSON object mapping question IDs to the user's responses.
+
+        Use this instead of guessing whenever a required value is missing or ambiguous —
+        file paths, dates, times, phone numbers, contact names, amounts, or which of several
+        items the user meant. Asking once is cheap; acting on an invented value is not.
+        Ask at most a few questions at a time and phrase them concretely.
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
@@ -411,6 +416,12 @@ private fun buildCalendarCreateTool(context: Context): Tool = Tool(
         The device timezone is '${ZoneId.systemDefault()}' (UTC offset ${OffsetDateTime.now().offset});
         times without an explicit offset are interpreted in this timezone.
         Requires the 'Calendar' permission; if it is not granted, an error is returned.
+
+        Resolve relative dates ("tomorrow", "next Friday") against the current local time
+        reported by get_time_info — never against an assumption about today's date.
+        If the requested time is vague ("sometime next week", "晚上"), ask for an exact
+        time instead of choosing one. Creating an event at a guessed time is worse than
+        asking once.
     """.trimIndent().replace("\n", " "),
     needsApproval = { true },
     parameters = {

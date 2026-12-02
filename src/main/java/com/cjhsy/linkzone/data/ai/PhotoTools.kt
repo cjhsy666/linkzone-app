@@ -123,6 +123,10 @@ fun buildPhotoQueryTool(context: Context): Tool = Tool(
         - limit: max images to return (default 3, max 8). Each image is copied and attached — avoid large limits.
         Returns metadata JSON plus the images themselves as attachments.
         Requires gallery permission; if not granted, an error is returned.
+
+        Describe only images this tool actually returned. Do not infer what an image shows
+        from its file name or timestamp, and if the result is empty, say no matching photos
+        were found rather than assuming they exist.
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(

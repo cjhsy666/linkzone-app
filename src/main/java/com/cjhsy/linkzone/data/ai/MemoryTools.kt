@@ -14,7 +14,6 @@ import com.cjhsy.linkzone.ai.core.InputSchema
 import com.cjhsy.linkzone.ai.core.Tool
 import com.cjhsy.linkzone.ai.ui.UIMessagePart
 import com.cjhsy.linkzone.data.model.AssistantMemory
-import java.time.LocalDate
 
 /**
  * memory_tool —— 移植自 RikkaHub MemoryTools。
@@ -31,23 +30,21 @@ fun buildMemoryTools(
     Tool(
         name = "memory_tool",
         description = """
-            The memory tool stores long-term information across conversations.
-            Use `action` to control the operation: `create` (add), `edit` (update), `delete` (remove).
-            - No relevant record: `create` + `content`
-            - Existing relevant record: `edit` + `id` + `content`
-            - Outdated/irrelevant record: `delete` + `id`
-            Memories will automatically appear in the <memories> tag in later conversations.
-            Do not store sensitive information (e.g., ethnicity, religion, sexual orientation, political views, sex life, criminal records).
-            You may store: preferred name, preferences, plans, work-related notes, chat style preferences, first chat time, etc.
-            Do not show memory content directly in the conversation unless the user explicitly asks.
-            Today is ${LocalDate.now()}.
-            Similar memories should be merged; prefer updating existing records.
+            Store long-term information that should persist across conversations.
+            `action` selects the operation:
+            - create: add a new memory, needs `content`
+            - edit:   rewrite an existing memory, needs `id` + `content`
+            - delete: remove an existing memory, needs `id`
 
-            Examples:
-            {"action":"create","content":"User prefers brief replies and is more active on weekends."}
-            {"action":"edit","id":12,"content":"User's preferred name updated to A-Xing, prefers Chinese replies."}
-            {"action":"delete","id":7}
-        """.trimIndent(),
+            Use `id` values that were actually given to you in the <memories> block or by a
+            previous create/edit result. Never invent an id, and never delete or edit a record
+            you have not seen — if you cannot identify it, search the memories first or ask.
+
+            Prefer editing an existing record over creating a near-duplicate.
+            Do not store sensitive attributes (ethnicity, religion, sexual orientation,
+            political views, sex life, criminal records).
+            Do not quote memory content back to the user unless they ask for it.
+    """.trimIndent().replace("\n", " "),
         parameters = {
             InputSchema.Obj(
                 properties = buildJsonObject {

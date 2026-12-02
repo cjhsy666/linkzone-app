@@ -3972,9 +3972,30 @@ class ChatViewModel(
         val clippedIn = if (input.length > TOOL_INPUT_MAX) {
             input.take(TOOL_INPUT_MAX) + "…(已截断)"
         } else input
-        // errorJson 产物视为失败调用（UI 状态标记用）
-        val ok = !outText.trimStart().startsWith("{\"error\"")
-        return Segments.tool(toolCallId, toolName, clippedIn, clippedOut, ok)
+        return Segments.tool(toolCallId, toolName, clippedIn, clippedOut, !isFailureOutput(outText))
+    }
+
+    /**
+     * 工具输出是否为失败。
+     *
+     * 旧实现是 `!outText.trimStart().startsWith("{\"error\"")`，有三个洞：
+     *   1. 序列化结果只要多一个空格（`{ "error"`）就判不出来
+     *   2. `{"success":false,"error":"NO_CLOCK_APP"}` 这种以 success 开头的
+     *      失败结果会被当成成功
+     *   3. 工具自身返回的 `{"error":null,"data":...}` 会被误判为失败
+     *
+     * 现在按结构判断：解析成 JSON 对象后，看 `error` 字段是否**非 null**。
+     * 解析不了就当成功——工具返回纯文本错误（如 `[ERROR] ...`）的情况
+     * 目前只有 read_file 的越界提示，那条本身不改变任何状态。
+     */
+    private fun isFailureOutput(text: String): Boolean {
+        val trimmed = text.trimStart()
+        if (!trimmed.startsWith("{")) return false
+        return runCatching {
+            val obj = json.parseToJsonElement(trimmed).jsonObject
+            val err = obj["error"]
+            err != null && err !is kotlinx.serialization.json.JsonNull
+        }.getOrDefault(false)
     }
 
     /**

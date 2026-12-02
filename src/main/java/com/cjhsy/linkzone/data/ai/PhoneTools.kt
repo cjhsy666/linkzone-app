@@ -358,6 +358,10 @@ internal fun buildLocationTool(context: Context): Tool = Tool(
         Get the device's current location (GPS/network based): latitude, longitude, accuracy,
         optional altitude/speed/bearing, provider and timestamp.
         Requires location permission; if it is not granted, an error is returned.
+
+        If the answer needs "where am I", report the coordinates and accuracy as returned.
+        Never guess a place name from coordinates — this tool returns numbers, not addresses.
+        If the result is an error, tell the user what is missing instead of pretending to know.
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
@@ -396,6 +400,10 @@ internal fun buildContactsQueryTool(context: Context): Tool = Tool(
         Pass an optional keyword (matches name or number substring) and a limit (default 20, max 100).
         Returns contact id, display name, phone numbers with type labels. Read-only.
         Requires READ_CONTACTS permission; if not granted, an error is returned.
+
+        Only report contacts this tool actually returned. If the search is empty, say so —
+        never fill in a plausible name or number from memory, and never reuse a number
+        the user mentioned for a different person.
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
@@ -504,6 +512,10 @@ internal fun buildSmsQueryTool(context: Context): Tool = Tool(
         Parameters: folder (inbox/sent, default inbox), optional keyword (matches message body),
         limit (default 20, max 100). Returns address (sender/recipient number), body, timestamp,
         read state. Requires READ_SMS permission; if not granted, an error is returned.
+
+        Quote message text exactly as returned. Never paraphrase a body, never invent a
+        sender or a verification code, and never guess what a truncated message said.
+        If nothing matches, say there are no matching messages.
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(

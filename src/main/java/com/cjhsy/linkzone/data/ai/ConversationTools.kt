@@ -42,7 +42,11 @@ private fun buildRecentChatsTool(
     loadConversations: suspend () -> List<ConvSummary>
 ): Tool = Tool(
     name = "recent_chats",
-    description = "List the user's most recent conversations. Returns conversation id, title, last message preview, and last updated time. Use to find a conversation to search with conversation_search.",
+    description = """
+        List the user's most recent conversations. Returns conversation id, title, last message preview, and last updated time. Use to find a conversation to search with conversation_search.
+        Use this before asking the user which conversation they mean when the answer is obviously the most recent one.
+        Never invent conversation ids or titles: only return what this tool gives you.
+    """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {

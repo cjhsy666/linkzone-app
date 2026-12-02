@@ -38,12 +38,18 @@ fun buildReminderTools(context: Context): List<Tool> = listOf(
 private fun buildAlarmCreateTool(context: Context): Tool = Tool(
     name = "alarm_create",
     description = """
-        Create a system alarm on the user's device via the stock clock app. The system alarm will ring/vibrate at the given time.
-        - `hour` and `minute` are required (24-hour local time, e.g. hour=8 minute=30 means 08:30).
+        Create a system alarm on the user's device via the stock clock app.
+        - `hour` and `minute` are required (24-hour local time, e.g. hour=8 minute=30 = 08:30).
         - `message` is the alarm label shown by the clock app.
-        - `days` is an optional array of weekdays to repeat: 1=Monday ... 7=Sunday (ISO weekday). Omit for a one-time alarm.
-        - `skip_ui` defaults to true (create silently); set false to open the clock app's create screen for the user to confirm.
-        Returns success plus the resolved time. Alarms belong to the system clock app and cannot be listed or cancelled by this tool afterwards; when the user wants to view/edit/delete them, call alarm_show to open the clock app for the user.
+        - `days` optional weekday list: 1=Monday ... 7=Sunday (ISO). Omit for one-time.
+        - `skip_ui` defaults to true (create silently); false opens the clock app's create screen.
+        Returns success plus the resolved time. Alarms belong to the system clock app and
+        cannot be listed or cancelled by this tool afterwards — use alarm_show to open the
+        clock app when the user wants to view/edit/delete them.
+
+        Use the literal time the user said; never round it to a "nicer" number.
+        If the time is ambiguous ("晚上"), ask which hour instead of choosing one.
+        If that time already passed today, schedule the next occurrence and say so.
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
@@ -118,12 +124,18 @@ private fun buildAlarmCreateTool(context: Context): Tool = Tool(
 private fun buildTimerCreateTool(context: Context): Tool = Tool(
     name = "timer_create",
     description = """
-        Create a countdown timer on the user's device via the stock clock app (e.g. 'remind me in 10 minutes', 'set a 3-minute egg timer').
+        Create a countdown timer on the user's device via the stock clock app
+        (e.g. 'remind me in 10 minutes', 'set a 3-minute egg timer').
         - `duration_seconds` (or `minutes` for convenience) defines the countdown length.
         - `message` is the timer label shown by the clock app.
-        - `skip_ui` defaults to true (create silently); set false to open the clock app's timer screen for the user to confirm.
-        Returns success plus the resolved duration. Timers belong to the system clock app and cannot be listed or cancelled by this tool afterwards; when the user wants to manage them, call alarm_show to open the clock app for the user.
-        For alarms at a specific time of day (e.g. 'wake me at 7:30'), use alarm_create instead.
+        - `skip_ui` defaults to true; set false to open the clock app's timer screen.
+        Returns success plus the resolved duration. Timers belong to the system clock app and
+        cannot be listed or cancelled by this tool afterwards — use alarm_show to open the
+        clock app when the user wants to manage them.
+        For a specific time of day (e.g. 'wake me at 7:30'), use alarm_create instead.
+
+        Use the literal duration asked for. Do not round "90 秒" up to "2 分钟",
+        and do not silently cap a long request — if it exceeds 24h, say so.
     """.trimIndent().replace("\n", " "),
     parameters = {
         InputSchema.Obj(
