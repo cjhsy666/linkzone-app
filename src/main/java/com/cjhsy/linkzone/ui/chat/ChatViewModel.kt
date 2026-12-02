@@ -22,7 +22,6 @@ import com.cjhsy.linkzone.data.repository.CloudChatStore
 import com.cjhsy.linkzone.data.repository.ImportConversation
 import com.cjhsy.linkzone.data.repository.LocalChatStore
 import com.cjhsy.linkzone.data.repository.UserRepository
-import com.cjhsy.linkzone.ai.core.InputSchema
 import com.cjhsy.linkzone.ai.core.MessageRole
 import com.cjhsy.linkzone.ai.core.TokenUsage
 import com.cjhsy.linkzone.ai.core.Tool
@@ -81,19 +80,16 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
-import JsonArray
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
-import JsonObject
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.add
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import java.time.Instant
 import java.time.LocalDateTime
@@ -202,15 +198,7 @@ data class ChatUiState(
     val searching: Boolean = false,
     /** 定位高亮的消息 id（搜索结果点击跳转） */
     val highlightMessageId: String? = null,
-    val error: String? = null,
-    /**
-     * 当前会话的待办清单（模型用 todo_write 维护）。
-     *
-     * 空列表 = 没有清单（不显示进度条）。放在 UI state 而不是单独 Flow：
-     * 它必须和当前会话同时切换，两个数据源分开更新会出现
-     * 「切了会话但还显示上一条清单」的瞬间。
-     */
-    val todos: List<com.cjhsy.linkzone.data.ai.TodoItem> = emptyList(),
+    val error: String? = null
 )
 
 /**
@@ -283,14 +271,6 @@ class ChatViewModel(
 
     /** LLM 功能域偏好（「历史保留工具调用」开关等）：SharedPreferences 同步读写，按需懒加载 */
     private val llmPrefs by lazy { com.cjhsy.linkzone.core.storage.LlmPrefs(appContext, json) }
-
-    /** 待办清单存取（模型用 todo_write 维护，UI 显示进度） */
-    private val todoStore by lazy {
-        com.cjhsy.linkzone.data.ai.TodoStore(
-            com.cjhsy.linkzone.core.storage.LlmPrefs(appContext, json),
-            json,
-        )
-    }
 
     /** 工具权限档位（允许/每次询问/禁止），按工具名持久化 */
     private val toolPermissions by lazy { ToolPermissionStore(appContext) }
@@ -1909,8 +1889,7 @@ class ChatViewModel(
                 ready = true,
                 hasMore = false,
                 generating = false,
-                error = null,
-                todos = todoStore.load(conv.id),
+                error = null
             )
             // 先显本地缓存（秒开），再开 SSE 回放覆盖
             reloadHarnessMessages(conv.id)
@@ -1939,8 +1918,7 @@ class ChatViewModel(
                 ready = true,
                 hasMore = false,
                 generating = false,
-                error = null,
-                todos = todoStore.load(conv.id),
+                error = null
             )
             loadHistory()
             localStore.clearUnread(conv.id)
@@ -1956,8 +1934,7 @@ class ChatViewModel(
             ready = true,
             hasMore = false,
             generating = false,
-            error = null,
-            todos = todoStore.load(conv.id),
+            error = null
         )
         // QQ 式本地为主：缓存有消息则零等待渲染（不转圈），网络回来后静默覆盖
         val cached = cloudStore.loadMessagesPage(conv.id, before = null)
@@ -3526,19 +3503,6 @@ class ChatViewModel(
         searchOptions: com.cjhsy.linkzone.data.search.SearchServiceOptions?,
         memoryAgentId: String,
     ): List<Tool> = buildList {
-            // 待办清单：多步任务时模型用它规划进度，UI 在输入栏上方显示。
-            // 无论是否绑定工作区都提供 —— 它是「任务管理」而不是「文件操作」。
-            addAll(
-                listOf(
-                    buildTodoWriteTool(
-                        onChanged = { todos ->
-                            val convId = _state.value.currentConvId
-                            todoStore.save(convId, todos)
-                            _state.value = _state.value.copy(todos = todos)
-                        },
-                    )
-                )
-            )
             if (agent.enableMemory) {
                 addAll(
                     buildMemoryTools(
@@ -3612,121 +3576,6 @@ class ChatViewModel(
                 )
             }
     }
-
-    /**
-     * `todo_write` 工具：整份替换当前会话的待办清单。
-     *
-     * # 为什么是整份替换而不是增量
-     *
-     * 增量的 action（add/update/remove）需要模型为每一项编一个 id 并记住它，
-     * 而它下一轮就可能记错。整份替换的代价只是多几个 token，换来的是
-     * 「工具状态永远不会和模型以为的不一致」。
-     *
-     * 这也是 dsh-go 的选择：`todo_write` 收的是一个完整的 `todos` 数组。
-     *
-     * # 为什么写在 ChatViewModel 里而不是独立的 Tools 文件
-     *
-     * 它需要读当前会话 id 并直接改 UI state（进度条要立即刷新）。
-     * 放在这里不需要双向回调穿透，也不会因为新增文件的符号可见性问题
-     * 导致整个文件静默编译失败。
-     */
-    private fun buildTodoWriteTool(
-        onChanged: (List<com.cjhsy.linkzone.data.ai.TodoItem>) -> Unit,
-    ): Tool = Tool(
-        name = "todo_write",
-        description = """
-            Maintain the task list for this conversation. Send the FULL list every time; it replaces the previous one.
-
-            Use it when the request spans several steps (investigate, change, verify) or when the user asks for a plan.
-            Skip it for a single-step question — an unnecessary list clutters the UI.
-
-            - Keep each item short (one line, under 30 characters if possible).
-            - Exactly one item may be in_progress at a time. Mark it completed before starting the next.
-            - Update the list as you work instead of writing it once and leaving it stale.
-            - The list is what the person sees as progress, so it must match what you are actually doing.
-        """.trimIndent().replace("\n", " "),
-        parameters = {
-            InputSchema.Obj(
-                properties = buildJsonObject {
-                    put("todos", buildJsonObject {
-                        put("type", "array")
-                        put("description", "The complete task list, in order. Empty array clears it.")
-                        put("items", buildJsonObject {
-                            put("type", "object")
-                            put("properties", buildJsonObject {
-                                put("content", buildJsonObject {
-                                    put("type", "string")
-                                    put("description", "One short line describing the task.")
-                                })
-                                put("status", buildJsonObject {
-                                    put("type", "string")
-                                    put("enum", buildJsonArray {
-                                        com.cjhsy.linkzone.data.ai.TodoItem.STATUSES.forEach { add(it) }
-                                    })
-                                    put(
-                                        "description",
-                                        "pending = not started; in_progress = doing now (at most one); " +
-                                            "completed = done and verified.",
-                                    )
-                                })
-                            })
-                            put("required", buildJsonArray {
-                                add("content")
-                                add("status")
-                            })
-                        })
-                    })
-                },
-                required = listOf("todos"),
-            )
-        },
-        execute = { args ->
-            val arr = args.jsonObject["todos"] as? JsonArray
-                ?: error("todos is required and must be an array")
-
-            val todos = arr.mapNotNull { el ->
-                val o = el as? JsonObject ?: return@mapNotNull null
-                val content = o["content"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                if (content.isBlank()) return@mapNotNull null
-                val raw = o["status"]?.jsonPrimitive?.contentOrNull
-                // 未知状态归 pending 而不是丢弃：模型偶发拼错时，
-                // 保留这一项比让它凭空消失更好（用户能看到这项还没做）。
-                val status = raw?.takeIf { it in com.cjhsy.linkzone.data.ai.TodoItem.STATUSES }
-                    ?: com.cjhsy.linkzone.data.ai.TodoItem.STATUS_PENDING
-                com.cjhsy.linkzone.data.ai.TodoItem(content = content.take(200), status = status)
-            }
-
-            // 多个 in_progress 是模型常见错误；只保留第一个，其余退回 pending。
-            // 静默修正而不是报错：报错会让模型重试，结果通常还是一样。
-            var seenActive = false
-            val normalised = todos.map { t ->
-                if (!t.isActive) t
-                else if (!seenActive) {
-                    seenActive = true
-                    t
-                } else {
-                    t.copy(status = com.cjhsy.linkzone.data.ai.TodoItem.STATUS_PENDING)
-                }
-            }
-
-            onChanged(normalised)
-
-            val done = normalised.count { it.isDone }
-            val active = normalised.firstOrNull { it.isActive }
-            listOf(
-                com.cjhsy.linkzone.ai.ui.UIMessagePart.Text(
-                    buildJsonObject {
-                        put("success", true)
-                        put("total", normalised.size)
-                        put("completed", done)
-                        if (active != null) put("in_progress", active.content)
-                    }.toString()
-                )
-            )
-        },
-    )
-    }
-
 
 
     /** 组装 LLM 请求消息：system（prompt 变量替换）+ 历史上下文（阶梯式截断）+ 提示词注入 */
@@ -4106,7 +3955,7 @@ class ChatViewModel(
 
     private fun errorJson(message: String): String =
         json.encodeToString(
-            JsonObject.serializer(),
+            kotlinx.serialization.json.JsonObject.serializer(),
             buildJsonObject { put("error", message) }
         )
 
@@ -5017,7 +4866,7 @@ class ChatViewModel(
             add(0, modelRef)
         }.take(8)
         recentPrefs.edit()
-            .putString(KEY_RECENT, JsonArray(list.map { kotlinx.serialization.json.JsonPrimitive(it) }).toString())
+            .putString(KEY_RECENT, kotlinx.serialization.json.JsonArray(list.map { kotlinx.serialization.json.JsonPrimitive(it) }).toString())
             .apply()
         _recentModelIds.value = list
     }
