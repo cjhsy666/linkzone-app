@@ -64,14 +64,17 @@ data class TodoItem(
  * 会话删了以后留下一个几十字节的键，无害。真要做清理需要在删会话路径上
  * 挂一个回调，而那条路径已经有足够多的分支（云端/本地/远程）。
  */
-class TodoStore(private val prefs: com.cjhsy.linkzone.core.storage.LlmPrefs) {
+class TodoStore(
+    private val prefs: com.cjhsy.linkzone.core.storage.LlmPrefs,
+    private val json: Json,
+) {
 
     fun load(convId: String): List<TodoItem> {
         if (convId.isBlank()) return emptyList()
         val raw = prefs.getString(key(convId)) ?: return emptyList()
         // 反序列化失败当作没有清单：损坏的 JSON 不该让整个会话打开失败
         return runCatching {
-            Json.decodeFromString(
+            json.decodeFromString(
                 kotlinx.serialization.builtins.ListSerializer(TodoItem.serializer()),
                 raw,
             )
@@ -83,7 +86,7 @@ class TodoStore(private val prefs: com.cjhsy.linkzone.core.storage.LlmPrefs) {
         runCatching {
             prefs.putString(
                 key(convId),
-                Json.encodeToString(
+                json.encodeToString(
                     kotlinx.serialization.builtins.ListSerializer(TodoItem.serializer()),
                     todos,
                 ),

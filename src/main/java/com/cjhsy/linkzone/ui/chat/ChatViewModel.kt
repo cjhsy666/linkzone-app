@@ -282,7 +282,10 @@ class ChatViewModel(
 
     /** 待办清单存取（模型用 todo_write 维护，UI 显示进度） */
     private val todoStore by lazy {
-        com.cjhsy.linkzone.data.ai.TodoStore(com.cjhsy.linkzone.core.storage.LlmPrefs(appContext, json))
+        com.cjhsy.linkzone.data.ai.TodoStore(
+            com.cjhsy.linkzone.core.storage.LlmPrefs(appContext, json),
+            json,
+        )
     }
 
     /** 工具权限档位（允许/每次询问/禁止），按工具名持久化 */
