@@ -81,7 +81,6 @@ internal fun SessionDetailPage(
 ) {
     val turns = remember(messages) { buildTurns(messages) }
     val totalSteps = turns.sumOf { it.steps.size }
-    val fileChanges = 0  // 暂无「改动文件」数据源，显式写 0 而不是猜
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -127,7 +126,10 @@ internal fun SessionDetailPage(
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                // ---------- 三格统计：用时 / 步骤 / 改动文件 ----------
+                // ---------- 两格统计：用时 / 步骤 ----------
+                //
+                // 没有「改动文件」这格：工具调用不记录文件 diff，这个数字恒为 0。
+                // 显示一个永远是 0 的指标，比不显示更像坏了——用户会以为统计失败。
                 item(key = "stats") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -135,7 +137,6 @@ internal fun SessionDetailPage(
                     ) {
                         StatCell("用时", formatDuration(turns.sumOf { it.durationMs }), Modifier.weight(1f))
                         StatCell("步骤", totalSteps.toString(), Modifier.weight(1f))
-                        StatCell("改动文件", fileChanges.toString(), Modifier.weight(1f))
                     }
                 }
 
