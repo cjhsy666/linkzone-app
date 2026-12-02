@@ -121,8 +121,8 @@ fun AppDrawer(
      * 这些入口在后端都会 401，留着只会让用户点了报错。
      */
     guest: Boolean = false,
-    /** 游客态点击「登录」，由导航层跳 LOGIN */
-    onLoginClick: (() -> Unit)? = null,
+    /** 未登录时点云端/远程通道 → 跳登录页 */
+    onLoginClick: () -> Unit = {},
     /**
      * 当前「运行位置」状态文案（英文后缀形式，如「已连接」/「服务端 · SSE」）。
      *

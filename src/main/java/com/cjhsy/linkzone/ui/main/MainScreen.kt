@@ -53,8 +53,8 @@ private data class DrawerChatData(
 fun MainScreen(
     onNavigate: (String) -> Unit,
     onLoggedOut: () -> Unit,
-    /** 游客态时底部资料卡显示「登录」而不是「我的」 */
-    onLoginClick: (() -> Unit)? = null,
+    /** 未登录时点云端/远程通道 → 跳登录页 */
+    onLoginClick: () -> Unit,
     viewModel: MainViewModel = koinViewModel()
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -245,7 +245,7 @@ fun MainScreen(
             },
             onRequestLogin = {
                 showChannelPicker = false
-                onLoginClick?.invoke()
+                onLoginClick()
             },
             onDismiss = { showChannelPicker = false },
         )
@@ -274,7 +274,7 @@ fun MainScreen(
             guest = guest,
             onRequestLogin = {
                 showEnginePicker = false
-                onLoginClick?.invoke()
+                onLoginClick()
             },
             serverAgents = serverAgents,
             currentIsHarness = currentIsHarness,

@@ -40,8 +40,6 @@ object Routes {
     const val LOGIN = "login"
     const val FORGOT = "forgot"
     const val MAIN = "main"
-    /** 游客态主界面：无账号，只用本地智能体（与 MAIN 并列，不复用它的登录副作用） */
-    const val GUEST_MAIN = "guest_main"
     const val PROFILE = "profile"
     const val PROFILE_EDIT = "profile_edit"
     const val WALLET = "wallet"
@@ -101,9 +99,9 @@ fun AppNavHost(
     navController: NavHostController = rememberNavController()
 ) {
     val startDestination = remember {
-        // 有 refresh_token → 登录态主界面；否则进游客主界面（本地智能体可用）。
-        // 登录页不再是启动目的地：它降级为「从设置/侧栏主动进入」的功能页。
-        if (NavDeps.secureStore.isLoggedIn()) Routes.MAIN else Routes.GUEST_MAIN
+        // 只有一个主界面。未登录也进它——本机通道永远可用，
+        // 云端/远程在选择器里点了才要求登录。
+        Routes.MAIN
     }
 
     // 全局页面转场：新页面自右轻推淡入；返回时逆放。时长 260ms。
@@ -153,23 +151,16 @@ fun AppNavHost(
         composable(Routes.MAIN) {
             MainScreen(
                 onNavigate = { route -> navController.navigate(route) },
+                // 登出/会话失效：重建主界面（popUpTo(0) 会销毁当前
+                // NavBackStackEntry，ViewModel 随之重建），于是它重新读到
+                // 「未登录」，落到本机通道。三条路径（登录成功、登出、失效）
+                // 都收敛到这一句，不需要单独的游客路由。
                 onLoggedOut = {
-                    // 登出/会话失效 → 回到游客态而不是登录墙：
-                    // 本地智能体仍然可用，用户不必为了继续用本机功能而重新登录。
-                    navController.navigate(Routes.GUEST_MAIN) {
+                    navController.navigate(Routes.MAIN) {
                         popUpTo(0) { inclusive = true }
                         launchSingleTop = true
                     }
-                }
-            )
-        }
-
-        // 游客主界面：与 MAIN 同一套界面，但 ViewModel 不碰云端。
-        // 登录从抽屉/设置进入 LOGIN，成功后清栈进 MAIN。
-        composable(Routes.GUEST_MAIN) {
-            MainScreen(
-                onNavigate = { route -> navController.navigate(route) },
-                onLoggedOut = { /* 游客态无会话可失效，no-op */ },
+                },
                 onLoginClick = {
                     navController.navigate(Routes.LOGIN) { launchSingleTop = true }
                 }

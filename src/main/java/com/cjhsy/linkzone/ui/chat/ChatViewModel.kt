@@ -384,6 +384,10 @@ class ChatViewModel(
     fun selectHost(host: com.cjhsy.linkzone.core.host.HostRef) {
         val channel = host.channel()
         if (_activeHost.value == channel) return
+        // 未登录时不允许停在需要账号的通道：UI 已经在选择器里拦了一道
+        // （点云端/远程先弹登录），这里是并发/持久化值的兜底——
+        // 例如旧版本存下了 Account 通道，而用户已经登出。
+        if (guestMode.value && channel.requiresAccount) return
         _activeHost.value = channel
         llmPrefs.putString(KEY_ACTIVE_HOST, channel.encode())
         // 清空会话视图但保留通道：抽屉列表由 activeConversations 自动换掉
