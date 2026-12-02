@@ -143,250 +143,250 @@ fun EnginePickerSheet(
             )
 
             if (showCloud) {
-            // ---------- 入口 1：云端对话 ----------
-            // 走 LinkZone 适配器的 IM 管线，消息由框架内的插件/智能体处理。
-            EngineRow(
-                title = "LinkZone 云端对话",
-                subtitle = "唯一云端对话 · 服务端代理",
-                selected = !currentIsLocal && !currentIsHarness,
-                locked = guest,
-                onClick = if (guest) onRequestLogin else onPickCloud,
-                leading = {
-                    EngineIcon {
-                        Icon(
-                            imageVector = Icons.Filled.Cloud,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                // ---------- 入口 1：云端对话 ----------
+                // 走 LinkZone 适配器的 IM 管线，消息由框架内的插件/智能体处理。
+                EngineRow(
+                    title = "LinkZone 云端对话",
+                    subtitle = "唯一云端对话 · 服务端代理",
+                    selected = !currentIsLocal && !currentIsHarness,
+                    locked = guest,
+                    onClick = if (guest) onRequestLogin else onPickCloud,
+                    leading = {
+                        EngineIcon {
+                            Icon(
+                                imageVector = Icons.Filled.Cloud,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                )
+
+            }
+            if (showServerAgents) {
+                // ---------- 入口 2：服务端智能体（harness 直连） ----------
+                //
+                // 与下面的「本地智能体」并列，但性质不同：
+                //   · 本地：API key 在你手机上，消息不出设备
+                //   · 服务端：由框架执行，能调服务端工具/记忆/审批
+                // 所以分成两组而不是塞在一起——用户选之前应该知道数据去了哪。
+                Text(
+                    text = "服务端智能体 · 由框架执行（SSE 直连）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp)
+                )
+                when {
+                    guest -> Text(
+                        text = "登录后可用 · 需要 LinkZone 账号 Token",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
+                    )
+                    serverAgents.isEmpty() -> Text(
+                        text = "没有可用的服务端智能体（需管理员设为公开，或自己创建）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
+                    )
+                    else -> LazyColumn(
+                        modifier = Modifier.heightIn(max = 200.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(serverAgents, key = { it.id }) { agent ->
+                            EngineRow(
+                                title = agent.name.ifBlank { "未命名智能体" },
+                                subtitle = buildString {
+                                    append(agent.model.ifBlank { "默认模型" })
+                                    if (agent.isPublic) append(" · 公开")
+                                    if (agent.ownerId.isNotBlank()) append(" · 我创建的")
+                                },
+                                selected = currentIsHarness && agent.id == currentHarnessAgentId,
+                                onClick = { onPickServer(agent) },
+                                leading = {
+                                    EngineIcon {
+                                        Icon(
+                                            imageVector = Icons.Filled.Cloud,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.tertiary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
-            )
 
-            if (showServerAgents) {
             }
-            // ---------- 入口 2：服务端智能体（harness 直连） ----------
-            //
-            // 与下面的「本地智能体」并列，但性质不同：
-            //   · 本地：API key 在你手机上，消息不出设备
-            //   · 服务端：由框架执行，能调服务端工具/记忆/审批
-            // 所以分成两组而不是塞在一起——用户选之前应该知道数据去了哪。
-            Text(
-                text = "服务端智能体 · 由框架执行（SSE 直连）",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp)
-            )
-            when {
-                guest -> Text(
-                    text = "登录后可用 · 需要 LinkZone 账号 Token",
-                    style = MaterialTheme.typography.bodySmall,
+            if (showRemote) {
+                // ---------- 入口 3：远程服务器（别人的 LinkZone，admin token） ----------
+                //
+                // 与「服务端智能体」并列但独立：那组用你的账号 token 调你的服务器，
+                // 这组用那台的 admin token 调那台。用户心智上它们是两个地方。
+                Text(
+                    text = "远程服务器 · 用管理端 Token",
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
+                    modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp)
                 )
-                serverAgents.isEmpty() -> Text(
-                    text = "没有可用的服务端智能体（需管理员设为公开，或自己创建）",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
-                )
-                else -> LazyColumn(
-                    modifier = Modifier.heightIn(max = 200.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(serverAgents, key = { it.id }) { agent ->
+                if (remoteServers.isEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onManageRemoteServers)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "添加远程服务器",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                } else {
+                    remoteServers.filter { it.enabled }.forEach { server ->
+                        val expanded = server.id == expandedRemoteId
                         EngineRow(
-                            title = agent.name.ifBlank { "未命名智能体" },
-                            subtitle = buildString {
-                                append(agent.model.ifBlank { "默认模型" })
-                                if (agent.isPublic) append(" · 公开")
-                                if (agent.ownerId.isNotBlank()) append(" · 我创建的")
-                            },
-                            selected = currentIsHarness && agent.id == currentHarnessAgentId,
-                            onClick = { onPickServer(agent) },
+                            title = server.name.ifBlank { "未命名服务器" },
+                            subtitle = server.baseUrl,
+                            selected = currentRemoteServerId == server.id,
+                            onClick = { onToggleRemote(server.id) },
                             leading = {
                                 EngineIcon {
                                     Icon(
-                                        imageVector = Icons.Filled.Cloud,
+                                        imageVector = if (expanded) Icons.Filled.KeyboardArrowDown
+                                        else Icons.Filled.ChevronRight,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.tertiary,
+                                        tint = MaterialTheme.colorScheme.secondary,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
                         )
+                        if (expanded) {
+                            if (remoteAgents.isEmpty()) {
+                                Text(
+                                    text = "这台服务器上没有可用智能体（或 token 无效）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 46.dp, top = 2.dp, bottom = 4.dp)
+                                )
+                            } else {
+                                remoteAgents.forEach { agent ->
+                                    Box(Modifier.padding(start = 20.dp)) {
+                                        EngineRow(
+                                            title = agent.name.ifBlank { "未命名智能体" },
+                                            subtitle = agent.model.ifBlank { "默认模型" },
+                                            selected = currentRemoteServerId == server.id &&
+                                                agent.id == currentRemoteAgentId,
+                                            onClick = { onPickRemote(server.id, agent) },
+                                            leading = {
+                                                EngineIcon {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Dns,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.secondary,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    TextButton(onClick = onManageRemoteServers, modifier = Modifier.padding(start = 4.dp)) {
+                        Text("管理远程服务器", style = MaterialTheme.typography.labelSmall)
                     }
                 }
-            }
 
-            if (showRemote) {
             }
-            // ---------- 入口 3：远程服务器（别人的 LinkZone，admin token） ----------
-            //
-            // 与「服务端智能体」并列但独立：那组用你的账号 token 调你的服务器，
-            // 这组用那台的 admin token 调那台。用户心智上它们是两个地方。
-            Text(
-                text = "远程服务器 · 用管理端 Token",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp)
-            )
-            if (remoteServers.isEmpty()) {
+            if (showLocal) {
+                // ---------- 入口 4：本地智能体（无需登录，始终可用） ----------
+                Text(
+                    text = "本地智能体 · 直连 AI 服务商（无需登录）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp)
+                )
+                if (localAgents.isEmpty()) {
+                    Text(
+                        text = "还没有智能体，点下方按钮创建一个吧",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .padding(start = 4.dp, top = 4.dp, bottom = 4.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(localAgents, key = { it.id }) { agent ->
+                            EngineRow(
+                                title = agent.name.ifBlank { "未命名智能体" },
+                                subtitle = agent.chatModelId
+                                    ?.let { com.cjhsy.linkzone.ai.provider.ModelRef.decode(it)?.second ?: it }
+                                    ?.ifBlank { null }
+                                    ?: "默认模型",
+                                selected = currentIsLocal && agent.id == currentAgentId,
+                                onClick = { onPickLocal(agent) },
+                                leading = {
+                                    EngineIcon {
+                                        Text(
+                                            text = agent.avatarEmoji.ifBlank { "🤖" },
+                                            fontSize = 18.sp
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // ---------- 管理入口 ----------
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onManageRemoteServers)
+                        .padding(top = 10.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onManageAgents)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "添加远程服务器",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            } else {
-                remoteServers.filter { it.enabled }.forEach { server ->
-                    val expanded = server.id == expandedRemoteId
-                    EngineRow(
-                        title = server.name.ifBlank { "未命名服务器" },
-                        subtitle = server.baseUrl,
-                        selected = currentRemoteServerId == server.id,
-                        onClick = { onToggleRemote(server.id) },
-                        leading = {
-                            EngineIcon {
-                                Icon(
-                                    imageVector = if (expanded) Icons.Filled.KeyboardArrowDown
-                                    else Icons.Filled.ChevronRight,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    )
-                    if (expanded) {
-                        if (remoteAgents.isEmpty()) {
-                            Text(
-                                text = "这台服务器上没有可用智能体（或 token 无效）",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 46.dp, top = 2.dp, bottom = 4.dp)
-                            )
-                        } else {
-                            remoteAgents.forEach { agent ->
-                                Box(Modifier.padding(start = 20.dp)) {
-                                    EngineRow(
-                                        title = agent.name.ifBlank { "未命名智能体" },
-                                        subtitle = agent.model.ifBlank { "默认模型" },
-                                        selected = currentRemoteServerId == server.id &&
-                                            agent.id == currentRemoteAgentId,
-                                        onClick = { onPickRemote(server.id, agent) },
-                                        leading = {
-                                            EngineIcon {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Dns,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.secondary,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                    )
-                                }
-                            }
-                        }
+                    EngineIcon {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
-                }
-                TextButton(onClick = onManageRemoteServers, modifier = Modifier.padding(start = 4.dp)) {
-                    Text("管理远程服务器", style = MaterialTheme.typography.labelSmall)
-                }
-            }
-
-            if (showLocal) {
-            }
-            // ---------- 入口 4：本地智能体（无需登录，始终可用） ----------
-            Text(
-                text = "本地智能体 · 直连 AI 服务商（无需登录）",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp)
-            )
-            if (localAgents.isEmpty()) {
-                Text(
-                    text = "还没有智能体，点下方按钮创建一个吧",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .padding(start = 4.dp, top = 4.dp, bottom = 4.dp)
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(localAgents, key = { it.id }) { agent ->
-                        EngineRow(
-                            title = agent.name.ifBlank { "未命名智能体" },
-                            subtitle = agent.chatModelId
-                                ?.let { com.cjhsy.linkzone.ai.provider.ModelRef.decode(it)?.second ?: it }
-                                ?.ifBlank { null }
-                                ?: "默认模型",
-                            selected = currentIsLocal && agent.id == currentAgentId,
-                            onClick = { onPickLocal(agent) },
-                            leading = {
-                                EngineIcon {
-                                    Text(
-                                        text = agent.avatarEmoji.ifBlank { "🤖" },
-                                        fontSize = 18.sp
-                                    )
-                                }
-                            }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "新建 / 管理智能体",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "提示词 · 模型 · 记忆 · 联网 · MCP",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-            }
-
-            // ---------- 管理入口 ----------
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onManageAgents)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                EngineIcon {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Column {
-                    Text(
-                        text = "新建 / 管理智能体",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "提示词 · 模型 · 记忆 · 联网 · MCP",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
             }
         }
         }

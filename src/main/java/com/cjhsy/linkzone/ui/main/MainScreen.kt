@@ -173,11 +173,12 @@ fun MainScreen(
                     // 抽屉「+」：从**所有智能体**里挑一个（不限当前通道）。
                     // 用户在这里的意图是「新建一个会话」，位置可以在选择器里一并改。
                     onNewLocalConversation = {
-                        // 抽屉「+」：从**所有智能体**里挑一个（不限当前通道）。
-                        // 用户在这里的意图是「新建一个会话」，位置可以在选择器里一并改。
+                        // 抽屉「+」：选**当前引擎**的智能体，再建会话。
+                        // 用户已经用底部胶囊定好了位置，这里只挑「找谁聊」。
+                        // 要换位置请走底部胶囊，那是另一件事。
                         scope.launch {
                             drawerState.close()
-                            pickerChannelOnly = false
+                            pickerChannelOnly = true
                             showEnginePicker = true
                         }
                     },
@@ -202,19 +203,13 @@ fun MainScreen(
             // 引擎差异在页面内部通过能力参数与插槽收敛，切换会话不再重建整屏
             ChatScreen(
                 onOpenDrawer = { scope.launch { drawerState.open() } },
-                // 两个入口都打开宿主选择器：
-                //   · 点标题 = 看/换当前运行位置
-                //   · 点新建 = 换运行位置后在该位置建会话（选择器里选中的宿主
-                //     若无历史会话会自动留空，输入第一条消息即建）
+                // 点标题 = 换运行位置：选择器显示四个通道的全部选项。
                 onOpenEnginePicker = {
                     pickerChannelOnly = false
                     showEnginePicker = true
                 },
-                // 顶栏「+」= 在当前通道下新建。通道内只有一个智能体时直接建；
-                // 否则弹选择器让用户选（云端通道只有一个主会话，直接打开）。
-                // 顶栏「+」= 用**当前智能体**直接开一个新会话，不弹选择器。
-                // 用户已经在跟这个智能体对话，再加一个会话是最常见的诉求；
-                // 让他从四个通道里再挑一次纯属打断。
+                // 顶栏「+」= 用**当前智能体**直接再开一条会话，不弹选择器。
+                // 用户已经在跟这个智能体对话，「再来一条」不该再问一次找谁。
                 onNewConversation = {
                     scope.launch { chatViewModel.newConversationForCurrentAgent() }
                 },
