@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
@@ -60,7 +61,7 @@ internal fun globToRegex(pattern: String): Regex {
     while (i < pattern.length) {
         val c = pattern[i]
         when {
-            // ** 匹配任意层（含零层）：`**/x` 也能匹配 `x`
+            // 双星号匹配任意层（含零层）：`**` + `/x` 也能匹配 `x`
             c == '*' && i + 1 < pattern.length && pattern[i + 1] == '*' -> {
                 i += 2
                 if (i < pattern.length && pattern[i] == '/') {
@@ -115,14 +116,17 @@ private suspend fun walkFiles(
 /**
  * `workspace_glob`：按路径模式找文件。
  *
- * 例：以双星号开头的 `**` + `/` + `*.kt`（找所有 Kotlin 文件）、
- * `src/main/*.md`、`scripts/*.sh`。
+ * 例：`src/main` 下的 md 文件、`scripts` 下的 sh 文件，
+ * 以及「双星号 + 斜杠 + 扩展名」形式（匹配任意层目录下的同类文件）。
+ *
+ * 注意：本文档注释里不能出现「斜杠 + 星号」相邻，否则 Kotlin 会当成
+ * 嵌套块注释的开始，整段注释一直不闭合。
  */
 fun buildGlobTool(backend: WorkspaceBackend): Tool = Tool(
     name = "workspace_glob",
     description = """
         Find files by path pattern inside the workspace '${backend.name}' (${backend.rootLabel}).
-        Supports ** (any depth), * (within one directory) and ? (single character), e.g. "**/*.kt".
+        Supports ** (any depth), * (within one directory) and ? (single character), e.g. "**" + "/" + "*.kt" (every Kotlin file at any depth).
         Read-only, no approval needed.
         Use this before workspace_read_file when you do not know the exact file name.
         Results are capped at $MAX_RESULTS files; narrow the pattern if it hits the cap.
@@ -132,7 +136,9 @@ fun buildGlobTool(backend: WorkspaceBackend): Tool = Tool(
             properties = buildJsonObject {
                 put("pattern", buildJsonObject {
                     put("type", "string")
-                    put("description", "Glob pattern relative to the workspace root, e.g. \"**/*.kt\".")
+                    put("description", "Glob pattern relative to the workspace root. Example: *.kt for every " +
+                        "Kotlin file in the root, or two stars then a slash then *.ts " +
+                        "for all TypeScript files at any depth.")
                 })
                 put("path", buildJsonObject {
                     put("type", "string")
@@ -206,7 +212,7 @@ fun buildGrepTool(backend: WorkspaceBackend): Tool = Tool(
             ?: error("pattern is required")
         val root = args.stringParam("path")?.trim().orEmpty().ifBlank { "." }
         val glob = args.stringParam("glob")?.trim().orEmpty()
-        val ignoreCase = args["ignore_case"]?.jsonPrimitive?.let {
+        val ignoreCase = args.jsonObject["ignore_case"]?.jsonPrimitive?.let {
             if (it is JsonNull) false else it.content == "true"
         } ?: false
 
