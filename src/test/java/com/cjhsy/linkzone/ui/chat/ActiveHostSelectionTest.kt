@@ -140,10 +140,12 @@ class ActiveHostSelectionTest {
 
     @Test
     fun `guest may only stay on local host`() {
-        // 游客态切到云端/服务端会被服务端 401，且会污染全局 sessionExpired。
+        // 游客切到云端会被服务端 401，且会污染全局 sessionExpired。
+        // 远程不算：它用那台服务器自己的 admin token，未登录也该能用。
         assertFalse(HostRef(HostKind.Local, "writer").requiresAccount)
         assertTrue(HostRef.Cloud.requiresAccount)
         assertTrue(HostRef(HostKind.Account, "linkzone-cs").requiresAccount)
+        assertFalse(HostRef.remote("srv-1", "cs").requiresAccount)
     }
 
     // ---------- 新建会话的宿主 ----------

@@ -118,11 +118,21 @@ data class HostRef(
     val isServer: Boolean
         get() = kind == HostKind.Remote || (kind == HostKind.Account && id != CLOUD_ID)
 
-    /** 是否需要账号凭证（本机不需要；Account 要 user token；Remote 要 admin token） */
-    val requiresAccount: Boolean get() = kind != HostKind.Local
+    /**
+     * 是否需要**本站账号**凭证。
+     *
+     * 本机不需要；Account 需要 user token；**Remote 不需要**——它用的是
+     * 那台服务器自己的 admin token，与你的 LinkZone 账号无关。
+     *
+     * 这个区分影响三处：
+     *   · 未登录时能否切到该通道（远程可以，账号不行）
+     *   · 是否要建 WS 连接（远程走 admin REST/SSE，不碰本站 WS）
+     *   · 选择器里未登录时的文案（远程不该显示「登录后可用」）
+     */
+    val requiresAccount: Boolean get() = kind == HostKind.Account
 
-    /** 是否需要远程服务器配置（只有 Remote） */
-    val requiresServerConfig: Boolean get() = kind == HostKind.Remote
+    /** 是否需要那台服务器的管理端 Token（只有 Remote） */
+    val requiresServerToken: Boolean get() = kind == HostKind.Remote
 
     /**
      * 持久化形式：`Kind:serverId:id`，空段省略。

@@ -218,19 +218,20 @@ class HostRefTest {
     // ---------- 语义谓词 ----------
 
     @Test
-    fun `requires account except local`() {
+    fun `requires account only for account channel`() {
         assertTrue(HostRef.Cloud.requiresAccount)
         assertTrue(HostRef.account("a").requiresAccount)
-        assertTrue(HostRef.remote("s", "a").requiresAccount)
+        // 远程用那台服务器自己的 admin token，与本站账号无关
+        assertFalse(HostRef.remote("s", "a").requiresAccount)
         assertFalse(HostRef.local("a").requiresAccount)
     }
 
     @Test
-    fun `only remote requires server config`() {
-        assertTrue(HostRef.remote("s", "a").requiresServerConfig)
-        assertFalse(HostRef.Cloud.requiresServerConfig)
-        assertFalse(HostRef.account("a").requiresServerConfig)
-        assertFalse(HostRef.local("a").requiresServerConfig)
+    fun `only remote requires server token`() {
+        assertTrue(HostRef.remote("s", "a").requiresServerToken)
+        assertFalse(HostRef.Cloud.requiresServerToken)
+        assertFalse(HostRef.account("a").requiresServerToken)
+        assertFalse(HostRef.local("a").requiresServerToken)
     }
 
     @Test

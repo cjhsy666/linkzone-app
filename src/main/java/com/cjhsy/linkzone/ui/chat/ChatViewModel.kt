@@ -2755,12 +2755,17 @@ class ChatViewModel(
      */
     private fun dispatch(segments: List<MessageSegment>, preview: String): Boolean {
         val s = _state.value
-        // 游客态若当前不是本地会话（normal 情况下不会有），拒绝发送而不是掉进云端分支：
-        // 云端分支会调 socketManager.sendSegments，在无 token 时只会返回 false
+        // 游客态只能发本机与远程：后者用自己的 admin token，不需要本站账号。
+        // 云端/服务端会调 socketManager.sendSegments，无 token 时只会返回 false
         // 并弹「连接已断开」——对游客是误导性的错误文案。
-        if (guestMode.value && !isLocalConvId(s.currentConvId)) {
-            _state.value = s.copy(error = ErrorMessages.GUEST_NO_CLOUD)
-            return false
+        if (guestMode.value) {
+            val host = com.cjhsy.linkzone.core.host.HostRef.of(s.currentConvId)
+            val allowed = isLocalConvId(s.currentConvId) || host?.kind ==
+                com.cjhsy.linkzone.core.host.HostKind.Remote
+            if (!allowed) {
+                _state.value = s.copy(error = ErrorMessages.GUEST_NO_CLOUD)
+                return false
+            }
         }
         // 用户发送新消息：清掉上一轮的 AI 回复建议
         if (s.aiSuggestions.isNotEmpty()) {

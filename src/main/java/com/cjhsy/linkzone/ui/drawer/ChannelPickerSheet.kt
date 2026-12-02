@@ -100,16 +100,8 @@ fun ChannelPickerSheet(
             )
 
             when {
-                guest -> ChannelOption(
-                    icon = Icons.Filled.Dns,
-                    tint = MaterialTheme.colorScheme.secondary,
-                    title = "远程服务器",
-                    desc = "登录后可用",
-                    selected = false,
-                    locked = true,
-                    onClick = onRequestLogin,
-                )
-
+                // 远程不分区登录态：它用的是那台服务器自己的 admin token，
+                // 与本站账号无关。没配置过就直接进配置页。
                 remoteServers.isEmpty() -> ChannelOption(
                     icon = Icons.Filled.Dns,
                     tint = MaterialTheme.colorScheme.secondary,
