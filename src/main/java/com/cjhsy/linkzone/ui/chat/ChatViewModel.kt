@@ -556,7 +556,11 @@ class ChatViewModel(
                 return@launch
             }
             // 当前会话的智能体：本机/服务端/远程都从 target_id 或 convId 推
-            val currentAgent = HostRef.of(s.currentConvId)
+            //
+            // 必须用双参 of：单参版本对本地会话只给 (Local, null)，
+            // 因为本地会话 id 里不含 agentId —— 它在 botId（bot-local-{agentId}）里。
+            // 用单参会让 takeIf 恒失败，于是「点加号永远开第一个智能体的会话」。
+            val currentAgent = HostRef.of(s.currentConvId, s.currentBotId)
                 ?.takeIf { it.id != null }
                 ?: agentsInChannel(_activeHost.value ?: HostRef.LocalChannel).firstOrNull()
 
@@ -1637,12 +1641,15 @@ class ChatViewModel(
     fun createLocalConversation(agent: LlmAgent) {
         viewModelScope.launch {
             val conv = localStore.createConversation(agent)
-            // 新建会话即切到该本地智能体：会话列表随 activeHost 换成它的历史
-            switchHostSilently(
-                com.cjhsy.linkzone.core.host.HostRef(
-                    com.cjhsy.linkzone.core.host.HostKind.Local, agent.id
-                )
-            )
+            // 新建会话后**保持通道级** host（Local, id=null）。
+            //
+            // 之前这里是 HostRef(Local, agent.id)：智能体级 host 会让
+            // activeConversations 的 belongsTo 只放行「这一个智能体」的会话，
+            // 抽屉里其他智能体的历史全部消失，必须手动切一次引擎才回来。
+            //
+            // 用户点「+」的意思是「再开一条」，不是「只看这个智能体」。
+            // 抽屉按智能体分组，本来就要求列表里有多个智能体的会话。
+            switchHostSilently(HostRef.LocalChannel)
             // 预设对话（RikkaHub presetMessages）：新建会话时注入为用户/助手消息
             if (agent.presetMessages.isNotEmpty()) {
                 val baseTs = System.currentTimeMillis() * 1000
@@ -1846,7 +1853,10 @@ class ChatViewModel(
                 // 留空会让 ready 停在 false（输入栏禁用），所以宁可新建。
                 val remaining = conversations.value
                     .filter { it.id != convId }
-                    .filter { com.cjhsy.linkzone.core.host.HostRef.of(it.id)?.belongsTo(_activeHost.value) == true }
+                    // 用与抽屉分组同一个判定（hostOf 是双参版，能从 target_id
+                    // 还原本地会话的 agentId）。单参 HostRef.of(id) 对本地会话
+                    // 只给 (Local, null)，跨智能体的比较会失效。
+                    .filter { ConversationHostGrouping.hostOf(it).belongsTo(_activeHost.value) }
                 val next = remaining.maxByOrNull { it.lastTime }
                 if (next != null) {
                     openConv(next)
