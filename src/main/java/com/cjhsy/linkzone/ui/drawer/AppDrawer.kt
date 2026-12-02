@@ -611,7 +611,7 @@ fun AppDrawer(
             //   远程 → 远程服务器详情
             onChannelDetails = {
                 when {
-                    guest -> onLoginClick?.invoke()
+                    guest -> onLoginClick()
                     activeHost?.isCloud == true ||
                         activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Account ->
                         onNavigate("profile")

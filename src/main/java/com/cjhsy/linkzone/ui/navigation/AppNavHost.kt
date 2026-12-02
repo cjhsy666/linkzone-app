@@ -73,7 +73,9 @@ private const val NAV_ANIM_MS = 260
  * 监听 sessionExpired），游客走那条路必然 401 并被踢回登录页。
  * 两条路由各自组装自己的 ViewModel 依赖，比在一个 ViewModel 里塞两种模式清楚。
  *
- * 登录成功后从 GUEST_MAIN 出发时，popUpTo(0) 清空返回栈再进 MAIN，
+ * 登录成功 / 会话失效时切换目的地并清空返回栈，避免返回到上一状态。三条路径
+ * 都收敛到 navigate(MAIN){ popUpTo(0) }——那会销毁当前 NavBackStackEntry，
+ * MainScreen 的 ViewModel 随之重建并重新读取登录态，因此不需要独立的游客路由。
  * 避免用户按返回键回到游客态。
  */
 
