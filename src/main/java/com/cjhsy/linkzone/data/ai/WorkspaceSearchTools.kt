@@ -115,7 +115,8 @@ private suspend fun walkFiles(
 /**
  * `workspace_glob`：按路径模式找文件。
  *
- * 例：`**/*.kt`、`src/main/*.md`、`scripts/*.sh`
+ * 例：以双星号开头的 `**` + `/` + `*.kt`（找所有 Kotlin 文件）、
+ * `src/main/*.md`、`scripts/*.sh`。
  */
 fun buildGlobTool(backend: WorkspaceBackend): Tool = Tool(
     name = "workspace_glob",
