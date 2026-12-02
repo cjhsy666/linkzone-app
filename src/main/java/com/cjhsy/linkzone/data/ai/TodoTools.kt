@@ -3,9 +3,6 @@ package com.cjhsy.linkzone.data.ai
 import com.cjhsy.linkzone.ai.core.InputSchema
 import com.cjhsy.linkzone.ai.core.Tool
 import com.cjhsy.linkzone.ai.ui.UIMessagePart
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -28,7 +25,6 @@ import kotlinx.serialization.json.put
  * 只区分「做了/没做」的话，模型无法表达「正在做第 3 项」，
  * 用户也就看不出当前卡在哪一步。
  */
-@Serializable
 data class TodoItem(
     val content: String = "",
     val status: String = STATUS_PENDING,
@@ -74,23 +70,31 @@ class TodoStore(
         val raw = prefs.getString(key(convId)) ?: return emptyList()
         // 反序列化失败当作没有清单：损坏的 JSON 不该让整个会话打开失败
         return runCatching {
-            json.decodeFromString(
-                kotlinx.serialization.builtins.ListSerializer(TodoItem.serializer()),
-                raw,
-            )
+            val arr = json.parseToJsonElement(raw).jsonArray
+            arr.mapNotNull { el ->
+                val o = el as? JsonObject ?: return@mapNotNull null
+                val content = o["content"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (content.isBlank()) return@mapNotNull null
+                val status = o["status"]?.jsonPrimitive?.contentOrNull
+                TodoItem(content, status?.takeIf { it in TodoItem.STATUSES } ?: TodoItem.STATUS_PENDING)
+            }
         }.getOrDefault(emptyList())
     }
 
     fun save(convId: String, todos: List<TodoItem>) {
         if (convId.isBlank()) return
         runCatching {
-            prefs.putString(
-                key(convId),
-                json.encodeToString(
-                    kotlinx.serialization.builtins.ListSerializer(TodoItem.serializer()),
-                    todos,
-                ),
-            )
+            // 手写序列化：只有两个字段，不值得为它引入 @Serializable
+            // 的编译期插件依赖（新文件一旦注解缺失会导致整文件静默失效）。
+            val arr = buildJsonArray {
+                todos.forEach { t ->
+                    add(buildJsonObject {
+                        put("content", t.content)
+                        put("status", t.status)
+                    })
+                }
+            }
+            prefs.putString(key(convId), arr.toString())
         }
     }
 
