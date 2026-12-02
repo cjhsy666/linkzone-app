@@ -251,10 +251,13 @@ fun MainScreen(
             localAgents = localAgents,
             // 只显示当前通道：抽屉/顶栏「+」走这条路时，用户已经选定位置了，
             // 再让他从云端/远程里挑一次等于把「切换位置」又做一遍。
-            showCloud = !pickerChannelOnly || activeHostState?.isCloud == true,
+            // 「账号」通道里云端对话与服务端智能体是**并列**的：
+            // 前者是唯一的 IM 主会话，后者是 harness 智能体清单。
+            // 之前按 isCloud 二选一，导致在账号通道里只能看到其中一个。
+            showCloud = !pickerChannelOnly ||
+                activeHostState?.kind == com.cjhsy.linkzone.core.host.HostKind.Account,
             showServerAgents = !pickerChannelOnly ||
-                (activeHostState?.kind == com.cjhsy.linkzone.core.host.HostKind.Account &&
-                    activeHostState?.isCloud != true),
+                activeHostState?.kind == com.cjhsy.linkzone.core.host.HostKind.Account,
             showRemote = !pickerChannelOnly ||
                 activeHostState?.kind == com.cjhsy.linkzone.core.host.HostKind.Remote,
             showLocal = !pickerChannelOnly ||

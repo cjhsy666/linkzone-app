@@ -147,7 +147,7 @@ fun EnginePickerSheet(
                 // 走 LinkZone 适配器的 IM 管线，消息由框架内的插件/智能体处理。
                 EngineRow(
                     title = "LinkZone 云端对话",
-                    subtitle = "唯一云端对话 · 服务端代理",
+                    subtitle = "唯一的 IM 主会话 · 消息由服务端插件处理",
                     selected = !currentIsLocal && !currentIsHarness,
                     locked = guest,
                     onClick = if (guest) onRequestLogin else onPickCloud,
@@ -165,18 +165,20 @@ fun EnginePickerSheet(
 
             }
             if (showServerAgents) {
-                // ---------- 入口 2：服务端智能体（harness 直连） ----------
-                //
-                // 与下面的「本地智能体」并列，但性质不同：
-                //   · 本地：API key 在你手机上，消息不出设备
-                //   · 服务端：由框架执行，能调服务端工具/记忆/审批
-                // 所以分成两组而不是塞在一起——用户选之前应该知道数据去了哪。
-                Text(
-                    text = "服务端智能体 · 由框架执行（SSE 直连）",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp)
-                )
+            // ---------- 入口 2：服务端智能体（harness 直连） ----------
+            //
+            // 与上面的「云端对话」同属账号通道：
+            //   · 云端：唯一的 IM 主会话（消息由框架插件处理）
+            //   · 服务端智能体：harness 内核，每 agent 一个会话空间，
+            //     能调服务端工具/记忆/审批
+            // 两者并列展示——用户在一个通道里就能看到「我在这台服务器上
+            // 能用的一切」，而不用切两次位置。
+            Text(
+                text = "我的智能体 · 由服务器执行（SSE 直连）",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp)
+            )
                 when {
                     guest -> Text(
                         text = "登录后可用 · 需要 LinkZone 账号 Token",
