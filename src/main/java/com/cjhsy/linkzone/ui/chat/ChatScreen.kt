@@ -21,6 +21,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
@@ -255,6 +257,11 @@ fun ChatScreen(
     val isHarness = host?.isServer == true
     val notCloud = isLocal || isHarness
     val agent = state.currentAgent
+
+    // Box 包一层：会话详情是**整页**覆盖，不是弹层。
+    // dsh-go 的 SessionDetailPage 也是整页（顶部返回键 + 大标题 + 分栏），
+    // 因为它承载的信息量（逐轮步骤、耗时）在底部弹层里放不下。
+    Box(Modifier.fillMaxSize()) {
 
     // 明确铺一层主题底色：暗色模式下避免列表边缘/过顶辉光露出白色窗口底
     Surface(
@@ -566,9 +573,15 @@ fun ChatScreen(
         )
     }
 
-    // ---------- 会话详情（点顶栏标题打开） ----------
-    if (showSessionDetail) {
-        SessionDetailSheet(
+    // ---------- 会话详情（整页，点顶栏标题打开） ----------
+    // 进来时滑入、返回时滑出。它盖住整个聊天页，但聊天页不销毁——
+    // 关掉详情立刻回到原滚动位置与输入框内容。
+    AnimatedVisibility(
+        visible = showSessionDetail,
+        enter = slideInHorizontally(tween(260)) { it } + fadeIn(tween(160)),
+        exit = slideOutHorizontally(tween(220)) { it } + fadeOut(tween(140)),
+    ) {
+        SessionDetailPage(
             title = state.currentName.let {
                 if (it.isBlank() || it == ChatViewModel.NEW_CONV_NAME) {
                     if (notCloud) "新对话" else "LinkZone"
@@ -590,9 +603,12 @@ fun ChatScreen(
                 else -> "云端主会话"
             },
             convId = state.currentConvId,
-            onDismiss = { showSessionDetail = false },
+            messages = state.messages,
+            onBack = { showSessionDetail = false },
         )
     }
+
+    }  // Box
 
     // 手动压缩结果提示（一次性 Toast）
     val compressNotice by viewModel.manualCompressNotice.collectAsStateWithLifecycle()
