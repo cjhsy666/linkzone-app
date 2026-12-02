@@ -138,6 +138,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
@@ -150,6 +151,7 @@ import com.cjhsy.linkzone.R
 import com.cjhsy.linkzone.data.model.MessageSegment
 import com.cjhsy.linkzone.di.BASE_URL
 import com.cjhsy.linkzone.ui.components.AutoAIIcon
+import com.cjhsy.linkzone.ui.navigation.Routes
 import com.cjhsy.linkzone.ui.theme.SuccessGreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -192,6 +194,8 @@ fun ChatScreen(
     onNewConversation: () -> Unit,
     onManageAgents: () -> Unit,
     onOpenWorkspace: () -> Unit = {},
+    /** 页面内跳转（目前只有空态的「添加模型服务」用到） */
+    onNavigate: ((String) -> Unit)? = null,
     viewModel: ChatViewModel = koinViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -898,6 +902,10 @@ private fun MessageList(
             agentName = state.currentAgent?.name?.ifBlank { "智能体" } ?: "智能体",
             onSend = onSend,
             enabled = state.ready,
+            // 本机通道下没有任何 chat 模型时，界面上「问我任何问题」是空承诺：
+            // 点建议会立刻报「尚未配置可用模型」。改成显式的配置引导。
+            noModel = isLocal && chatModels.isEmpty(),
+            onSetupModel = { onNavigate?.invoke(Routes.LLM_PROVIDERS) },
             modifier = modifier
         )
         return
@@ -1064,6 +1072,9 @@ private fun EmptyState(
     agentName: String,
     onSend: (String) -> Unit,
     enabled: Boolean,
+    /** 本机通道但没有任何可用 chat 模型：改为配置引导，不显示建议胶囊 */
+    noModel: Boolean = false,
+    onSetupModel: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     // 首次进入空会话：整体轻微上浮淡入
@@ -1113,26 +1124,52 @@ private fun EmptyState(
                 )
             }
             Spacer(Modifier.height(8.dp))
-            Text(
-                text = "问我任何问题，或从下面开始",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(28.dp))
-            val suggestions = if (isLocal) LOCAL_SUGGESTIONS else SUGGESTIONS
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(suggestions, key = { it }) { suggestion ->
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.clickable(enabled = enabled) { onSend(suggestion) }
-                    ) {
-                        Text(
-                            text = suggestion,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                        )
+            if (noModel) {
+                // 没配模型时不能显示「问我任何问题」——点了必然报错。
+                Text(
+                    text = "还没有可用的模型，先添加一个模型服务",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(20.dp))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable { onSetupModel?.invoke() }
+                ) {
+                    Text(
+                        text = "添加模型服务",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                    )
+                }
+            } else {
+                Text(
+                    text = "问我任何问题，或从下面开始",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(28.dp))
+                val suggestions = if (isLocal) LOCAL_SUGGESTIONS else SUGGESTIONS
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(suggestions, key = { it }) { suggestion ->
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.clickable(enabled = enabled) { onSend(suggestion) }
+                        ) {
+                            Text(
+                                text = suggestion,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
                     }
                 }
             }

@@ -225,6 +225,7 @@ fun MainScreen(
                 },
                 onManageAgents = { onNavigate("llm_hub") },
                 onOpenWorkspace = { onNavigate("llm_workspace") },
+                onNavigate = onNavigate,
                 viewModel = chatViewModel
             )
         }

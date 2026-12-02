@@ -403,13 +403,31 @@ class ChatViewModel(
             when {
                 recent != null -> openConv(recent)
                 channel.isCloud -> openMainConversation()
-                // 非云端且没历史会话：开一个空的。
-                // 不建的话 ready 停在 false（上面刚把 state 重置成 ChatUiState），
-                // 输入栏禁用，用户以为切过去就坏了。
-                else -> {
-                    val agent = agentsInChannel(channel).firstOrNull()
-                    if (agent != null) createConversationFor(agent)
+            // 非云端且没历史会话：开一个空的。
+            // 不建的话 ready 停在 false（上面刚把 state 重置成 ChatUiState），
+            // 输入栏禁用，用户以为切过去就坏了。
+            else -> {
+                val agent = agentsInChannel(channel).firstOrNull()
+                if (agent != null) {
+                    createConversationFor(agent)
+                } else {
+                    // 该通道下没有可用智能体（远程 0 台 / 账号未拉取到）。
+                    // 建不出来就显式留一个可读的状态，而不是让界面停在
+                    // 「能点但点了没反应」的 ready=false：
+                    // 把 ready 置上，输入栏可用，发送时由各路径给出具体原因。
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        ready = true,
+                        error = when (channel?.kind) {
+                            com.cjhsy.linkzone.core.host.HostKind.Remote ->
+                                "还没有可用的远程服务器，请先在设置里添加"
+                            com.cjhsy.linkzone.core.host.HostKind.Account ->
+                                "没有可用的服务端智能体"
+                            else -> null
+                        },
+                    )
                 }
+            }
             }
         }
     }

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PushPin
@@ -465,9 +466,17 @@ fun AppDrawer(
 
         // 删除会话确认框
         pendingDelete?.let { conv ->
+            val isCloudConv = ConversationHostGrouping.hostOf(conv).isCloud
             LzConfirmDialog(
                 title = "删除会话",
-                message = "确定删除「${conv.name.ifBlank { "新对话" }}」吗？会话内的消息将一并删除。",
+                message = if (isCloudConv) {
+                    // 云端是单例：删掉后下次进入会重新建一个空会话，
+                    // 用户不知道的话会以为「删了又回来了」。
+                    "确定删除「${conv.name.ifBlank { "LinkZone 对话" }}」及其全部消息吗？" +
+                        "云端对话只有一个，删除后下次进入会自动重建一个空会话。"
+                } else {
+                    "确定删除「${conv.name.ifBlank { "新对话" }}」吗？会话内的消息将一并删除。"
+                },
                 confirmText = "删除",
                 danger = true,
                 onConfirm = {
@@ -1066,8 +1075,10 @@ private fun ConversationDrawerItem(
                 onClick = onPin
             )
             if (isMainConv) {
-                // 云端单例：只能清空，不能删除（删了下次进来自动重建，
-                // 用户会以为"删除没生效"）。清空保留会话与入口。
+                // 云端单例：清空与删除都提供，但用意不同——
+                //   · 清空：消息没了，会话与入口保留（常用）
+                //   · 删除：会话本身消失，下次进来自动重建（想重置时用）
+                // 两者分开列，标题写清差异，避免用户点错后以为「删除没生效」。
                 DropdownMenuItem(
                     text = { Text("清空聊天记录", color = MaterialTheme.colorScheme.error) },
                     leadingIcon = {
@@ -1079,6 +1090,18 @@ private fun ConversationDrawerItem(
                         )
                     },
                     onClick = onClear
+                )
+                DropdownMenuItem(
+                    text = { Text("删除会话", color = MaterialTheme.colorScheme.error) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteForever,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    },
+                    onClick = onDelete
                 )
             } else {
                 DropdownMenuItem(
