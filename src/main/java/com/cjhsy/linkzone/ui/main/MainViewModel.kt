@@ -23,7 +23,8 @@ class MainViewModel(
     private val authRepository: AuthRepository,
     private val tokenHolder: TokenHolder,
     private val socketManager: ChatSocketManager,
-    private val secureStore: com.cjhsy.linkzone.core.storage.SecureStore
+    private val secureStore: com.cjhsy.linkzone.core.storage.SecureStore,
+    private val cloudChatStore: com.cjhsy.linkzone.data.repository.CloudChatStore
 ) : ViewModel() {
 
     private val _profile = MutableStateFlow<UserProfile?>(null)
@@ -68,6 +69,9 @@ class MainViewModel(
                 if (expired) {
                     authRepository.clearSession()
                     userRepository.clear()
+                    // 会话失效 = 无法确认这份缓存属于谁，直接丢弃。
+                    // 权威副本在服务端，重新登录会整批拉回。
+                    cloudChatStore.clearAll()
                     _profile.value = null
                     _loggedOut.value = true
                 }
@@ -85,6 +89,9 @@ class MainViewModel(
         viewModelScope.launch {
             authRepository.logout()
             userRepository.clear()
+            // 主动登出也清缓存：下一个登录的可能不是同一个人。
+            // 同一个人再登录时，服务端会整批拉回——缓存本来就是可重建的。
+            cloudChatStore.clearAll()
             _loggedOut.value = true
         }
     }

@@ -44,6 +44,18 @@ class CloudChatStore(
         if (keepIds.isEmpty()) dao.clearConversations() else dao.pruneConversations(keepIds)
     }
 
+    /** 清空整份云端缓存（会话 + 消息）。
+     *
+     * 调用时机：登出、或检测到换账号。云端数据的权威副本在服务端，
+     * 清掉之后重新登录会整批拉回，不会丢东西——
+     * 这正是「云端存云端、本地只是缓存」的含义：缓存必须可随时丢弃，
+     * 否则它就成了第二份真相，换账号时必然串台。
+     */
+    suspend fun clearAll() {
+        dao.clearConversations()
+        dao.clearAllMessages()
+    }
+
     /** 刷新最近消息预览/时间（WS 收到消息时同步进缓存） */
     suspend fun touch(convId: String, lastMsg: String, lastTime: Long) {
         dao.touchConversation(convId, lastMsg, lastTime)

@@ -67,6 +67,9 @@ interface CloudChatDao {
     @Query("DELETE FROM cloud_conversation")
     suspend fun clearConversations()
 
+    @Query("DELETE FROM cloud_message")
+    suspend fun clearAllMessages()
+
     @Query("UPDATE cloud_conversation SET lastMsg = :lastMsg, lastTime = :lastTime WHERE id = :convId")
     suspend fun touchConversation(convId: String, lastMsg: String, lastTime: Long)
 

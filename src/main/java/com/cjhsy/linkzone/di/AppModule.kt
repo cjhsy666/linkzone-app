@@ -284,7 +284,7 @@ val appModule = module {
     viewModel { WalletViewModel(get()) }
     viewModel { SignInViewModel(get()) }
     viewModel { NotificationViewModel(get()) }
-    viewModel { MainViewModel(get(), get(), get(), get(), get()) }
+    viewModel { MainViewModel(get(), get(), get(), get(), get(), get()) }
     viewModel { ChatViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), androidContext()) }
     viewModel { LlmProviderViewModel(get(), get()) }
     viewModel { LlmAgentViewModel(get(), get()) }
