@@ -1,0 +1,127 @@
+package com.cjhsy.linkzone.ai.exec
+
+import com.cjhsy.linkzone.ai.core.TokenUsage
+import com.cjhsy.linkzone.ai.ui.UIMessage
+import com.cjhsy.linkzone.ai.ui.UIMessagePart
+
+/**
+ * 一次生成过程中对外发出的事件。
+ *
+ * # 为什么需要它
+ *
+ * 生成循环原先直接读写 [ChatUiState]（`_state.value = ...` 共 14 处），
+ * 于是它只能服务于「当前打开的那一个会话」：同时跑两份就会互相覆盖。
+ *
+ * 事件是**执行层与 UI 层之间唯一的契约**：
+ * - 执行层只 `emit`，不知道谁在听
+ * - UI 层拿到事件自己决定怎么写状态
+ * - 子代理可以收集同一批事件，只取最后结果
+ *
+ * # 与 dsh-go 的对应
+ *
+ * dsh-go 的引擎是独立进程，事件走 HTTP+WS（`$events` 流）。
+ * 这里把「进程边界」换成「接口边界」，其余语义一致：
+ * 每个世代先发 [Started]，结束时必有一个 [Finished] 或 [Failed]，
+ * 中间的 [TextDelta] 等可能为零到多个。
+ *
+ * # 为什么不用 StreamChunk
+ *
+ * [com.cjhsy.linkzone.ai.ui.StreamChunk] 是**单个 provider 的原始增量**，
+ * 而这里要表达的是**整轮执行**的进度：工具执行、多步循环、用量、中止原因。
+ * 两者是不同层级，StreamChunk 在引擎内部被消费掉。
+ */
+sealed interface ExecutionEvent {
+
+    /**
+     * 本次执行开始。承载 UI 需要立刻知道的东西：
+     * 助手消息 id（用来在气泡列表里定位）、续写模式的基准文本等。
+     */
+    data class Started(
+        val convId: String,
+        val botMessageId: String,
+    ) : ExecutionEvent
+
+    /** 正文增量（已聚合的全文，不是 delta）。 */
+    data class TextUpdate(val text: String) : ExecutionEvent
+
+    /** 思考过程增量（已聚合的全文）。 */
+    data class ThinkingUpdate(val thinking: String) : ExecutionEvent
+
+    /** 联网搜索来源（按 url 去重后累积）。 */
+    data class Sources(val sources: List<SourceRef>) : ExecutionEvent
+
+    /** 即将调用工具（UI 显示「⚙ 正在调用 xxx」）。 */
+    data class ToolsPending(val toolNames: List<String>) : ExecutionEvent
+
+    /** 工具执行完毕，回填了输出。 */
+    data class ToolsExecuted(
+        val calls: List<UIMessagePart.Tool>,
+        /** 本轮产生的图片 url（image_generate 等） */
+        val imageUrls: List<String> = emptyList(),
+    ) : ExecutionEvent
+
+    /** 单步用量（多步工具循环里每步一条）。 */
+    data class Usage(
+        val modelId: String,
+        val promptTokens: Long,
+        val completionTokens: Long,
+        val durationMs: Long,
+    ) : ExecutionEvent
+
+    /** 正常结束。 */
+    data class Finished(
+        /**
+         * 中止原因：null = 正常完成。
+         * 非 null 时 UI 要显示提示（步数超限 / 生成失败等）。
+         */
+        val notice: String? = null,
+        /** 被用户主动中断 */
+        val interrupted: Boolean = false,
+    ) : ExecutionEvent
+
+    /** 异常结束（异常已被捕获，调用方不需要再 try/catch）。 */
+    data class Failed(val message: String) : ExecutionEvent
+
+    /** 搜索来源的轻量表示（避免把 UIMessageAnnotation 泄漏到 UI 层）。 */
+    data class SourceRef(val url: String, val title: String)
+}
+
+/**
+ * 事件收集器的极简封装。
+ *
+ * 用函数类型而不是 `Flow`：执行层是挂起函数，不需要背压与多订阅者，
+ * 传一个 lambda 最直接，也让「子代理只取最后结果」的实现变成累加变量。
+ */
+typealias EventSink = suspend (ExecutionEvent) -> Unit
+
+/**
+ * 执行层的最终产出。
+ *
+ * 为什么事件之外还要返回值：事件是**过程**（用于实时渲染），
+ * 这个对象是**结果**（用于落库）。两者不能互相替代——
+ * UI 可能因为节流漏掉若干 TextUpdate，但落库必须拿到完整文本。
+ */
+data class ExecutionResult(
+    /** 最终正文（含续写模式的已有部分） */
+    val text: String,
+    /** 最终思考过程 */
+    val thinking: String,
+    /** 已执行的工具调用（按执行顺序） */
+    val executedTools: List<UIMessagePart.Tool>,
+    /** 生成的图片 url */
+    val imageUrls: List<String>,
+    /** 搜索来源 */
+    val sources: List<ExecutionEvent.SourceRef>,
+    /** 思考耗时（毫秒），0 = 未记录 */
+    val thinkingMs: Long,
+    /** 是否被用户中断 */
+    val interrupted: Boolean,
+    /** 中止原因（正常完成为 null） */
+    val notice: String?,
+    /** 步骤数（工具循环轮次） */
+    val steps: Int,
+    /** 累计用量 */
+    val usage: TokenUsage,
+    /** 最终的完整消息列表（含工具结果），供调用方落库 */
+    val messages: List<UIMessage>,
+)
