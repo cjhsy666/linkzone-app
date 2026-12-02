@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import com.cjhsy.linkzone.ui.theme.SuccessGreen
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.SmartToy
@@ -139,6 +140,13 @@ fun AppDrawer(
     onRenameConversation: (String, String) -> Unit = { _, _ -> },
     /** 清空云端主会话的聊天记录（云端宿主下会话行长按菜单） */
     onClearMainConversation: () -> Unit = {},
+    /**
+     * 打开云端主会话（「我的账号」通道顶部的固定卡）。
+     *
+     * 与普通会话行的区别：云端是单例，永远只有一条，且入口要常驻——
+     * 用户不必在时间轴里找「LinkZone 对话」，切到账号通道就看得见。
+     */
+    onOpenMainConversation: () -> Unit = {},
     /** 搜索框后「+」按钮：新建本地智能体对话（弹智能体选择器） */
     onNewLocalConversation: () -> Unit = {},
     /** 「导入」按钮：导入 DeepSeek 聊天记录（JSON / ZIP） */
@@ -181,10 +189,16 @@ fun AppDrawer(
     // 的成因（harness- 前缀被 local-conv- 的条件排除）。
     //
     // 云端会话也不再排除：它只是 Account 宿主下的一条普通会话，
-    // 由时间轴分组正常展示（原先给它单独一张固定卡，与「只显示当前宿主」冲突）。
+    // 云端主会话：账号通道内固定在列表上方（列表其余项是 harness 智能体会话）
+    val mainConv = remember(conversations) {
+        conversations.firstOrNull { ConversationHostGrouping.hostOf(it).isCloud }
+    }
+    // 列表可见会话：先按搜索词过滤，再按活动状态筛选（见下方 listable）。
+    // 云端会话从列表里剔除——它由上方固定卡独占，否则会出现两次。
     val searched = remember(searchQuery, conversations) {
-        if (searchQuery.isBlank()) conversations
-        else conversations.filter { it.name.contains(searchQuery, ignoreCase = true) }
+        val withoutMain = conversations.filter { !ConversationHostGrouping.hostOf(it).isCloud }
+        if (searchQuery.isBlank()) withoutMain
+        else withoutMain.filter { it.name.contains(searchQuery, ignoreCase = true) }
     }
     val listable = remember(searched, activities, filter) {
         com.cjhsy.linkzone.core.host.ConvActivityState.filter(searched, activities, filter)
@@ -337,9 +351,25 @@ fun AppDrawer(
         // 抽屉里仍常驻一条**不属于当前宿主**的会话，与
         // 「列表只显示当前宿主」（dsh-go 的模型）直接冲突。
         //
-        // 现在云端会话就在「我的账号」宿主的列表里（时间轴分组内）。
-        // 「清空聊天记录」也随之变成该会话行的长按菜单项（见 ConversationItemMenu）。
-        // 切到云端：点下方「运行位置」栏 → 选「我的账号」。
+        // ---------- 云端对话固定卡（仅「我的账号」通道） ----------
+        //
+        // 账号通道 = 云端对话 + 服务端智能体。云端只有一个主会话，
+        // 把它固定在列表上方，用户切到这个通道就看得见，不必在时间轴里找。
+        //
+        // 只在账号通道显示：本机/远程通道下它不属于当前宿主，
+        // 常驻会违反「列表只显示当前位置」。
+        if (activeHost?.kind == com.cjhsy.linkzone.core.host.HostKind.Account) {
+            Box(Modifier.padding(horizontal = 12.dp)) {
+                LinkZoneMainCard(
+                    selected = mainConv != null && mainConv.id == currentConvId,
+                    onClick = {
+                        if (mainConv != null) onSwitchConversation(mainConv.id)
+                        else onOpenMainConversation()
+                    },
+                    onLongClick = { pendingClearMain = true }
+                )
+            }
+        }
 
         SectionLabel(if (searchQuery.isBlank()) "会话" else "搜索结果") {
             if (searchQuery.isBlank()) {
@@ -1123,6 +1153,67 @@ private fun ConversationDrawerItem(
                     onClick = onDelete
                 )
             }
+        }
+    }
+}
+/**
+ * 「我的账号」通道顶部的云端对话固定卡。
+ *
+ * 为什么是固定卡而不是普通会话行：云端只有一个主会话，它是这个通道的
+ * **入口**而不只是众多会话之一。放进时间轴会被「今天/7天前」的分组冲散，
+ * 用户还得找。
+ *
+ * 与普通会话行的差异：
+ *  · 不可删除（单例，删了下次进来自动重建 → 用户会以为删除没生效）
+ *  · 长按只有「清空聊天记录」
+ */
+@Composable
+private fun LinkZoneMainCard(
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                else Color.Transparent
+            )
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.AutoAwesome,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text(
+                text = "LinkZone 对话",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(1.dp))
+            Text(
+                text = "云端主会话 · 长按可清空",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+            )
         }
     }
 }

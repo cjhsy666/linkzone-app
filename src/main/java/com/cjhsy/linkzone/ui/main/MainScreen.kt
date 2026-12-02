@@ -170,6 +170,10 @@ fun MainScreen(
                     onClearMainConversation = {
                         chatViewModel.clearMainConversation()
                     },
+                    onOpenMainConversation = {
+                        closeDrawer()
+                        chatViewModel.openMainConversation()
+                    },
                     // 抽屉「+」：从**所有智能体**里挑一个（不限当前通道）。
                     // 用户在这里的意图是「新建一个会话」，位置可以在选择器里一并改。
                     onNewLocalConversation = {
