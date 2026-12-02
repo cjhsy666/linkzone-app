@@ -41,6 +41,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import com.cjhsy.linkzone.data.model.MessageItem
 import com.cjhsy.linkzone.data.model.MessageSegment
 
@@ -81,6 +84,19 @@ internal fun SessionDetailPage(
 ) {
     val turns = remember(messages) { buildTurns(messages) }
     val totalSteps = turns.sumOf { it.steps.size }
+    // 改动文件：成功的编辑类调用按路径去重。
+    //
+    // 与 dsh-go 的 sessionChangesOf（turn_summary.dart:282）同算法：
+    // 只看工具名与入参路径，不看工具输出。
+    // 失败的调用不算——它没改到文件。
+    val changedFiles = remember(turns) {
+        turns.asSequence()
+            .flatMap { it.steps.asSequence() }
+            .filter { it.kind == Step.Kind.Tool && it.ok && it.path != null }
+            .mapNotNull { it.path }
+            .distinct()
+            .count()
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -126,10 +142,7 @@ internal fun SessionDetailPage(
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                // ---------- 两格统计：用时 / 步骤 ----------
-                //
-                // 没有「改动文件」这格：工具调用不记录文件 diff，这个数字恒为 0。
-                // 显示一个永远是 0 的指标，比不显示更像坏了——用户会以为统计失败。
+                // ---------- 三格统计：用时 / 步骤 / 改动文件 ----------
                 item(key = "stats") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -137,6 +150,7 @@ internal fun SessionDetailPage(
                     ) {
                         StatCell("用时", formatDuration(turns.sumOf { it.durationMs }), Modifier.weight(1f))
                         StatCell("步骤", totalSteps.toString(), Modifier.weight(1f))
+                        StatCell("改动文件", changedFiles.toString(), Modifier.weight(1f))
                     }
                 }
 
@@ -199,9 +213,12 @@ private data class Step(
     val detail: String,
     val durationMs: Long,
     val ok: Boolean,
+    /** 该次调用的目标文件路径（仅编辑类工具，已归一化）；null = 不涉及文件 */
+    val path: String? = null,
 ) {
     enum class Kind { Thinking, Tool }
 }
+
 
 /**
  * 把消息流切成「轮」。
@@ -249,6 +266,63 @@ private fun buildTurns(messages: List<MessageItem>): List<Turn> {
     return out
 }
 
+/**
+ * 编辑类工具：这些调用会改文件。
+ *
+ * 与 dsh-go 的 `toolKindOf()`（app/lib/ui/chat/turn_summary.dart:16）同一个思路：
+ * **按工具名分类**，而不是去解析工具输出。
+ *
+ * 只收 workspace 的两个文件工具。`workspace_shell` 不列：它能跑
+ * `sed -i` / `git checkout`，但它自己也不知道动了哪些文件，
+ * dsh-go 对 shell 的处理同样是把「已知内容」清空而不是算作改动。
+ */
+private val EDIT_TOOLS = setOf(
+    "workspace_write_file",
+    "workspace_edit_file",
+)
+
+/**
+ * 工具名是否可能改文件。
+ *
+ * 精确集合优先（本项目自己的 workspace_*），再放宽到常见命名：
+ * MCP 文件系统工具常叫 `filesystem_write_file` / `fs_edit`，
+ * 统一写成 `isEditToolName` 而不是到处 `contains`。
+ */
+private fun isEditToolName(name: String): Boolean =
+    name in EDIT_TOOLS ||
+        name.endsWith("_write_file") ||
+        name.endsWith("_edit_file") ||
+        name.endsWith("_write") ||
+        name.endsWith("_edit") ||
+        name == "write" ||
+        name == "edit"
+
+/**
+ * 从工具入参 JSON 里取目标文件路径。
+ *
+ * 兼容 `path` 与 `file_path` 两种命名——dsh-go 的
+ * `ToolView.path` 就是 `arg('file_path') ?? arg('path')`
+ * （app/lib/ui/chat/tool_view.dart:202）。
+ *
+ * 入参可能因截断（`TOOL_INPUT_MAX`）而不是合法 JSON，解析失败即视为无路径。
+ */
+private fun pathOfInput(rawInput: String): String? {
+    val obj = runCatching {
+        kotlinx.serialization.json.Json.parseToJsonElement(rawInput)
+            .jsonObject
+    }.getOrNull() ?: return null
+    val raw = listOf("path", "file_path", "filePath").firstNotNullOfOrNull { key ->
+        // 用 runCatching 包住 jsonPrimitive：它在元素不是原始类型
+        // （例如模型把 path 传成了对象）时会抛异常。
+        runCatching { obj[key]?.jsonPrimitive?.contentOrNull }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+    } ?: return null
+    // 归一化：去掉 ./ 前缀与重复斜杠，保证 `./a/b.md` 与 `a/b.md` 算同一个文件
+    var p = raw.trim()
+    while (p.startsWith("./")) p = p.substring(2)
+    return p.replace("//", "/").ifBlank { null }
+}
+
 /** 从一条助手消息里抽出可展示的步骤（思考 / 工具） */
 private fun toSteps(m: MessageItem): List<Step> = buildList {
     m.segments.orEmpty().forEach { seg ->
@@ -269,14 +343,17 @@ private fun toSteps(m: MessageItem): List<Step> = buildList {
             }
             "tool" -> {
                 val name = seg.get("name").ifBlank { "工具" }
-                val input = seg.get("input").replace('\n', ' ').trim()
+                // detail 用压平后的文本；path 必须用原始入参解析，
+                // 压平会破坏 JSON 结构（引号内的换行被替换掉）。
+                val flatInput = seg.get("input").replace('\n', ' ').trim()
                 add(
                     Step(
                         kind = Step.Kind.Tool,
                         label = name,
-                        detail = input.take(120),
+                        detail = flatInput.take(120),
                         durationMs = 0L,
                         ok = seg.getBool("ok"),
+                        path = if (isEditToolName(name)) pathOfInput(seg.get("input")) else null,
                     )
                 )
             }
