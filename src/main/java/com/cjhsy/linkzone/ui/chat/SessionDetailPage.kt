@@ -81,9 +81,20 @@ internal fun SessionDetailPage(
     convId: String,
     messages: List<MessageItem>,
     onBack: () -> Unit,
+    /** 智能体的上下文条数上限（0 = 不限制）；只用于显示，不参与计算 */
+    contextLimit: Int = 0,
+    /** 本会话是否已产生过上下文检查点（压缩过） */
+    compressed: Boolean = false,
 ) {
     val turns = remember(messages) { buildTurns(messages) }
     val totalSteps = turns.sumOf { it.steps.size }
+    // 上下文构成：全部从 segments 数出来，不读新接口
+    val toolCalls = remember(messages) {
+        messages.sumOf { m -> m.segments.orEmpty().count { it.type == "tool" } }
+    }
+    val thinkingBlocks = remember(messages) {
+        messages.sumOf { m -> m.segments.orEmpty().count { it.type == "thinking" } }
+    }
     // 改动文件：成功的编辑类调用按路径去重。
     //
     // 与 dsh-go 的 sessionChangesOf（turn_summary.dart:282）同算法：
@@ -168,6 +179,40 @@ internal fun SessionDetailPage(
                         )
                         Spacer(Modifier.height(10.dp))
                         DetailRow("会话 ID", convId, mono = true)
+                    }
+                }
+
+                // ---------- 上下文（这一轮实际喂给模型的东西有多少） ----------
+                //
+                // 只报可数的量，不报 token：模型配置里没有上下文窗口长度字段，
+                // 硬算一个百分比等于编造。消息条数、工具调用数、思考块数这些
+                // 都是本地能精确统计的，也正好是用户「这次怎么这么慢/贵」的
+                // 三个直接来源。
+                item(key = "context") {
+                    Column {
+                        Spacer(Modifier.height(20.dp))
+                        Text(
+                            text = "上下文",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        DetailRow("消息", "${messages.count { !it.recalled }} 条")
+                        Spacer(Modifier.height(8.dp))
+                        DetailRow("工具调用", "$toolCalls 次")
+                        Spacer(Modifier.height(8.dp))
+                        DetailRow("思考块", "$thinkingBlocks 段")
+                        if (contextLimit > 0) {
+                            Spacer(Modifier.height(8.dp))
+                            DetailRow(
+                                "触发截断",
+                                "超过 $contextLimit 条后开始阶梯式截断",
+                            )
+                        }
+                        if (compressed) {
+                            Spacer(Modifier.height(8.dp))
+                            DetailRow("压缩", "已把早期消息总结为检查点")
+                        }
                     }
                 }
 

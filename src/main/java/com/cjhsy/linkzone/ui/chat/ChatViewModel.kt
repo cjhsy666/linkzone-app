@@ -216,6 +216,14 @@ data class ChatUiState(
      val generatingStartedAt: Long = 0L,
      /** 本轮已产出的字符数（活动条上显示进度） */
      val generatingChars: Int = 0,
+     /**
+      * 本次会话内是否发生过上下文压缩。
+      *
+      * 压缩产生的检查点只存在内存（`manualCheckpoint` / 阶梯截断时临时构造），
+      * 不落库，所以这个标记重启后归零 —— 详情页据此显示「已压缩」，
+      * 而不是去消息里找一个并不存在的段。
+      */
+     val compressedThisSession: Boolean = false,
  )
 
 /**
@@ -3827,7 +3835,10 @@ class ChatViewModel(
             } else {
                 manualCheckpoint = convId to checkpoint
                 manualCheckpointCovered = before - keep
-                _state.value = _state.value.copy(error = null)
+                _state.value = _state.value.copy(
+                    error = null,
+                    compressedThisSession = true,
+                )
                 _manualCompressNotice.value = "已压缩：早期 ${before - keep} 条消息已总结为检查点"
             }
         }

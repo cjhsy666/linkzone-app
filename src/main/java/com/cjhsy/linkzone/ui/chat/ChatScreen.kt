@@ -648,6 +648,10 @@ fun ChatScreen(
             convId = state.currentConvId,
             messages = state.messages,
             onBack = { showSessionDetail = false },
+            contextLimit = state.currentAgent?.contextMessageLimit ?: 0,
+            // 检查点只在内存（manualCheckpoint），不落库，
+            // 所以这里报的是「本次会话内是否压缩过」，重启后归零。
+            compressed = state.compressedThisSession,
         )
     }
 
