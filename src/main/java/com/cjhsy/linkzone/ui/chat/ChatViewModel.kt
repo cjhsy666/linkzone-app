@@ -206,8 +206,17 @@ data class ChatUiState(
      * 它必须和当前会话同时切换，两个数据源分开更新会出现
      * 「切了会话但还显示上一条清单」的瞬间。
      */
-    val todos: List<com.cjhsy.linkzone.data.ai.TodoItem> = emptyList(),
-)
+     val todos: List<com.cjhsy.linkzone.data.ai.TodoItem> = emptyList(),
+     /**
+      * 本轮生成的开始时间（毫秒）；0 = 未在生成。
+      *
+      * 单独存时间而不是让 UI 自己计时：切会话/重建时 UI 状态会重置，
+      * 但「已经跑了 40 秒」这件事必须以生成为准。
+      */
+     val generatingStartedAt: Long = 0L,
+     /** 本轮已产出的字符数（活动条上显示进度） */
+     val generatingChars: Int = 0,
+ )
 
 /**
  * 消息编辑目标：[resend] = true 走编辑重发（分叉新版本并重新生成回复，仅用户消息）；
@@ -2978,7 +2987,11 @@ class ChatViewModel(
             return
         })
 
-        _state.value = _state.value.copy(generating = true)
+        _state.value = _state.value.copy(
+            generating = true,
+            generatingStartedAt = System.currentTimeMillis(),
+            generatingChars = 0,
+        )
         // 前台服务保活：退到后台/锁屏时生成不被系统杀死
         com.cjhsy.linkzone.service.ChatGenerationForegroundService.acquire(appContext, convId)
 
@@ -3137,7 +3150,12 @@ class ChatViewModel(
                                 val tail = uiMessages.last().toText()
                                 // 续写模式：handler 每轮从 baseContext 重新开始，新输出只含增量尾部，
                                 // 气泡显示 = 已有正文 + 新增量；避免被重置丢内容
-                                latestText = if (continueMode) (continueFromMsg?.content ?: "") + tail else tail
+                                 latestText = if (continueMode) (continueFromMsg?.content ?: "") + tail else tail
+                                 // 活动条只关心「长了多少」，不需要每个 chunk 都重组 UI：
+                                 // 与正文同频更新即可（已经有节流）。
+                                 if (_state.value.currentConvId == convId) {
+                                     _state.value = _state.value.copy(generatingChars = latestText.length)
+                                 }
                                 // 思考过程（reasoning part）随流式累积，气泡内折叠展示
                                 latestThinking = uiMessages.last().parts
                                     .filterIsInstance<UIMessagePart.Reasoning>()
@@ -3259,7 +3277,11 @@ class ChatViewModel(
                 }
                 // 已切到别的会话时不复位生成态：新会话的 generating 由 openConv 自己初始化
                 if (_state.value.currentConvId == convId) {
-                    _state.value = _state.value.copy(generating = false)
+                    _state.value = _state.value.copy(
+                        generating = false,
+                        generatingStartedAt = 0L,
+                        generatingChars = 0,
+                    )
                 }
                 com.cjhsy.linkzone.service.ChatGenerationForegroundService.release(appContext)
             }

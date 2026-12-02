@@ -221,6 +221,9 @@ fun ChatScreen(
     var showModelSheet by remember { mutableStateOf(false) }
     // AI 扩展面板（本地：推理/MCP/技能/记忆/本地工具）
     var showExtensionSheet by remember { mutableStateOf(false) }
+    // 斜杠技能：选中后写成「使用 <技能名>」的草稿，等用户补完需求再发送。
+    // 不提供「直接执行」——技能通常需要用户说明要对什么做事。
+    var skillDraft by remember { mutableStateOf<String?>(null) }
     // 会话详情（点顶栏标题打开）
     var showSessionDetail by remember { mutableStateOf(false) }
 
@@ -530,6 +533,37 @@ fun ChatScreen(
                 todoBar = if (state.todos.isNotEmpty()) {
                     { TodoProgressBar(todos = state.todos) }
                 } else null,
+                activityBar = if (state.generating) {
+                    {
+                        GenerationActivityBar(
+                            startedAt = state.generatingStartedAt,
+                            chars = state.generatingChars,
+                            activeTodo = state.todos.firstOrNull { it.isActive },
+                            onStop = viewModel::stopGenerating,
+                        )
+                    }
+                } else null,
+                slashCommands = if (isLocal) {
+                    buildSlashCommands(
+                        skills = skills,
+                        onCompact = viewModel::compressContextNow,
+                        onNewChat = viewModel::newConversationForCurrentAgent,
+                        onOpenExtensions = { showExtensionSheet = true },
+                        onOpenAiHub = { onNavigate?.invoke(Routes.LLM_HUB) },
+                        // 技能不是客户端动作，它是 use_skill 工具的输入。
+                        // 斜杠入口省掉的是「让模型自己挑技能」这一步。
+                        onUseSkill = { name -> skillDraft = "使用技能「$name」：" },                    )
+                } else emptyList(),
+                onRunSlashCommand = { cmd, arg ->
+                    if (cmd.kind == SlashCommand.Kind.Skill) {
+                        // 技能需要用户补「对什么做事」：预填草稿，不直接执行
+                        skillDraft = "使用技能「${cmd.name}」："
+                    } else {
+                        cmd.run?.invoke(arg)
+                    }
+                },
+                draftSeed = skillDraft,
+                onDraftConsumed = { skillDraft = null },
             )
         }
     }
@@ -1618,12 +1652,36 @@ internal fun ChatInputBar(
     extensionChips: (@Composable () -> Unit)? = null,
     /** 待办进度条：模型维护的清单（空列表时调用方应传 null） */
     todoBar: (@Composable () -> Unit)? = null,
+    /** 生成中的活动条（generating 时应传，否则 null） */
+    activityBar: (@Composable () -> Unit)? = null,
+    /** 斜杠命令清单（本地会话传入；云端会话传空） */
+    slashCommands: List<SlashCommand> = emptyList(),
+    /** 执行一条斜杠命令；arg 为命令名之后的剩余文本 */
+    onRunSlashCommand: (SlashCommand, String) -> Unit = { _, _ -> },
+    /**
+     * 外部写入的草稿（斜杠技能用）：非空时覆盖输入框并清空该标记。
+     *
+     * 技能需要用户补充「要对什么做事」，所以不能直接执行 ——
+     * 把「使用 <技能名>：」预填进输入框，让用户接着写。
+     */
+    draftSeed: String? = null,
+    /** 草稿已消费，调用方复位 draftSeed */
+    onDraftConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var input by remember { mutableStateOf("") }
+    val focusRequester = remember { FocusRequester() }
+
+    // 外部草稿（斜杠技能）写入输入框并聚焦，用户接着补需求
+    LaunchedEffect(draftSeed) {
+        if (!draftSeed.isNullOrBlank()) {
+            input = draftSeed
+            onDraftConsumed()
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
     var panelOpen by remember { mutableStateOf(false) }
     var voiceMode by remember { mutableStateOf(false) }
-    val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
     // 待发送附件列表（豆包式：选中不直接发，浮在输入区上方）
@@ -1737,6 +1795,17 @@ internal fun ChatInputBar(
     /** 组合发送：文字 + 附件合并为单条消息 */
     fun doSend() {
         val text = input.trim()
+        // 斜杠命令：整段就是 `/name` 或 `/name arg` 时执行命令而不是发消息。
+        // 放在最前面 —— 命令不该被当成聊天内容发给模型。
+        if (slashCommands.isNotEmpty() && text.startsWith("/")) {
+            parseSlashInput(text)?.let { si ->
+                resolveSlashCommand(slashCommands, si.token)?.let { cmd ->
+                    input = ""
+                    onRunSlashCommand(cmd, si.arg)
+                    return
+                }
+            }
+        }
         // 预上传未完成/失败时不允许发送（DeepSeek/豆包同款约束）
         if (pendingAttachments.any { it.uploadState == MediaUploadState.UPLOADING }) {
             Toast.makeText(context, "附件上传中，请稍候", Toast.LENGTH_SHORT).show()
@@ -1949,6 +2018,41 @@ internal fun ChatInputBar(
                         }
                     }
                 }
+            }
+
+            // 斜杠命令面板：在输入胶囊上方（与微信、Slack 的习惯一致，
+            // 面板紧贴它服务的输入框）。
+            // 斜杠命令面板：输入以 / 开头时出现。
+            // 放在输入胶囊上方（Slack / 微信的习惯：面板紧贴它服务的输入框）。
+            val slashInput = if (slashCommands.isNotEmpty()) parseSlashInput(input) else null
+            if (slashInput != null) {
+                val matched = filterSlashCommands(slashCommands, slashInput.token)
+                // 参数已经开始输入、且命令名已经完全匹配时不显示面板：
+                // 用户此时在填参数，面板只会挡住输入框。
+                val exact = resolveSlashCommand(slashCommands, slashInput.token)
+                val shouldShow = when {
+                    matched.isEmpty() -> false
+                    slashInput.hasArg && exact != null -> false
+                    else -> true
+                }
+                if (shouldShow) {
+                    SlashCommandPanel(
+                        commands = matched,
+                        onPick = { cmd ->
+                            input = "/${cmd.name} "
+                            if (cmd.hint == null) {
+                                // 无需参数：直接执行并清空输入
+                                input = ""
+                                onRunSlashCommand(cmd, "")
+                            }
+                        },
+                    )
+                }
+            }
+
+            // 生成中的活动条：比待办条更即时，所以排在上面
+            if (activityBar != null) {
+                activityBar()
             }
 
             // 待办进度：放在扩展 chips 之上，因为它比 chips 更重要
