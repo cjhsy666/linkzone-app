@@ -3,6 +3,7 @@ package com.cjhsy.linkzone.data.ai
 import com.cjhsy.linkzone.ai.core.InputSchema
 import com.cjhsy.linkzone.ai.core.Tool
 import com.cjhsy.linkzone.ai.ui.UIMessagePart
+import com.cjhsy.linkzone.workspace.JobRegistry
 import com.cjhsy.linkzone.workspace.WorkspaceBackend
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -38,7 +39,7 @@ fun createWorkspaceTools(backend: WorkspaceBackend): List<Tool> = listOf(
     // 只读搜索：不需要审批，所以在 shell 之外单独提供
     buildGlobTool(backend),
     buildGrepTool(backend),
-)
+) + createWorkspaceJobTools()
 
 /** read_file 单次返回上限：行数与字符数双闸，超出走 offset 分页续读 */
 private const val MAX_READ_LINES = 2_000
@@ -49,7 +50,7 @@ private const val SHELL_HEAD_CHARS = 16 * 1024
 private const val SHELL_TAIL_CHARS = 16 * 1024
 
 /** 长输出保头尾，中间用 marker 标注省略的字数（模型可据此 grep/sed 精确定位） */
-private fun headTailKeep(s: String, head: Int, tail: Int): String {
+internal fun headTailKeep(s: String, head: Int, tail: Int): String {
     if (s.length <= head + tail) return s
     val omitted = s.length - head - tail
     return buildString(s.length - omitted + 64) {
@@ -244,6 +245,7 @@ private fun buildShellTool(backend: WorkspaceBackend): Tool {
         ${SHELL_HEAD_CHARS / 1024}KB with the middle marked as omitted.
         Default timeout 30s; raise timeout (milliseconds) up to ${maxSeconds * 1000} for long-running commands.
         Interactive commands are not supported.
+        Set background=true for long jobs (installs, builds, test suites): it returns a job id immediately instead of blocking, then use job_output / job_kill / job_list.
     """.trimIndent().replace("\n", " "),
         systemPrompt = { _, _ -> skillsHint },
         needsApproval = { backend.requiresApproval },
@@ -262,6 +264,10 @@ private fun buildShellTool(backend: WorkspaceBackend): Tool {
                         put("type", "integer")
                         put("description", "Timeout in milliseconds, max ${maxSeconds * 1000}. Default 30000.")
                     })
+                    put("background", buildJsonObject {
+                        put("type", "boolean")
+                        put("description", "true = start in background and return a job id immediately (for installs/builds/long tests). Default false.")
+                    })
                 },
                 required = listOf("command")
             )
@@ -270,21 +276,53 @@ private fun buildShellTool(backend: WorkspaceBackend): Tool {
             val command = args.jsonObject.stringParam("command") ?: error("command is required")
             val cwd = args.jsonObject.stringParam("cwd").orEmpty()
             if (cwd.contains("..")) error("cwd must not contain '..'")
-            val timeout = (args.jsonObject["timeout"]?.jsonPrimitive?.intOrNull ?: 30_000)
-                .coerceIn(1_000, backend.maxTimeoutMs.toInt()).toLong()
-            val result = backend.exec(command, cwd, timeout)
-            listOf(UIMessagePart.Text(
-                buildJsonObject {
-                    put("exit_code", result.exitCode)
-                    put("timed_out", result.timedOut)
-                    if (result.stdout.isNotBlank()) {
-                        put("stdout", headTailKeep(result.stdout, SHELL_HEAD_CHARS, SHELL_TAIL_CHARS))
-                    }
-                    if (result.stderr.isNotBlank()) {
-                        put("stderr", headTailKeep(result.stderr, SHELL_HEAD_CHARS, SHELL_TAIL_CHARS))
-                    }
-                }.toString()
-            ))
+            val background = args.jsonObject["background"]?.jsonPrimitive?.booleanOrNull == true
+            if (background) {
+                // 后台任务用另一套超时：前台 30 秒是为了不卡住对话，
+                // 后台没有这个约束，给 30 分钟才有意义（装依赖/编译）。
+                val job = startBackgroundJob(
+                    backend = backend,
+                    command = command,
+                    cwd = cwd,
+                    timeoutMs = JobRegistry.DEFAULT_TIMEOUT_MS,
+                    registry = JobRegistry.shared,
+                )
+                if (job == null) {
+                    listOf(UIMessagePart.Text(
+                        buildJsonObject {
+                            put("error", "同时运行的后台任务已达上限（${JobRegistry.MAX_RUNNING}）。先用 job_list 查看，或 job_kill 结束一个。")
+                        }.toString()
+                    ))
+                } else {
+                    listOf(UIMessagePart.Text(
+                        buildJsonObject {
+                            put("job_id", job.id)
+                            put("status", "running")
+                            put("command", command)
+                            put(
+                                "hint",
+                                "已在后台启动。用 job_output 轮询进度，job_kill 中止。输出在命令结束时才可读。"
+                            )
+                        }.toString()
+                    ))
+                }
+            } else {
+                val timeout = (args.jsonObject["timeout"]?.jsonPrimitive?.intOrNull ?: 30_000)
+                    .coerceIn(1_000, backend.maxTimeoutMs.toInt()).toLong()
+                val result = backend.exec(command, cwd, timeout)
+                listOf(UIMessagePart.Text(
+                    buildJsonObject {
+                        put("exit_code", result.exitCode)
+                        put("timed_out", result.timedOut)
+                        if (result.stdout.isNotBlank()) {
+                            put("stdout", headTailKeep(result.stdout, SHELL_HEAD_CHARS, SHELL_TAIL_CHARS))
+                        }
+                        if (result.stderr.isNotBlank()) {
+                            put("stderr", headTailKeep(result.stderr, SHELL_HEAD_CHARS, SHELL_TAIL_CHARS))
+                        }
+                    }.toString()
+                ))
+            }
         }
     )
 }

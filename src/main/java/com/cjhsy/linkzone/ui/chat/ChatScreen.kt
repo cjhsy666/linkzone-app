@@ -215,6 +215,9 @@ fun ChatScreen(
     val allLorebooks by viewModel.allLorebooks.collectAsStateWithLifecycle()
     val allQuickMessages by viewModel.allQuickMessages.collectAsStateWithLifecycle()
     val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
+    // 后台任务：只订阅版本号，变了再取一次列表（任务数是个位数）
+    val jobRevision by viewModel.jobRevision.collectAsStateWithLifecycle()
+    val backgroundJobs = remember(jobRevision) { viewModel.backgroundJobs() }
 
     // 多模型重答已移除：与「重新生成」语义重叠且易误触。
     // 顶栏模型选择面板保留（扩展面板的「换模型」仍走它）。
@@ -542,6 +545,9 @@ fun ChatScreen(
                             onStop = viewModel::stopGenerating,
                         )
                     }
+                } else null,
+                jobBar = if (backgroundJobs.isNotEmpty()) {
+                    { JobProgressBar(jobs = backgroundJobs, onKill = viewModel::killBackgroundJob) }
                 } else null,
                 slashCommands = if (isLocal) {
                     buildSlashCommands(
@@ -1656,6 +1662,8 @@ internal fun ChatInputBar(
     extensionChips: (@Composable () -> Unit)? = null,
     /** 待办进度条：模型维护的清单（空列表时调用方应传 null） */
     todoBar: (@Composable () -> Unit)? = null,
+    /** 后台任务条：工作区里正在跑的命令（没有运行中的任务时传 null） */
+    jobBar: (@Composable () -> Unit)? = null,
     /** 生成中的活动条（generating 时应传，否则 null） */
     activityBar: (@Composable () -> Unit)? = null,
     /** 斜杠命令清单（本地会话传入；云端会话传空） */
@@ -2052,6 +2060,12 @@ internal fun ChatInputBar(
                         },
                     )
                 }
+            }
+
+            // 后台任务：排在生成活动条之上 —— 它是跨轮次的，
+            // 用户可能在闲聊时它还在跑，必须一直可见。
+            if (jobBar != null) {
+                jobBar()
             }
 
             // 生成中的活动条：比待办条更即时，所以排在上面

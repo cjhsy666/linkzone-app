@@ -305,6 +305,27 @@ class ChatViewModel(
         )
     }
 
+    /**
+     * 后台任务表（单例：要活过任意一次生成）。
+     *
+     * 这里只做两个方向的接线：UI 侧订阅它的版本号变化，
+     * 工具侧经 [com.cjhsy.linkzone.data.ai.createWorkspaceJobTools] 直接读写同一份。
+     */
+    private val jobRegistry: com.cjhsy.linkzone.workspace.JobRegistry
+        get() = com.cjhsy.linkzone.workspace.JobRegistry.shared
+
+    /** UI 订阅：任务表的版本号（变了就重新 list 一次） */
+    val jobRevision: kotlinx.coroutines.flow.StateFlow<Int> get() = jobRegistry.revision
+
+    /** UI 读：当前所有后台任务 */
+    fun backgroundJobs(): List<com.cjhsy.linkzone.workspace.JobRegistry.Job> =
+        jobRegistry.list()
+
+    /** UI 操作：中止一个后台任务 */
+    fun killBackgroundJob(id: String) {
+        jobRegistry.kill(id)
+    }
+
     /** 工具权限档位（允许/每次询问/禁止），按工具名持久化 */
     private val toolPermissions by lazy { ToolPermissionStore(appContext) }
 
