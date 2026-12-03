@@ -39,7 +39,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -170,72 +169,21 @@ internal fun SettingsSearchScreen(
                     }
                 }
                 item(key = spot.id) {
-                    SpotRow(spot = spot, highlight = query, onClick = { onOpen(spot) })
+                    SettingsSpotRow(
+                        spot = spot,
+                        onClick = { onOpen(spot) },
+                        primaryCircle = false,
+                        highlight = query,
+                    )
                 }
             }
         }
     }
 }
 
-/**
- * 一行结果。
- *
- * 命中词在标题里标成主色 —— 用户输入「记忆」时要能一眼看出是
- * 「**记忆**」还是「长期**记忆**」命中，否则结果多了会分不清。
- */
-@Composable
-private fun SpotRow(
-    spot: SettingsSpot,
-    highlight: String,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconBadge(spot.icon)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            HighlightedText(
-                text = spot.title,
-                query = highlight,
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = spot.subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun IconBadge(icon: ImageVector) {
-    Box(
-        modifier = Modifier
-            .size(36.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(19.dp),
-        )
-    }
-}
-
 /** 把命中的片段标成主色 + 加粗；未命中时按普通样式输出 */
 @Composable
-private fun HighlightedText(
+internal fun HighlightedText(
     text: String,
     query: String,
     style: TextStyle,

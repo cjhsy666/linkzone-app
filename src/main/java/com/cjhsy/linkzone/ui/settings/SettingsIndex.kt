@@ -6,6 +6,7 @@ import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
@@ -184,6 +185,18 @@ enum class SettingsSpot(
         icon = Icons.Filled.BarChart,
         keywords = listOf("usage", "token", "用量", "统计", "花费"),
     ),
+
+    // ---------- 关于 ----------
+    ABOUT(
+        id = "about",
+        title = "关于",
+        subtitle = "LinkZone · 本地优先的 AI 助手",
+        group = SettingsGroupKind.About,
+        // 还没有独立页面：留在这里是为了让它在搜索里可见，
+        // 且页面标题与索引同源（以后加页面时只改 destination）
+        destination = SettingsDestination.None,
+        icon = Icons.Filled.Info,
+    ),
     ;
 
     /** 全部搜索词（标题 + 副标题 + 别名 + id），小写化后用于匹配 */
@@ -198,6 +211,7 @@ enum class SettingsGroupKind(val label: String) {
     Appearance("外观"),
     Connection("连接"),
     Data("数据"),
+    About("关于"),
 }
 
 /**
@@ -206,6 +220,9 @@ enum class SettingsGroupKind(val label: String) {
  */
 sealed interface SettingsDestination {
     data class Route(val route: String) : SettingsDestination
+
+    /** 有这一项但还没有可跳转的页面（例如「关于」） */
+    data object None : SettingsDestination
 }
 
 /** 路由常量的复本 —— 与 `Routes` 里的值必须一致 */

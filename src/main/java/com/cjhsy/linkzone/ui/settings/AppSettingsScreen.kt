@@ -133,36 +133,16 @@ fun AppSettingsScreen(
         // ---------- 本机与 AI 能力 ----------
         item {
             SettingsGroup(title = "本机") {
-                SettingsRow(
-                    icon = Icons.Filled.SmartToy,
-                    title = "本机设置",
-                    desc = "模型服务、本地智能体、工具与历史保留",
-                    onClick = onLocalSettings
-                )
-                SettingsRow(
-                    icon = Icons.Filled.Hub,
-                    title = "AI 中心",
-                    desc = "技能、MCP 服务器、联网搜索、长期记忆、代码工作区",
-                    onClick = onAiHub
-                )
-                SettingsRow(
-                    icon = Icons.Filled.BarChart,
-                    title = "用量统计",
-                    desc = "Token 用量、请求数与每日趋势",
-                    onClick = onStats
-                )
+                SettingsSpotRow(SettingsSpot.LOCAL_SETTINGS, onLocalSettings)
+                SettingsSpotRow(SettingsSpot.AI_HUB, onAiHub)
+                SettingsSpotRow(SettingsSpot.USAGE_STATS, onStats)
             }
         }
 
         // ---------- 外观 ----------
         item {
             SettingsGroup(title = "外观") {
-                SettingsRow(
-                    icon = Icons.Filled.Palette,
-                    title = "外观",
-                    desc = "深色模式、动态取色",
-                    onClick = onAppearance
-                )
+                SettingsSpotRow(SettingsSpot.APPEARANCE, onAppearance)
             }
         }
 
@@ -170,31 +150,16 @@ fun AppSettingsScreen(
         item {
             SettingsGroup(title = "连接") {
                 if (!guest) {
-                    SettingsRow(
-                        icon = Icons.Filled.Person,
-                        title = "我的账号",
-                        desc = "个人资料、钱包、签到",
-                        onClick = onProfile
-                    )
+                    SettingsSpotRow(SettingsSpot.ACCOUNT, onProfile)
                 }
-                SettingsRow(
-                    icon = Icons.Filled.Dns,
-                    title = "远程服务器",
-                    desc = "用别人的 LinkZone 服务器上的智能体",
-                    onClick = onRemoteServers
-                )
+                SettingsSpotRow(SettingsSpot.REMOTE_SERVERS, onRemoteServers)
             }
         }
 
         // ---------- 关于 ----------
         item {
             SettingsGroup(title = "关于") {
-                SettingsRow(
-                    icon = Icons.Filled.Info,
-                    title = "关于",
-                    desc = "LinkZone · 本地优先的 AI 助手",
-                    onClick = {}
-                )
+                SettingsSpotRow(SettingsSpot.ABOUT, {})
             }
         }
     }
@@ -225,53 +190,3 @@ private fun SettingsGroup(
     }
 }
 
-@Composable
-private fun SettingsRow(
-    icon: ImageVector,
-    title: String,
-    desc: String,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = desc,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                maxLines = 1
-            )
-        }
-        Icon(
-            imageVector = Icons.Filled.ChevronRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-            modifier = Modifier.size(18.dp)
-        )
-    }
-}
