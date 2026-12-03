@@ -122,7 +122,10 @@ class DbSafetyTest {
      */
     @Test
     fun `every version below schema has a migration`() {
-        val covered = listOf(1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10)
+        val covered = listOf(
+            1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6,
+            6 to 7, 7 to 8, 8 to 9, 9 to 10, 10 to 11,
+        )
         // 迁移链必须连续、无缺口
         covered.forEachIndexed { i, (from, to) ->
             assertEquals("第 $i 条迁移的起点不连续", if (i == 0) 1 else covered[i - 1].second, from)
