@@ -94,7 +94,9 @@ class ContextBudgetTest {
         val big = tool("c", outLen = 20_000)
         val out = listOf(big).clampToolOutputs(maxCharsPerTool = 1_000).single()
         val tool = out.parts.single() as UIMessagePart.Tool
-        val text = tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("")
+        // 必须取 .text：Text 是 data class，直接 joinToString 会拿到
+        // 「Text(text=…, metadata=null)」的 toString()，长度断言会全错。
+        val text = tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text }
         val dbg = "len=${text.length} parts=${tool.output.size} head=「${text.take(16)}」tail=「${text.takeLast(16)}」"
         assertTrue("应被截断：$dbg", text.length < 20_000)
         assertTrue("应标注省略：$dbg", text.contains("chars omitted"))
@@ -109,7 +111,7 @@ class ContextBudgetTest {
         val small = tool("c", outLen = 100)
         val out = listOf(small).clampToolOutputs(maxCharsPerTool = 1_000).single()
         val tool = out.parts.single() as UIMessagePart.Tool
-        val text = tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("")
+        val text = tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text }
         assertEquals(
             "短输出必须原样保留：parts=${tool.output.size} len=${text.length} text=「${text.take(40)}」",
             "o".repeat(100),
