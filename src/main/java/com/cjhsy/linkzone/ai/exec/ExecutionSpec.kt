@@ -22,6 +22,13 @@ data class ExecutionSpec(
     val convId: String,
     /** 助手消息 id（UI 用来定位气泡） */
     val botMessageId: String,
+    /**
+     * 本次使用的模型 id。
+     *
+     * 只用于用量记录。之前引擎在这里传了 [botMessageId]，语义是错的
+     * （用量统计里会记成「消息 id 当模型名」），调用方恰好忽略了该字段才没暴露。
+     */
+    val modelId: String = "",
     /** 初始上下文（已含 system prompt 与历史） */
     val messages: List<UIMessage>,
     /** 本轮可用的工具 */
@@ -75,4 +82,13 @@ interface ExecutionHost {
 
     /** 当前时间（毫秒）。抽出来是为了单测能注入假时钟。 */
     fun now(): Long = System.currentTimeMillis()
+
+    /**
+     * 用户是否已请求中断。
+     *
+     * 引擎在收尾时读一次，写进 [ExecutionResult.interrupted]。
+     * 之前引擎硬编码 `interrupted = false`，于是结果里的这个字段永远是假话 ——
+     * 调用方只能自己再记一份，两边很容易不同步。
+     */
+    fun isInterrupted(): Boolean = false
 }

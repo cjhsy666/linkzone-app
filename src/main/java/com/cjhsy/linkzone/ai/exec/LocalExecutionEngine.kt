@@ -141,7 +141,7 @@ class LocalExecutionEngine {
                     (stepUsage.promptTokens > 0 || stepUsage.completionTokens > 0)
                 ) {
                     val usage = ExecutionEvent.Usage(
-                        modelId = spec.botMessageId,
+                        modelId = spec.modelId,
                         promptTokens = stepUsage.promptTokens.toLong(),
                         completionTokens = stepUsage.completionTokens.toLong(),
                         durationMs = host.now() - stepStartedAt,
@@ -213,7 +213,7 @@ class LocalExecutionEngine {
             imageUrls = imageUrls.toList(),
             sources = sources,
             thinkingMs = thinkingMs,
-            interrupted = false,
+            interrupted = host.isInterrupted(),
             notice = notice,
             steps = steps,
             usage = totalUsage,

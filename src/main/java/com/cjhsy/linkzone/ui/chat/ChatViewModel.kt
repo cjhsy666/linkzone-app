@@ -3509,6 +3509,15 @@ class ChatViewModel(
         model: Model,
         searchOptions: com.cjhsy.linkzone.data.search.SearchServiceOptions?,
         memoryAgentId: String,
+        /**
+         * 当前委派深度（主代理 = 0）。
+         *
+         * 子代理构建自己的工具集时传 1，这样 `subagent` 工具的 depth 是 1、
+         * 而它内部的 runner 再建工具时传 2 …… 到了 maxDepth 工具就不注入，
+         * 递归自然终止。没有这个参数会无限套娃：子代理建工具 → 又拿到
+         * subagent 工具 → 又能派子代理。
+         */
+        depth: Int = 0,
     ): List<Tool> = buildList {
             // 待办清单：多步任务时模型用它规划进度，UI 在输入栏上方显示。
             // 无论是否绑定工作区都提供 —— 它是「任务管理」而不是「文件操作」。
@@ -3591,7 +3600,135 @@ class ChatViewModel(
                     )
                 )
             }
+            // 子代理：把「读很多文件才答得上」的任务委派出去，主上下文只收结论。
+            // 只读 —— 子代理后台运行没有 UI 挂审批卡，写类工具进不来。
+            if (agent.enableSubagent) {
+                val maxDepth = agent.subagentMaxDepth.coerceIn(1, 5)
+                // depth = 当前这一层的层级（主代理 = 0）；maxDepth = 允许的最大层级。
+                // depth < maxDepth 才注入：maxDepth=1 时主代理可派一次（子代理在 1 层），
+                // 但 1 层的子代理不再能派（1 < 1 为假）。
+                if (depth < maxDepth) {
+                    add(
+                        com.cjhsy.linkzone.ai.exec.buildSubagentTool(
+                            runner = subagentRunner(depth + 1, maxDepth),
+                            depth = depth,
+                            maxDepth = maxDepth,
+                        )
+                    )
+                }
+            }
     }
+
+    /** 子代理可用的工具：只保留只读的，且不含「问用户」这类会挂起的。 */
+    private val subagentAllowedTools = setOf(
+        "workspace_read_file", "workspace_glob", "workspace_grep",
+        "recent_chats", "conversation_search",
+        "memory_tool", "use_skill",
+        "get_time_info", "device_info", "get_location",
+        "contacts_query", "sms_query", "call_log_query", "calendar_query",
+        "photo_query", "usage_stats",
+        "search_web", "scrape_web", "http_request",
+        "todo_write",
+    )
+
+    /**
+     * 子代理执行器。
+     *
+     * 复用同一个 [LocalExecutionEngine]，只把工具集换成只读白名单、
+     * 状态回调写成空（子代理不碰 UI）。这就是把生成循环抽出来的回报 ——
+     * 不需要再写一遍循环，也不需要第二套消息流。
+     */
+    private fun subagentRunner(
+        childDepth: Int,
+        maxDepth: Int,
+    ): com.cjhsy.linkzone.ai.exec.SubagentRunner =
+        object : com.cjhsy.linkzone.ai.exec.SubagentRunner {
+            override suspend fun run(
+                request: com.cjhsy.linkzone.ai.exec.SubagentRequest,
+                onProgress: (String) -> Unit,
+            ): com.cjhsy.linkzone.ai.exec.SubagentOutcome {
+                val agent = _state.value.currentAgent
+                    ?: return com.cjhsy.linkzone.ai.exec.SubagentOutcome(
+                        ok = false, text = "", error = "没有可用的智能体"
+                    )
+                val resolved = runCatching {
+                    if (request.modelId != null) resolveChatModelById(request.modelId)
+                    else resolveChatModel(agent)
+                }.getOrNull()
+                    ?: return com.cjhsy.linkzone.ai.exec.SubagentOutcome(
+                        ok = false, text = "", error = "模型未配置"
+                    )
+                val (setting, model) = resolved
+
+                // 子代理的上下文：只有任务本身，不带主对话历史。
+                // 这正是它存在的意义 —— 读完几十个文件也不污染主上下文。
+                val messages = buildList {
+                    add(UIMessage.system(renderSystemPrompt(agent, model)))
+                    add(UIMessage.user(request.prompt))
+                }
+                // 传 childDepth：子代理若还有余量，自己也能再派一层
+                val tools = buildLocalTools(agent, model, null, agent.id, childDepth)
+                    .filter { it.name in subagentAllowedTools || it.name == "subagent" }
+
+                val host = com.cjhsy.linkzone.ai.exec.ViewModelExecutionHost(
+                    streamFn = { msgs, toolList ->
+                        providerManager.getProviderByType(setting).streamText(
+                            providerSetting = setting,
+                            messages = msgs,
+                            params = TextGenerationParams(
+                                model = model,
+                                temperature = agent.temperature,
+                                topP = agent.topP,
+                                maxTokens = agent.maxTokens,
+                                tools = toolList,
+                                reasoningLevel = agent.reasoningLevel,
+                                customHeaders = setting.customHeaders + agent.customHeaders,
+                                customBody = agent.customBodies,
+                            ),
+                        )
+                    },
+                    executeFn = { calls -> executeToolCalls(tools, calls) },
+                )
+                val spec = com.cjhsy.linkzone.ai.exec.ExecutionSpec(
+                    convId = "subagent-${System.nanoTime()}",
+                    botMessageId = "subagent",
+                    modelId = model.modelId,
+                    messages = messages,
+                    tools = tools,
+                    maxToolSteps = request.maxSteps,
+                )
+                return try {
+                    val result = com.cjhsy.linkzone.ai.exec.LocalExecutionEngine()
+                        .run(spec, host) { event ->
+                            when (event) {
+                                is com.cjhsy.linkzone.ai.exec.ExecutionEvent.ToolsPending ->
+                                    event.toolNames.firstOrNull()?.let(onProgress)
+                                else -> Unit
+                            }
+                        }
+                    val text = result.text.trim()
+                    val notice = result.notice
+                    when {
+                        text.isNotEmpty() -> com.cjhsy.linkzone.ai.exec.SubagentOutcome(
+                            ok = true, text = text, steps = result.steps
+                        )
+                        notice != null -> com.cjhsy.linkzone.ai.exec.SubagentOutcome(
+                            ok = false, text = "", steps = result.steps, error = notice
+                        )
+                        else -> com.cjhsy.linkzone.ai.exec.SubagentOutcome(
+                            ok = false, text = "", steps = result.steps,
+                            error = "子代理没有产出任何内容"
+                        )
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    com.cjhsy.linkzone.ai.exec.SubagentOutcome(
+                        ok = false, text = "", error = e.message ?: e.javaClass.simpleName
+                    )
+                }
+            }
+        }
 
 
     /** 组装 LLM 请求消息：system（prompt 变量替换）+ 历史上下文（阶梯式截断）+ 提示词注入 */

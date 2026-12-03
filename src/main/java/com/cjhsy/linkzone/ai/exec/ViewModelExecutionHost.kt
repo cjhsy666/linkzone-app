@@ -25,6 +25,7 @@ class ViewModelExecutionHost(
     private val executeFn: suspend (calls: List<UIMessagePart.Tool>) -> List<UIMessagePart.Tool>,
     private val usageFn: suspend (ExecutionEvent.Usage) -> Unit = {},
     private val clock: () -> Long = { System.currentTimeMillis() },
+    private val interruptedFn: () -> Boolean = { false },
 ) : ExecutionHost {
 
     override suspend fun stream(
@@ -39,4 +40,6 @@ class ViewModelExecutionHost(
     override suspend fun recordUsage(usage: ExecutionEvent.Usage) = usageFn(usage)
 
     override fun now(): Long = clock()
+
+    override fun isInterrupted(): Boolean = interruptedFn()
 }

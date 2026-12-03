@@ -30,6 +30,18 @@ data class LlmAgent(
     val contextMessageLimit: Int = 0,
     /** 单轮回复内工具调用步数上限；0 表示使用默认值（32） */
     val maxToolSteps: Int = 0,
+    /**
+     * 启用 `subagent` 工具：把「读很多文件才答得上」的任务委派给子代理，
+     * 主上下文只收结论。子代理只读（不能写文件 / 跑 shell / 问用户）。
+     */
+    val enableSubagent: Boolean = false,
+    /**
+     * 子代理的最大委派深度（含主代理）。1 = 只能派一层且子代理不能再派。
+     *
+     * 上限 5：每层都要独立跑完整生成循环，深度再大在手机上只会拖慢
+     * 而没有可观测的收益。
+     */
+    val subagentMaxDepth: Int = 2,
     val streamOutput: Boolean = true,
     /** 启用的 skill 名称列表（use_skill 工具注入） */
     val enabledSkills: Set<String> = emptySet(),

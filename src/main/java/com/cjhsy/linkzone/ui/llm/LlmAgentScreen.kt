@@ -637,6 +637,38 @@ private fun AgentEditor(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
+                // 子代理：让模型把「要读很多文件才答得上」的活派出去，
+                // 主上下文只收结论。子代理是只读的（不能写文件/跑 shell/问用户）。
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("子代理", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "把独立任务派给子代理执行，只取回结论；只能读，不能写",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = agent.enableSubagent,
+                        onCheckedChange = { v -> viewModel.updateEditing { it.copy(enableSubagent = v) } }
+                    )
+                }
+                if (agent.enableSubagent) {
+                    OutlinedTextField(
+                        value = agent.subagentMaxDepth.toString(),
+                        onValueChange = { v ->
+                            viewModel.updateEditing {
+                                it.copy(subagentMaxDepth = (v.toIntOrNull() ?: 2).coerceIn(1, 5))
+                            }
+                        },
+                        label = { Text("最大委派层级（1–5，1 = 只能派一层）") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                }
                 Text("推理等级", style = MaterialTheme.typography.bodyMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ReasoningLevel.entries.forEach { level ->
