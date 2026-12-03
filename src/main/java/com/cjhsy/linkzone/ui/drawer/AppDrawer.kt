@@ -258,7 +258,6 @@ fun AppDrawer(
                 conv = conv,
                 leadingDot = indent,
                 activity = activities[conv.id] ?: emptySet(),
-                showSelectionBox = selecting,
                 onClick = {
                     if (selecting) {
                         if (conv.id in selectedIds) selectedIds.remove(conv.id)
