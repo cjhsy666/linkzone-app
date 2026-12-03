@@ -96,6 +96,11 @@ private fun String.toUserMessageByKeyword(fallback: String): String {
         raw.contains("timeout", ignoreCase = true) -> ErrorMessages.NETWORK_TIMEOUT
         raw.contains("connection reset", ignoreCase = true)
             || raw.contains("broken pipe", ignoreCase = true) -> ErrorMessages.NETWORK
+        // Android 上服务端重启/连接被中间设备掐断时的典型报错，
+        // 原生文案是「Software caused connection abort」，用户完全看不懂。
+        raw.contains("connection abort", ignoreCase = true)
+            || raw.contains("connection closed", ignoreCase = true)
+            || raw.contains("unexpected end of stream", ignoreCase = true) -> ErrorMessages.NETWORK
         raw.contains("unable to resolve host", ignoreCase = true)
             || raw.contains("no address associated", ignoreCase = true) -> ErrorMessages.NETWORK_UNREACHABLE
 

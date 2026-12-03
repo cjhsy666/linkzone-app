@@ -2,7 +2,6 @@ package com.cjhsy.linkzone.ai.ui
 
 import com.cjhsy.linkzone.ai.core.MessageRole
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -94,21 +93,27 @@ class ContextBudgetTest {
     fun `工具输出超长时保留头尾并标注省略量`() {
         val big = tool("c", outLen = 20_000)
         val out = listOf(big).clampToolOutputs(maxCharsPerTool = 1_000).single()
-        val text = (out.parts.single() as UIMessagePart.Tool)
-            .output.filterIsInstance<UIMessagePart.Text>().joinToString("")
-        assertTrue("应被截断", text.length < 20_000)
-        assertTrue("应标注省略", text.contains("chars omitted"))
-        assertTrue("应保留头部", text.trimStart().startsWith("o"))
-        assertTrue("应保留尾部", text.trimEnd().endsWith("o"))
+        val tool = out.parts.single() as UIMessagePart.Tool
+        val text = tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("")
+        val dbg = "len=${text.length} parts=${tool.output.size} head=「${text.take(16)}」tail=「${text.takeLast(16)}」"
+        assertTrue("应被截断：$dbg", text.length < 20_000)
+        assertTrue("应标注省略：$dbg", text.contains("chars omitted"))
+        assertTrue("应保留头部：$dbg", text.startsWith("o"))
+        assertTrue("应保留尾部：$dbg", text.endsWith("o"))
+        // 总量应落在 maxCharsPerTool + 标记文本 的量级内，而不是把 20KB 原样带过去
+        assertTrue("压缩后不应超过预算太多：$dbg", text.length <= 1_200)
     }
 
     @Test
     fun `短工具输出保持不变`() {
         val small = tool("c", outLen = 100)
         val out = listOf(small).clampToolOutputs(maxCharsPerTool = 1_000).single()
-        val text = (out.parts.single() as UIMessagePart.Tool)
-            .output.filterIsInstance<UIMessagePart.Text>().joinToString("")
-        assertEquals(100, text.length)
-        assertFalse(text.contains("chars omitted"))
+        val tool = out.parts.single() as UIMessagePart.Tool
+        val text = tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("")
+        assertEquals(
+            "短输出必须原样保留：parts=${tool.output.size} len=${text.length} text=「${text.take(40)}」",
+            "o".repeat(100),
+            text,
+        )
     }
 }
