@@ -274,24 +274,37 @@ object Targets {
  *
  * # 排序
  *
- * 标题命中优先于副标题/别名命中：搜「记忆」时「长期记忆」应该排在
- * 一个恰好副标题里含「记忆」的条目前面。
+ * 先按分组归并，组内再按匹配度排。
+ *
+ * 之前是全局按匹配度排 —— 同一个分组会被拆散（「模型服务」和「长期记忆」
+ * 都属 AI，中间夹着别的组）。两个后果：
+ *   1. 列表里出现多个同名分组标头
+ *   2. 界面上按分组切段时，标头的 key 会重复 → LazyColumn 直接抛
+ *      「Key "hdr_Ai" was already used」崩溃
+ *
+ * 归并后组内仍保留匹配度顺序，「长期记忆」在 AI 组里依旧排在
+ * 副标题碰巧含「记忆」的条目前面。
  */
 fun searchSettings(query: String): List<SettingsSpot> {
     val terms = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
     if (terms.isEmpty()) return SettingsSpot.entries.toList()
 
+    val byRelevance = compareByDescending<SettingsSpot> { spot ->
+        // 标题以查询词开头 > 标题包含 > 其他
+        val q = terms.joinToString(" ")
+        when {
+            spot.title.lowercase().startsWith(q) -> 2
+            spot.title.lowercase().contains(terms.first()) -> 1
+            else -> 0
+        }
+    }.thenBy { it.title }
+
     return SettingsSpot.entries
         .filter { spot -> terms.all { spot.haystack.contains(it) } }
+        // 分组顺序用枚举声明顺序（本机 → AI → 外观 → 连接 → 数据 → 关于），
+        // 与设置页的分组排列一致；组内再按匹配度。
         .sortedWith(
-            compareByDescending<SettingsSpot> { spot ->
-                // 标题以查询词开头 > 标题包含 > 其他
-                val q = terms.joinToString(" ")
-                when {
-                    spot.title.lowercase().startsWith(q) -> 2
-                    spot.title.lowercase().contains(terms.first()) -> 1
-                    else -> 0
-                }
-            }.thenBy { it.title }
+            compareBy<SettingsSpot> { it.group.ordinal }
+                .then(byRelevance)
         )
 }

@@ -153,7 +153,12 @@ internal fun SettingsSearchScreen(
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            // 按分组切段，同一个分组只在第一次出现时打标头
+            // 按分组切段，同一个分组只在第一次出现时打标头。
+            //
+            // 这里的前提是 searchSettings 已按分组归并（同组一定相邻）。
+            // 若它改回全局按相关度排序，同一组会被拆散，`hdr_*` 的 key
+            // 就会重复 —— LazyColumn 会直接抛
+            // 「Key "hdr_Ai" was already used」并崩溃。
             var lastGroup: SettingsGroupKind? = null
             results.forEach { spot ->
                 if (spot.group != lastGroup) {
