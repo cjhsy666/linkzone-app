@@ -50,6 +50,14 @@ class MainActivity : ComponentActivity() {
                     com.cjhsy.linkzone.core.storage.AppearancePrefs(this@MainActivity)
                 )
             }
+            // 朗读偏好：启动时灌进 TtsPlayer 单例。
+            // 单例拿不到 Context，所以只能由这里推给它。
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                val voice = com.cjhsy.linkzone.core.storage.VoicePrefs(this@MainActivity)
+                com.cjhsy.linkzone.ui.chat.TtsPlayer.applyVoiceSettings(
+                    voice.speechRate, voice.pitch
+                )
+            }
             androidx.compose.runtime.CompositionLocalProvider(
                 com.cjhsy.linkzone.ui.theme.LocalAppearance provides appearance
             ) {

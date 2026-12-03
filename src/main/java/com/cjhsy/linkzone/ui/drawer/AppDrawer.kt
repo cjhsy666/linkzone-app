@@ -34,6 +34,7 @@ import com.cjhsy.linkzone.ui.theme.SuccessGreen
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.SmartToy
@@ -174,6 +175,9 @@ fun AppDrawer(
     var renamingConv by remember { mutableStateOf<ConvItem?>(null) }
     // 会话搜索关键词（按会话名过滤）
     var searchQuery by remember { mutableStateOf("") }
+    // 多选模式：非空时列表进入选择态，顶部换成操作栏
+    var selecting by remember { mutableStateOf(false) }
+    val selectedIds = remember { mutableStateListOf<String>() }
     // 收起的时间轴分组（默认全部展开）
     val collapsedBuckets = remember { mutableStateListOf<String>() }
 
@@ -254,9 +258,26 @@ fun AppDrawer(
                 conv = conv,
                 leadingDot = indent,
                 activity = activities[conv.id] ?: emptySet(),
-                selected = conv.id == currentConvId,
-                onClick = { onSwitchConversation(conv.id) },
-                onLongClick = { menuConv = conv },
+                showSelectionBox = selecting,
+                onClick = {
+                    if (selecting) {
+                        if (conv.id in selectedIds) selectedIds.remove(conv.id)
+                        else selectedIds.add(conv.id)
+                    } else {
+                        onSwitchConversation(conv.id)
+                    }
+                },
+                onLongClick = {
+                    if (selecting) {
+                        if (conv.id in selectedIds) selectedIds.remove(conv.id)
+                        else selectedIds.add(conv.id)
+                    } else {
+                        menuConv = conv
+                    }
+                },
+                selected = if (selecting) conv.id in selectedIds else conv.id == currentConvId,
+                // 当前会话与「被选中」是两种语义，多选态下只显示选中。
+                showSelectionBox = selecting,
                 menuOpen = menuConv?.id == conv.id,
                 onDismissMenu = { menuConv = null },
                 onRename = {
@@ -408,6 +429,22 @@ fun AppDrawer(
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
                 Spacer(Modifier.width(2.dp))
+                // 多选：批量归档/删除。只在有会话时出现。
+                if (conversations.isNotEmpty()) {
+                    Text(
+                        text = if (selecting) "取消" else "多选",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                selecting = !selecting
+                                selectedIds.clear()
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                    Spacer(Modifier.width(2.dp))
+                }
                 // 导入只对本机有效：DeepSeek 记录进的是 Room 里的本地会话。
                 // 云端/服务端/远程通道下显示它，用户会以为能把记录导进那台服务器。
                 if (activeHost?.kind != com.cjhsy.linkzone.core.host.HostKind.Account &&
@@ -426,9 +463,22 @@ fun AppDrawer(
             }
         }
 
-        // ---------- 状态筛选胶囊（全部 / 运行中 / 待确认 / 未读） ----------
-        // 只在有会话时出现：空列表下摆一排「0」没有信息量。
-        if (conversations.isNotEmpty()) {
+        // ---------- 多选操作栏，或状态筛选胶囊 ----------
+        if (selecting) {
+            MultiSelectBar(
+                count = selectedIds.size,
+                onArchive = {
+                    selectedIds.forEach { onArchiveConversation(it, true) }
+                    selectedIds.clear()
+                    selecting = false
+                },
+                onDelete = {
+                    selectedIds.forEach { onDeleteConversation(it) }
+                    selectedIds.clear()
+                    selecting = false
+                },
+            )
+        } else if (conversations.isNotEmpty()) {
             ConvFilterBar(
                 selected = filter,
                 counts = filterCounts,
@@ -853,6 +903,52 @@ private fun channelHint(
  * 选中态用主色淡填充，未选中用中性底——这一行属于「控制」，
  * 不做视觉焦点，避免压过下面的会话列表。
  */
+/** 多选操作栏：替代筛选胶囊的位置，显示已选数量与批量动作 */
+@Composable
+private fun MultiSelectBar(
+    count: Int,
+    onArchive: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = if (count == 0) "选择会话" else "已选 $count",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = "归档",
+            style = MaterialTheme.typography.labelLarge,
+            color = if (count == 0) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+            else MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = count > 0, onClick = onArchive)
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = "删除",
+            style = MaterialTheme.typography.labelLarge,
+            color = if (count == 0) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+            else MaterialTheme.colorScheme.error,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = count > 0, onClick = onDelete)
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
+}
+
 @Composable
 private fun ConvFilterBar(
     selected: com.cjhsy.linkzone.core.host.ConvFilter,
@@ -1041,7 +1137,9 @@ private fun ConversationDrawerItem(
     /** 清空聊天记录（仅 [isMainConv] 时显示） */
     onClear: () -> Unit = {},
     /** 组内会话：标题前显示小圆点，表达文件树层级 */
-    leadingDot: Boolean = false
+    leadingDot: Boolean = false,
+    /** 多选模式：行首显示勾选框，`selected` 表示勾选状态而非「当前会话」 */
+    showSelectionBox: Boolean = false,
 ) {
     val container = if (selected) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
@@ -1058,6 +1156,28 @@ private fun ConversationDrawerItem(
                 .padding(start = 12.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (showSelectionBox) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = 9.dp)
+                        .size(17.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
+            }
             if (leadingDot) {
                 Box(
                     modifier = Modifier

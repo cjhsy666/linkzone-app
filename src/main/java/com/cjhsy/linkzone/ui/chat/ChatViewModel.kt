@@ -976,8 +976,25 @@ class ChatViewModel(
      * 后台期间系统会挂起网络/CPU，WS 必断或假死——
      * 消息不会丢（回复已落库），回前台这里把断连期间的消息/未读补回来。
      */
+    /**
+     * App 是否在前台。
+     *
+     * 只在「生成结束时要不要弹通知」这一处用到：用户正看着屏幕时
+     * 消息已经在眼前，再弹一条只会挡视线。
+     */
+    @Volatile
+    private var appInForeground = true
+
+    /** 完成提醒的偏好（设备级，不随登出清空） */
+    private val notifyPrefs by lazy {
+        com.cjhsy.linkzone.core.storage.NotifyPrefs(appContext)
+    }
+
     private val appLifecycleObserver = object : DefaultLifecycleObserver {
         override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
+            appInForeground = true
+            // 回到前台时收掉「回复已完成」：用户已经看到了
+            com.cjhsy.linkzone.service.TurnDoneNotifier.clear(appContext)
             // 游客模式没有 WS 连接，也没有云端会话可补拉：直接跳过。
             // 否则每次回到前台都会打一次注定 401 的 loadConversations，
             // 在无网络/无账号时表现为「一直转圈」。
@@ -985,6 +1002,23 @@ class ChatViewModel(
             socketManager.resume()
             syncAfterReconnect()
         }
+
+        override fun onStop(owner: androidx.lifecycle.LifecycleOwner) {
+            appInForeground = false
+        }
+    }
+
+    /**
+     * 生成结束时的完成提醒。
+     *
+     * 三条件同时满足才弹：用户开了开关、App 在后台、这轮不是被用户主动
+     * 中断（主动停止的人知道自己停了，不需要通知）。
+     */
+    private fun notifyTurnDoneIfNeeded(convName: String, interrupted: Boolean) {
+        if (appInForeground) return
+        if (interrupted) return
+        if (!notifyPrefs.notifyOnTurnDone) return
+        com.cjhsy.linkzone.service.TurnDoneNotifier.notifyDone(appContext, convName)
     }
 
     /**
@@ -3250,6 +3284,14 @@ class ChatViewModel(
                         thinkingMs = thinkingMs,
                         sources = sourceMap.map { (url, title) -> ChatSource(title = title, url = url) },
                         interrupted = wasInterrupted
+                    )
+                }
+                // 完成提醒：用户可能在锁屏等待，这是唯一能告知结束的方式。
+                // 放在 finalize 之后：先把消息落库，否则点通知进来可能还看不到它。
+                runCatching {
+                    notifyTurnDoneIfNeeded(
+                        convName = _state.value.currentName,
+                        interrupted = wasInterrupted,
                     )
                 }
                 // 已切到别的会话时不复位生成态：新会话的 generating 由 openConv 自己初始化

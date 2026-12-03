@@ -20,6 +20,34 @@ object TtsPlayer {
     /** 引擎单次可朗读的最大字符数（系统上限 4000，留余量） */
     private const val MAX_CHUNK = 3800
 
+    /**
+     * 语速 / 音高。
+     *
+     * 由 [applyVoiceSettings] 写入，引擎就绪时立即生效，未就绪则在
+     * 初始化回调里应用。用 @Volatile 是因为写入来自 UI 线程，
+     * 读取发生在 TTS 的 binder 回调线程。
+     */
+    @Volatile
+    private var speechRate: Float = 1.0f
+
+    @Volatile
+    private var pitch: Float = 1.0f
+
+    /**
+     * 更新朗读参数。
+     *
+     * 引擎已就绪时立刻应用（用户拖动滑块就能听到变化）；
+     * 尚未创建时只记下来，等 [ensureEngine] 初始化完成再应用。
+     */
+    fun applyVoiceSettings(rate: Float, voicePitch: Float) {
+        speechRate = rate.coerceIn(0.5f, 2.5f)
+        pitch = voicePitch.coerceIn(0.5f, 2.0f)
+        val engine = tts ?: return
+        if (!initOk) return
+        runCatching { engine.setSpeechRate(speechRate) }
+        runCatching { engine.setPitch(pitch) }
+    }
+
     /** 当前朗读的消息 key（消息 id）；null = 空闲。含初始化/排队中 */
     var currentKey by mutableStateOf<String?>(null)
         private set
@@ -83,6 +111,10 @@ object TtsPlayer {
                 if (status == TextToSpeech.SUCCESS && engine != null) {
                     initOk = true
                     runCatching { engine.setLanguage(Locale.getDefault()) }
+                    // 语速/音高必须在 setLanguage 之后设置：部分引擎在语言
+                    // 未就绪时会忽略这两个参数。
+                    runCatching { engine.setSpeechRate(speechRate) }
+                    runCatching { engine.setPitch(pitch) }
                     engine.setOnUtteranceProgressListener(listener)
                     val chunks = awaitingInit
                     awaitingInit = null

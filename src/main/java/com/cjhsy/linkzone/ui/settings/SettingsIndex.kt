@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.ui.graphics.vector.ImageVector
 
 /**
@@ -154,6 +155,24 @@ enum class SettingsSpot(
         icon = Icons.Filled.Palette,
         keywords = listOf("theme", "主题", "深色", "浅色", "暗色", "夜间", "取色"),
     ),
+    VOICE_SETTINGS(
+        id = "voice_settings",
+        title = "朗读",
+        subtitle = "语速、音高与试听",
+        group = SettingsGroupKind.Appearance,
+        destination = SettingsDestination.Route(Targets.VOICE),
+        icon = Icons.Filled.VolumeUp,
+        keywords = listOf("tts", "语音", "朗读", "语速", "音高", "播报", "声音"),
+    ),
+    NOTIFICATION_SETTINGS(
+        id = "notification_settings",
+        title = "通知",
+        subtitle = "回复完成时提醒",
+        group = SettingsGroupKind.Appearance,
+        destination = SettingsDestination.Route(Targets.NOTIFICATION_PREFS),
+        icon = Icons.Filled.Notifications,
+        keywords = listOf("notification", "提醒", "通知", "完成", "声音"),
+    ),
 
     // ---------- 连接 ----------
     ACCOUNT(
@@ -237,10 +256,12 @@ object Targets {
     const val LLM_MEMORY = "llm_memory"
     const val LLM_LOCAL_TOOLS = "llm_local_tools"
     const val LLM_WORKSPACE = "llm_workspace"
-    const val APPEARANCE = "appearance"
+    const val STATS = "stats"
     const val PROFILE = "profile"
     const val REMOTE_SERVERS = "remote_servers"
-    const val STATS = "stats"
+    const val APPEARANCE = "appearance"
+    const val VOICE = "voice"
+    const val NOTIFICATION_PREFS = "notification_prefs"
 }
 
 /**

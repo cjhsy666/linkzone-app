@@ -74,6 +74,10 @@ fun AppSettingsScreen(
     onStats: () -> Unit,
     /** 外观：深色模式与动态取色 */
     onAppearance: () -> Unit,
+    /** 朗读：语速与音高 */
+    onVoice: () -> Unit,
+    /** 通知：回复完成提醒 */
+    onNotificationPrefs: () -> Unit,
     /** 设置搜索：跨页面查找设置项 */
     onSearchSettings: () -> Unit,
     /** 是否已登录：游客态隐藏账号相关入口（点了会 401） */
@@ -143,6 +147,8 @@ fun AppSettingsScreen(
         item {
             SettingsGroup(title = "外观") {
                 SettingsSpotRow(SettingsSpot.APPEARANCE, onAppearance)
+                SettingsSpotRow(SettingsSpot.VOICE_SETTINGS, onVoice)
+                SettingsSpotRow(SettingsSpot.NOTIFICATION_SETTINGS, onNotificationPrefs)
             }
         }
 

@@ -52,6 +52,10 @@ object Routes {
     const val APPEARANCE = "appearance"
     /** 设置搜索：跨页面查找设置项 */
     const val SETTINGS_SEARCH = "settings_search"
+    /** 朗读：语速与音高 */
+    const val VOICE = "voice"
+    /** 通知：回合完成提醒 */
+    const val NOTIFICATION_PREFS = "notification_prefs"
     const val LLM_HUB = "llm_hub"
     const val LLM_PROVIDERS = "llm_providers"
     const val LLM_AGENTS = "llm_agents"
@@ -214,6 +218,8 @@ fun AppNavHost(
                 onRemoteServers = { navController.navigate(Routes.REMOTE_SERVERS) },
                 onStats = { navController.navigate(Routes.STATS) },
                 onAppearance = { navController.navigate(Routes.APPEARANCE) },
+                onVoice = { navController.navigate(Routes.VOICE) },
+                onNotificationPrefs = { navController.navigate(Routes.NOTIFICATION_PREFS) },
                 onSearchSettings = { navController.navigate(Routes.SETTINGS_SEARCH) },
             )
         }
@@ -230,6 +236,18 @@ fun AppNavHost(
 
         composable(Routes.APPEARANCE) {
             com.cjhsy.linkzone.ui.settings.AppearanceScreen(
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(Routes.VOICE) {
+            com.cjhsy.linkzone.ui.settings.VoiceScreen(
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(Routes.NOTIFICATION_PREFS) {
+            com.cjhsy.linkzone.ui.settings.NotificationPrefsScreen(
                 onBack = { navController.popBackStack() }
             )
         }
