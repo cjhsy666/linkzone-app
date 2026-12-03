@@ -39,6 +39,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PushPin
@@ -138,6 +140,10 @@ fun AppDrawer(
     /** 已配置的远程服务器（通道选择器里逐台列出） */
     remoteServers: List<com.cjhsy.linkzone.core.host.RemoteServerConfig> = emptyList(),
     currentConvId: String,
+    /** 已归档的会话 id：从主列表挪到抽屉底部的「已归档」折叠区 */
+    archivedConvIds: Set<String> = emptySet(),
+    /** 归档 / 取消归档 */
+    onArchiveConversation: (String, Boolean) -> Unit = { _, _ -> },
     onSwitchConversation: (String) -> Unit,
     onDeleteConversation: (String) -> Unit,
     onPinConversation: (String, Boolean) -> Unit = { _, _ -> },
@@ -199,8 +205,11 @@ fun AppDrawer(
     }
     // 列表可见会话：先按搜索词过滤，再按活动状态筛选（见下方 listable）。
     // 云端会话从列表里剔除——它由上方固定卡独占，否则会出现两次。
-    val searched = remember(searchQuery, conversations) {
-        val withoutMain = conversations.filter { !ConversationHostGrouping.hostOf(it).isCloud }
+    // 已归档的同样剔除：它们只在抽屉底部的「已归档」折叠区出现。
+    val searched = remember(searchQuery, conversations, archivedConvIds) {
+        val withoutMain = conversations.filter {
+            !ConversationHostGrouping.hostOf(it).isCloud && it.id !in archivedConvIds
+        }
         if (searchQuery.isBlank()) withoutMain
         else withoutMain.filter { it.name.contains(searchQuery, ignoreCase = true) }
     }
@@ -213,6 +222,12 @@ fun AppDrawer(
     }
     val pinned = remember(listable) { listable.filter { it.pinned } }
     val normal = remember(listable) { listable.filter { !it.pinned } }
+
+    // 已归档的会话：不进主列表，只在底部折叠区。默认收起。
+    val archivedConversations = remember(conversations, archivedConvIds) {
+        conversations.filter { it.id in archivedConvIds }
+    }
+    var archivedExpanded by remember { mutableStateOf(false) }
 
     // 智能体分组：列表内可能有多个智能体（通道级 activeHost 收全部）
     val agentGroups = remember(listable, agents, serverAgents) {
@@ -252,6 +267,11 @@ fun AppDrawer(
                     menuConv = null
                     onPinConversation(conv.id, !conv.pinned)
                 },
+                onArchive = {
+                    menuConv = null
+                    onArchiveConversation(conv.id, !archivedConvIds.contains(conv.id))
+                },
+                archived = archivedConvIds.contains(conv.id),
                 onDelete = {
                     menuConv = null
                     pendingDelete = conv
@@ -498,6 +518,25 @@ fun AppDrawer(
                         }
                         if (expanded) {
                             items(group.convs, key = { it.id }) { conv -> convRow(conv, false) }
+                        }
+                    }
+                }
+
+                // 已归档：折叠在最底部。只在真的有归档项时出现 ——
+                // 一个永远空着的入口只会让人以为功能坏了。
+                if (archivedConversations.isNotEmpty()) {
+                    item(key = "archived-header") {
+                        Spacer(Modifier.height(10.dp))
+                        AgentGroupHeader(
+                            name = "已归档",
+                            count = archivedConversations.size,
+                            expanded = archivedExpanded,
+                            onClick = { archivedExpanded = !archivedExpanded },
+                        )
+                    }
+                    if (archivedExpanded) {
+                        items(archivedConversations, key = { "a-" + it.id }) { conv ->
+                            convRow(conv, false)
                         }
                     }
                 }
@@ -988,6 +1027,9 @@ private fun ConversationDrawerItem(
     onDismissMenu: () -> Unit = {},
     onRename: () -> Unit = {},
     onPin: () -> Unit = {},
+    onArchive: () -> Unit = {},
+    /** 当前是否已归档（决定菜单显示「归档」还是「取消归档」） */
+    archived: Boolean = false,
     onDelete: () -> Unit = {},
     /**
      * 是否云端主会话。
@@ -1132,6 +1174,21 @@ private fun ConversationDrawerItem(
                 },
                 onClick = onPin
             )
+            // 归档：不删除，只是从主列表收起。放在删除之前 ——
+            // 删除是不可逆的，应该离手指最远。
+            if (!isMainConv) {
+                DropdownMenuItem(
+                    text = { Text(if (archived) "取消归档" else "归档") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (archived) Icons.Filled.Unarchive else Icons.Filled.Archive,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    },
+                    onClick = onArchive
+                )
+            }
             if (isMainConv) {
                 // 云端单例：清空与删除都提供，但用意不同——
                 //   · 清空：消息没了，会话与入口保留（常用）

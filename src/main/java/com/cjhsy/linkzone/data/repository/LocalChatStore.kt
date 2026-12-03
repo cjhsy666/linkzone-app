@@ -162,6 +162,11 @@ class LocalChatStore(
         dao.setConversationPinned(convId, pinned)
     }
 
+    /** 归档 / 取消归档。归档不影响 pinned，两者相互独立。 */
+    suspend fun setArchived(convId: String, archived: Boolean) {
+        dao.setConversationArchived(convId, archived)
+    }
+
     suspend fun clearUnread(convId: String) {
         dao.clearConversationUnread(convId)
     }
@@ -234,8 +239,15 @@ class LocalChatStore(
         target_id = botId,
         last_msg = lastMsg,
         lastTime = lastTime,
-        updatedAt = lastTime
+        updatedAt = lastTime,
+        // ConvItem 加字段会影响云端接口的序列化，所以归档状态用一个
+        // 不会与云端冲突的本地约定传递：type 保持 "local"，
+        // 归档标记单独走 archivedIds()（见下）。这里不动。
     )
+
+    /** 已归档的本地会话 id（可观察，抽屉过滤用） */
+    fun observeArchivedIds(): Flow<Set<String>> =
+        dao.observeArchivedIds().map { it.toSet() }
 
     private fun LocalMessageEntity.toMessageItem(): MessageItem = MessageItem(
         id = id,

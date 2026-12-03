@@ -59,7 +59,7 @@ abstract class AppDatabase : RoomDatabase() {
          * 「哪些版本有 Migration 覆盖」都读它。两处各写一个数字，
          * 加迁移时漏改一处就会让 DbSafety 误判（该备份的没备份）。
          */
-        const val SCHEMA_VERSION = 10
+        const val SCHEMA_VERSION = 11
 
         /** v1 → v2：新增收藏消息表 */
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -301,6 +301,19 @@ abstract class AppDatabase : RoomDatabase() {
                         json TEXT NOT NULL
                     )
                     """.trimIndent()
+                )
+            }
+        }
+        /**
+         * v10 → v11：本地会话新增 archived 列（归档 = 从列表收起但保留）。
+         *
+         * SQLite 的 ADD COLUMN 必须给默认值：老数据全部视为「未归档」，
+         * 否则升级后所有会话会突然从列表里消失。
+         */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE llm_local_conversation ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"
                 )
             }
         }

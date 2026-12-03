@@ -4366,6 +4366,38 @@ class ChatViewModel(
      * 手动重命名本地会话（抽屉长按菜单「重命名」）。
      * 改的是当前会话时同步顶部标题；同时锁定标题，AI 不再自动覆盖。
      */
+    /**
+     * 归档 / 取消归档本地会话。
+     *
+     * 归档不删除、不改变 pinned —— 它只让会话从默认列表里消失，
+     * 归到抽屉的「已归档」折叠区。云端会话没有归档（服务端有 archive 接口，
+     * 但那是跨设备的服务端状态，与本地这份 UI 状态语义不同）。
+     */
+    fun archiveConversation(convId: String, archived: Boolean) {
+        if (!isLocalConvId(convId)) return
+        viewModelScope.launch {
+            localStore.setArchived(convId, archived)
+            // 归档了正在看的会话：切到同通道下一条，否则界面停在一个
+            // 已经不在列表里的会话上
+            if (archived && _state.value.currentConvId == convId) {
+                val next = conversations.value
+                    .firstOrNull { it.id != convId && ConversationHostGrouping.hostOf(it).belongsTo(_activeHost.value) }
+                if (next != null) openConv(next)
+            }
+        }
+    }
+
+    /**
+     * 已归档的会话 id（StateFlow）。
+     *
+     * 抽屉要用它把归档项从主列表剔除，所以必须可观察 ——
+     * 归档后列表要立刻少一行。直接转发 DAO 的观察查询：
+     * 不叠加到 conversations 上，因为那条链每次变更都要重新过滤整表。
+     */
+    val archivedIds: StateFlow<Set<String>> =
+        localStore.observeArchivedIds()
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
     fun renameConversation(convId: String, name: String) {
         if (!isLocalConvId(convId)) return
         val trimmed = name.trim().take(RENAME_MAX_LEN)

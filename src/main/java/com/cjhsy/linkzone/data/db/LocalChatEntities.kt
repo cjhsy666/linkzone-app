@@ -33,6 +33,13 @@ data class LocalConversationEntity(
      * 仅影响本会话，不回写 llm_agent 表。null = 跟随原智能体最新配置。
      */
     val agentOverrideJson: String? = null,
+    /**
+     * 已归档：会话还在，但从默认列表里收起。
+     *
+     * 与「删除」的区别是它可逆；与「置顶」的区别是它不改变顺序，
+     * 只是从主列表挪到「已归档」入口下。
+     */
+    val archived: Boolean = false,
 )
 
 /**
@@ -84,6 +91,19 @@ interface LocalChatDao {
 
     @Query("UPDATE llm_local_conversation SET pinned = :pinned WHERE id = :convId")
     suspend fun setConversationPinned(convId: String, pinned: Boolean)
+
+    @Query("UPDATE llm_local_conversation SET archived = :archived WHERE id = :convId")
+    suspend fun setConversationArchived(convId: String, archived: Boolean)
+
+    /**
+     * 已归档会话的 id（可观察）。
+     *
+     * 单独一条查询而不是从 [observeConversations] 里过滤：
+     * ConvItem 是跨云端/本地/远程共用的模型，为了归档给它加个字段
+     * 会牵连云端接口的序列化。这里只取 id，代价最小。
+     */
+    @Query("SELECT id FROM llm_local_conversation WHERE archived = 1")
+    fun observeArchivedIds(): Flow<List<String>>
 
     @Query("UPDATE llm_local_conversation SET unread = 0 WHERE id = :convId")
     suspend fun clearConversationUnread(convId: String)
