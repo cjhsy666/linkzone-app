@@ -58,6 +58,18 @@ android {
         checkReleaseBuilds false
         abortOnError false
     }
+    testOptions {
+        unitTests.all { t ->
+            // 默认只打印「AssertionError at X.kt:101」，看不到实际值。
+            // 断言里把 len/parts/head/tail 拼进 message，再让 Gradle 输出完整
+            // 堆栈，CI 上就能直接定位，不必反复加日志猜。
+            t.testLogging {
+                events "failed"
+                exceptionFormat "full"
+                showStandardStreams = true
+            }
+        }
+    }
     buildFeatures {
         compose true
     }
