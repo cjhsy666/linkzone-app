@@ -60,6 +60,16 @@ fun Throwable.toUserMessage(fallback: String = ErrorMessages.GENERIC): String {
         // 模型服务
         raw.contains("Failed to get response", ignoreCase = true) -> ErrorMessages.MODEL_RESPONSE_FAIL
         raw.contains("Stream failed", ignoreCase = true) -> ErrorMessages.MODEL_STREAM_FAIL
+        // 服务端 llm 层的三类流中断。文案必须区分开：
+        // 「idle timeout」才是上游真的不说话；「aborted: caller ctx deadline」
+        // 是网关/请求预算到期（配置问题，不是网络差）；「truncated」是上游提前断流。
+        raw.contains("stream idle timeout", ignoreCase = true)
+            || raw.contains("stream timeout", ignoreCase = true) -> ErrorMessages.MODEL_STREAM_TIMEOUT
+        raw.contains("stream aborted", ignoreCase = true) -> ErrorMessages.MODEL_STREAM_TIMEOUT
+        raw.contains("stream truncated", ignoreCase = true) -> ErrorMessages.MODEL_STREAM_FAIL
+        raw.contains("context_length_exceeded", ignoreCase = true)
+            || raw.contains("maximum context length", ignoreCase = true)
+            || raw.contains("too many tokens", ignoreCase = true) -> ErrorMessages.MODEL_CONTEXT_TOO_LARGE
 
         // 工具
         raw.contains("MCP", ignoreCase = true) -> ErrorMessages.MCP_EXEC_FAIL

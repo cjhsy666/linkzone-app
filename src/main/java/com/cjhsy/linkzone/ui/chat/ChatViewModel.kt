@@ -41,6 +41,10 @@ import com.cjhsy.linkzone.ai.ui.UIMessage
 import com.cjhsy.linkzone.ai.ui.UIMessageAnnotation
 import com.cjhsy.linkzone.ai.document.DocumentParser
 import com.cjhsy.linkzone.ai.ui.UIMessagePart
+import com.cjhsy.linkzone.ai.ui.CONTEXT_CHAR_BUDGET
+import com.cjhsy.linkzone.ai.ui.clampToolOutputs
+import com.cjhsy.linkzone.ai.ui.estimatedChars
+import com.cjhsy.linkzone.ai.ui.limitByBudget
 import com.cjhsy.linkzone.ai.ui.limitContext
 import com.cjhsy.linkzone.data.model.LlmAgent
 import com.cjhsy.linkzone.data.model.LlmPromptInjector
@@ -3245,7 +3249,10 @@ class ChatViewModel(
                         event.sources.forEach { sourceMap.putIfAbsent(it.url, it.title) }
                     }
                     is com.cjhsy.linkzone.ai.exec.ExecutionEvent.Failed -> {
-                        _state.value = _state.value.copy(error = event.message)
+                        // 引擎抛出的是 provider/网关的原始英文，必须过一遍翻译：
+                        // 之前直接写 event.message，用户看到的是
+                        // 「stream timeout: no data received within 2m0s」这种内部文案。
+                        _state.value = _state.value.copy(error = event.message.toUserMessage(ErrorMessages.CHAT_GENERATE))
                     }
                     else -> Unit
                 }
@@ -3851,6 +3858,14 @@ class ChatViewModel(
             else -> history.limitContext(agent.contextMessageLimit)
         }
         messages += compressed
+            // 先把单条工具结果压到 6KB（本轮刚跑完的是 32KB 级原文），
+            // 再按字符预算截断。顺序不能反：先截窗口会把刚跑的工具结果整条丢掉。
+            .clampToolOutputs()
+            // 第二道闸：按字符预算截断。
+            // 条数限制治不了「一条 workspace_shell 结果 32KB」这种情况，
+            // 实测出现过单轮 47 万 prompt tokens → 服务端 prefill 一分多钟
+            // → 任何上游超时都先于首个 token 触发（表现为"流式一直超时"）。
+            .limitByBudget()
             .let {
                 if (agent.enableTimeReminder) {
                     applyTimeReminder(it, agent.timeReminderIntervalMinutes)
@@ -3871,15 +3886,9 @@ class ChatViewModel(
             val lorebooks = llmRepository.getLorebooks()
             LlmPromptInjector.apply(messages, prompts, lorebooks, agent.promptIds, agent.lorebookIds)
         }
-        android.util.Log.d("LZC-image", "context built: " + result.joinToString { m ->
-            m.role.name.lowercase() + m.parts.joinToString(prefix = "[", postfix = "]") { p ->
-                when (p) {
-                    is UIMessagePart.Image -> "image(${p.url.take(24)}…len=${p.url.length})"
-                    is UIMessagePart.Text -> "text"
-                    else -> p::class.simpleName ?: "?"
-                }
-            }
-        })
+        android.util.Log.d("LZC-ctx", "context built: msgs=${result.size} " +
+            "chars=${result.sumOf { it.estimatedChars() }} budget=$CONTEXT_CHAR_BUDGET " +
+            "toolOutputs=${result.sumOf { m -> m.parts.filterIsInstance<UIMessagePart.Tool>().size }}")
         return result
     }
 

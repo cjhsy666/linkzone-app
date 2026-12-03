@@ -8,6 +8,9 @@ import com.cjhsy.linkzone.ai.ui.UIMessageAnnotation
 import com.cjhsy.linkzone.ai.ui.UIMessagePart
 import kotlinx.coroutines.CancellationException
 
+/** 首包前允许的重试次数。只覆盖「一个 token 都没吐出来」的情况。 */
+private const val MAX_PRE_TOKEN_RETRIES = 2
+
 /**
  * 本地生成引擎：跑完一整轮「模型 → 工具 → 模型 → …」的循环。
  *
@@ -36,7 +39,7 @@ import kotlinx.coroutines.CancellationException
  * # 不做的事
  *
  * - 不判断「是不是当前会话」（由调用方在 sink 里决定要不要渲染）
- * - 不重试（provider 层自己处理）
+ * - 不重试已完成部分的生成（只在首包前重试，见 [run] 里的内层循环）
  * - 不保存（返回值交给调用方）
  */
 class LocalExecutionEngine {
@@ -54,8 +57,6 @@ class LocalExecutionEngine {
         sink: EventSink,
     ): ExecutionResult {
         sink(ExecutionEvent.Started(spec.convId, spec.botMessageId))
-
-        val handler = com.cjhsy.linkzone.ai.ui.StreamChunkHandler(null)
 
         var messages = spec.messages
         var latestText = ""
@@ -81,54 +82,91 @@ class LocalExecutionEngine {
                     break
                 }
                 val stepStartedAt = host.now()
+                // 首包前失败重试。
+                //
+                // 为什么必要：服务端在 prefill 超大上下文时可能先触发上游超时，
+                // 此时本轮一个 token 都还没吐出来。上一次的工具结果仍完整躺在
+                // messages 里，直接重跑往往就能成功——不重试的话，用户前面跑完的
+                // 五个工具调用会被白白丢掉，只能整轮重发（然后再次超时）。
+                //
+                // 只在「本轮还没有新正文」时重试：一旦已有内容再重跑，会把半截
+                // 回答变成两遍，用户看到的是重复文本。
+                val textBeforeAttempt = latestText
+                val thinkingBeforeAttempt = latestThinking
+                var streamAttempt = 0
+                while (true) {
+                    // 每次尝试都用全新的 handler：它带 part 索引状态，
+                    // 复用会把上一条失败流的索引带进新流。
+                    val snapshot = messages
+                    val handler = com.cjhsy.linkzone.ai.ui.StreamChunkHandler(null)
+                    try {
+                        host.stream(snapshot, spec.tools).collect { chunk ->
+                            messages = handler.handle(messages, chunk)
+                            val now = host.now()
 
-                host.stream(messages, spec.tools).collect { chunk ->
-                    messages = handler.handle(messages, chunk)
-                    val now = host.now()
+                            val due = chunk is StreamChunk.Finish ||
+                                now - lastEmitAt >= spec.throttleMs
+                            if (!due) return@collect
 
-                    val due = chunk is StreamChunk.Finish ||
-                        now - lastEmitAt >= spec.throttleMs
-                    if (!due) return@collect
+                            lastEmitAt = now
+                            val last = messages.lastOrNull()
+                            if (last == null || last.role != MessageRole.ASSISTANT) return@collect
 
-                    lastEmitAt = now
-                    val last = messages.lastOrNull()
-                    if (last == null || last.role != MessageRole.ASSISTANT) return@collect
+                            val tail = last.toText()
+                            latestText = if (spec.continueFromText.isNotEmpty()) {
+                                spec.continueFromText + tail
+                            } else {
+                                tail
+                            }
+                            latestThinking = last.parts
+                                .filterIsInstance<UIMessagePart.Reasoning>()
+                                .joinToString("") { it.reasoning }
 
-                    val tail = last.toText()
-                    latestText = if (spec.continueFromText.isNotEmpty()) {
-                        spec.continueFromText + tail
-                    } else {
-                        tail
-                    }
-                    latestThinking = last.parts
-                        .filterIsInstance<UIMessagePart.Reasoning>()
-                        .joinToString("") { it.reasoning }
+                            // 联网搜索来源：按 url 去重累积
+                            last.annotations
+                                .filterIsInstance<UIMessageAnnotation.UrlCitation>()
+                                .forEach { c ->
+                                    if (c.url.isNotBlank()) sourceMap.putIfAbsent(c.url, c.title)
+                                }
 
-                    // 联网搜索来源：按 url 去重累积
-                    last.annotations
-                        .filterIsInstance<UIMessageAnnotation.UrlCitation>()
-                        .forEach { c ->
-                            if (c.url.isNotBlank()) sourceMap.putIfAbsent(c.url, c.title)
+                            // 思考计时：首个思考片段开始，正文出现即结束
+                            if (latestThinking.isNotBlank() && thinkingStartedAt == 0L) {
+                                thinkingStartedAt = now
+                            }
+                            if (latestText.isNotBlank() && latestThinking.isNotBlank() &&
+                                thinkingEndedAt == 0L
+                            ) {
+                                thinkingEndedAt = now
+                            }
+
+                            // 无内容变化（usage / 元数据 / 空 delta）不打扰 UI
+                            if (latestText != lastEmittedText) {
+                                lastEmittedText = latestText
+                                sink(ExecutionEvent.TextUpdate(latestText))
+                            }
+                            if (latestThinking != lastEmittedThinking) {
+                                lastEmittedThinking = latestThinking
+                                sink(ExecutionEvent.ThinkingUpdate(latestThinking))
+                            }
                         }
-
-                    // 思考计时：首个思考片段开始，正文出现即结束
-                    if (latestThinking.isNotBlank() && thinkingStartedAt == 0L) {
-                        thinkingStartedAt = now
-                    }
-                    if (latestText.isNotBlank() && latestThinking.isNotBlank() &&
-                        thinkingEndedAt == 0L
-                    ) {
-                        thinkingEndedAt = now
-                    }
-
-                    // 无内容变化（usage / 元数据 / 空 delta）不打扰 UI
-                    if (latestText != lastEmittedText) {
-                        lastEmittedText = latestText
-                        sink(ExecutionEvent.TextUpdate(latestText))
-                    }
-                    if (latestThinking != lastEmittedThinking) {
-                        lastEmittedThinking = latestThinking
-                        sink(ExecutionEvent.ThinkingUpdate(latestThinking))
+                        break
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // 已产生新正文就放弃重试，交给外层转成 Failed
+                        val produced = messages.lastOrNull()
+                            ?.takeIf { it.role == MessageRole.ASSISTANT }
+                            ?.toText().orEmpty()
+                        val hasNewContent = produced.isNotBlank() && produced != textBeforeAttempt
+                        if (hasNewContent || streamAttempt >= MAX_PRE_TOKEN_RETRIES) throw e
+                        streamAttempt++
+                        // 线性退避：立刻重连往往撞在同一个上游拥塞上
+                        kotlinx.coroutines.delay(1_000L * streamAttempt)
+                        messages = snapshot
+                        latestText = textBeforeAttempt
+                        latestThinking = thinkingBeforeAttempt
+                        lastEmittedText = textBeforeAttempt
+                        lastEmittedThinking = thinkingBeforeAttempt
                     }
                 }
 

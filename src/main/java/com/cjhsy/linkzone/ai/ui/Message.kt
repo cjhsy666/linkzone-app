@@ -162,6 +162,133 @@ fun List<UIMessagePart>.isEmptyUIMessage(): Boolean {
 private const val CONTEXT_KEEP_RATIO = 0.5f
 
 /**
+ * 单次请求的上下文字符预算（不减 system）。
+ *
+ * 为什么需要「按字符」的第二道闸：`limitContext` 只数消息**条数**，
+ * 而一条 `workspace_shell` 结果就可能带 32KB，五条工具结果就顶掉几百条
+ * 普通消息的体积。实测出现过单轮 47 万 prompt tokens 的请求，服务端要
+ * prefill 一分多钟才能吐出第一个 token，任何上游超时都会先于它触发。
+ *
+ * 480k 字符 ≈ 120k token（中文按 2~3 字符/token、英文按 4 字符/token 取中），
+ * 留出输出空间，也远低于主流模型的上下文窗口。
+ */
+const val CONTEXT_CHAR_BUDGET = 480_000
+
+/**
+ * 估算一条消息在请求体里的字符量。
+ *
+ * 只求量级正确，不做精确 tokenize（那要引入词表，代价远大于收益）。
+ * 图片按内联后的 base64 长度折算：一张 1024px 的 JPEG 大约 8k 字符。
+ */
+fun UIMessage.estimatedChars(): Int = parts.sumOf { part ->
+    when (part) {
+        is UIMessagePart.Text -> part.text.length
+        is UIMessagePart.Reasoning -> part.reasoning.length
+        is UIMessagePart.Tool -> part.input.length + part.output.sumOf { out ->
+            when (out) {
+                is UIMessagePart.Text -> out.text.length
+                is UIMessagePart.Image -> IMAGE_EQUIV_CHARS
+                else -> 64
+            }
+        }
+        is UIMessagePart.Image -> IMAGE_EQUIV_CHARS
+        is UIMessagePart.Video, is UIMessagePart.Audio -> IMAGE_EQUIV_CHARS
+        is UIMessagePart.Document -> 4_000 + part.fileName.length
+        is UIMessagePart.ServerTool -> 512
+        is UIMessagePart.ToolCall, is UIMessagePart.ToolResult -> 256
+        is UIMessagePart.Search -> 256
+    }
+}
+
+private const val IMAGE_EQUIV_CHARS = 8_000
+
+/**
+ * 按字符预算截断上下文（条数截断之外的第二道闸）。
+ *
+ * 保留策略与 [limitContext] 一致：system 在前、压缩检查点必留、从尾部往前装。
+ * 唯一区别是装到超预算为止，而不是数到 limit 条为止。
+ *
+ * 截断点仍走 [alignContextStart]，不会把 tool call 和它的结果拆散——
+ * 拆散的请求会被上游直接判为非法。
+ */
+fun List<UIMessage>.limitByBudget(maxChars: Int = CONTEXT_CHAR_BUDGET): List<UIMessage> {
+    if (maxChars <= 0 || isEmpty()) return this
+    // 先做一次总量判断：没超预算就原样返回。
+    // 少了这一步，「刚好装得下」的路径会走到下面的拼接，把第一条 system 拼两遍。
+    if (sumOf { it.estimatedChars() } <= maxChars) return this
+
+    val checkpointIndex = indexOfLast { it.isContextCheckpoint }
+    val head = if (checkpointIndex >= 0) listOf(this[checkpointIndex]) else emptyList()
+    val bodyStart = if (checkpointIndex >= 0) checkpointIndex + 1 else 0
+    // 只钉住第一条 system：它是 agent 的人格与规则，丢了整轮都会跑偏。
+    // 后续注入的合成 system 属于历史的一部分，可以随窗口一起滚出去。
+    val pinnedSystem = when {
+        this[0].role != MessageRole.SYSTEM -> emptyList()
+        checkpointIndex == 0 -> emptyList() // 与 head 重复
+        else -> listOf(this[0])
+    }
+
+    var used = head.sumOf { it.estimatedChars() } + pinnedSystem.sumOf { it.estimatedChars() }
+    var start = size
+    // 第一条 system 已计入 used 并在结果里单独拼在最前，循环里不能再重复装一次
+    val pinnedIndex = if (pinnedSystem.isEmpty()) -1 else 0
+    for (i in (size - 1) downTo bodyStart) {
+        if (i == pinnedIndex) continue
+        val cost = this[i].estimatedChars()
+        // 至少要留一条消息，否则请求体里只剩 system，模型无从下手
+        if (used + cost > maxChars && start < size) break
+        used += cost
+        start = i
+    }
+    if (start >= size) return this
+    // 回退到安全点：不能在 tool 结果处开窗（它的 tool_call 被丢掉的话上游直接拒绝）。
+    // 必须在**完整列表**上回退，子列表上的下标已经失去前文，退不回去。
+    //
+    // 下界有两重约束：
+    //  - bodyStart：回退越过压缩检查点会让它被拼两次
+    //  - pinnedSystem 占用的下标（0）：它已单独拼在最前，subList 不能再包含一次
+    val lowerBound = maxOf(bodyStart, if (pinnedSystem.isEmpty()) 0 else 1)
+    val alignedStart = alignContextStart(start.coerceIn(lowerBound, size - 1))
+        .coerceIn(lowerBound, size - 1)
+    return pinnedSystem + head + subList(alignedStart, size)
+}
+
+/**
+ * 压缩单条工具结果的长度。
+ *
+ * 为什么在「组装上下文」时做，而不是落库时做：
+ * 落库的 `tool` 段已经截到 2000 字符（给历史回放用），但**本轮刚执行完**的
+ * 工具结果还完整躺在内存的 `messages` 里，是 32KB 级别的原文。一轮里跑五个
+ * `workspace_shell` 就会把 160KB 直接塞进下一次请求——正是"流式一直超时"的
+ * 直接原因之一。
+ *
+ * 保留头尾（报错信息通常在尾部），中间标注省略量，模型可据此再 grep。
+ */
+fun List<UIMessage>.clampToolOutputs(maxCharsPerTool: Int = 6_000): List<UIMessage> =
+    map outer@{ msg ->
+        if (msg.parts.none { it is UIMessagePart.Tool }) return@outer msg
+        msg.copy(parts = msg.parts.map inner@{ part ->
+            if (part !is UIMessagePart.Tool) return@inner part
+            val texts = part.output.filterIsInstance<UIMessagePart.Text>()
+            val joined = texts.joinToString("\n") { it.text }
+            if (joined.length <= maxCharsPerTool) return@inner part
+            val head = maxCharsPerTool * 3 / 4
+            val tail = maxCharsPerTool - head
+            val omitted = joined.length - head - tail
+            val clipped = buildString {
+                append(joined, 0, head)
+                append("\n[… ").append(omitted)
+                append(" chars omitted; narrow the command (grep/sed/head) to read the middle …]\n")
+                append(joined, joined.length - tail, joined.length)
+            }
+            // 只替换文本部分：工具产出的图片（image_generate 等）必须原样保留，
+            // 否则模型和用户都会看不到图，而且没有任何报错。
+            val nonText = part.output.filter { it !is UIMessagePart.Text }
+            part.copy(output = listOf(UIMessagePart.Text(clipped)) + nonText)
+        })
+    }
+
+/**
  * 截取实际发送给模型的上下文
  *
  * 先丢弃最后一个压缩检查点之前的消息(它们只保留给用户查看), 再按 [limit] 限制条数。

@@ -43,6 +43,9 @@ object ErrorMessages {
     const val MODEL_RATE_LIMIT = "模型服务限流，请稍后重试"
     const val MODEL_RESPONSE_FAIL = "模型服务响应失败"
     const val MODEL_STREAM_FAIL = "模型流式响应中断"
+    /** 上游长时间没有吐出任何字节：多半是上下文过大让 prefill 超时，或服务端繁忙 */
+    const val MODEL_STREAM_TIMEOUT = "模型响应超时（上下文可能过大或服务繁忙），请重试或新建会话"
+    const val MODEL_CONTEXT_TOO_LARGE = "上下文过大，请新建会话或开启上下文压缩"
     const val MODEL_LIST_EMPTY = "服务返回空模型列表，请检查地址与 Key"
 
     // ---------- 工具 / MCP ----------

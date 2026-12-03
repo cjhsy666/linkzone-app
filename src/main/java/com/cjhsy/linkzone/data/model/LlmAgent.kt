@@ -26,7 +26,7 @@ data class LlmAgent(
     val topP: Float? = null,
     val maxTokens: Int? = null,
     val reasoningLevel: ReasoningLevel = ReasoningLevel.AUTO,
-    /** 上下文消息条数上限，超出后阶梯式截断；0 表示不限制 */
+    /** 上下文消息条数上限，超出后阶梯式截断；0 = 不按条数限制（仍有字符预算兜底） */
     val contextMessageLimit: Int = 0,
     /** 单轮回复内工具调用步数上限；0 表示使用默认值（32） */
     val maxToolSteps: Int = 0,
