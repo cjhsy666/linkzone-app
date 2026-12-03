@@ -48,6 +48,8 @@ object Routes {
     const val SETTINGS = "settings"
     /** 设置中心：抽屉 ⚙ 的落点（分组入口 + 关于） */
     const val APP_SETTINGS = "app_settings"
+    /** 外观：深色模式与动态取色 */
+    const val APPEARANCE = "appearance"
     const val LLM_HUB = "llm_hub"
     const val LLM_PROVIDERS = "llm_providers"
     const val LLM_AGENTS = "llm_agents"
@@ -209,6 +211,13 @@ fun AppNavHost(
                 onProfile = { navController.navigate(Routes.PROFILE) },
                 onRemoteServers = { navController.navigate(Routes.REMOTE_SERVERS) },
                 onStats = { navController.navigate(Routes.STATS) },
+                onAppearance = { navController.navigate(Routes.APPEARANCE) },
+            )
+        }
+
+        composable(Routes.APPEARANCE) {
+            com.cjhsy.linkzone.ui.settings.AppearanceScreen(
+                onBack = { navController.popBackStack() }
             )
         }
 

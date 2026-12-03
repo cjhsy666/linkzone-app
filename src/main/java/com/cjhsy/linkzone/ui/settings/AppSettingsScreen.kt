@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.Card
@@ -70,6 +71,8 @@ fun AppSettingsScreen(
     onRemoteServers: () -> Unit,
     /** 用量统计 */
     onStats: () -> Unit,
+    /** 外观：深色模式与动态取色 */
+    onAppearance: () -> Unit,
     /** 是否已登录：游客态隐藏账号相关入口（点了会 401） */
     guest: Boolean = false,
 ) {
@@ -118,6 +121,18 @@ fun AppSettingsScreen(
                     title = "用量统计",
                     desc = "Token 用量、请求数与每日趋势",
                     onClick = onStats
+                )
+            }
+        }
+
+        // ---------- 外观 ----------
+        item {
+            SettingsGroup(title = "外观") {
+                SettingsRow(
+                    icon = Icons.Filled.Palette,
+                    title = "外观",
+                    desc = "深色模式、动态取色",
+                    onClick = onAppearance
                 )
             }
         }

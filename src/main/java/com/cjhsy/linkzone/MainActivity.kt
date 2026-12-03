@@ -45,13 +45,26 @@ class MainActivity : ComponentActivity() {
             File(filesDir, "last_crash.txt").takeIf { it.isFile }?.readText()
         }.getOrNull()
         setContent {
-            LinkZoneTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
+            val appearance = remember {
+                com.cjhsy.linkzone.ui.theme.AppearanceController(
+                    com.cjhsy.linkzone.core.storage.AppearancePrefs(this@MainActivity)
+                )
+            }
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.cjhsy.linkzone.ui.theme.LocalAppearance provides appearance
+            ) {
+                LinkZoneTheme(
+                    // resolveDark 是 @Composable：它在系统主题切换时会触发重组
+                    darkTheme = appearance.resolveDark(),
+                    dynamicColor = appearance.dynamicColor,
                 ) {
-                    AppNavHost()
-                    CrashReportDialog(crashText)
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background
+                    ) {
+                        AppNavHost()
+                        CrashReportDialog(crashText)
+                    }
                 }
             }
         }
