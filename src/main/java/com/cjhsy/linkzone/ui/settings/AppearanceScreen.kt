@@ -86,7 +86,7 @@ internal fun AppearanceScreen(onBack: () -> Unit) {
                         ThemeModeRow(
                             mode = mode,
                             selected = appearance.themeMode == mode,
-                            onClick = { appearance.setThemeMode(mode) },
+                            onClick = { appearance.updateThemeMode(mode) },
                         )
                     }
                 }
@@ -117,7 +117,7 @@ internal fun AppearanceScreen(onBack: () -> Unit) {
                     }
                     Switch(
                         checked = appearance.dynamicColor,
-                        onCheckedChange = { appearance.setDynamicColor(it) },
+                        onCheckedChange = { appearance.updateDynamicColor(it) },
                         enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                     )
                 }

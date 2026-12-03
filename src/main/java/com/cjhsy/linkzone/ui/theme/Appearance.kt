@@ -33,12 +33,12 @@ class AppearanceController(private val prefs: AppearancePrefs) {
     var dynamicColor: Boolean by mutableStateOf(prefs.dynamicColor)
         private set
 
-    fun setThemeMode(mode: ThemeMode) {
+    fun updateThemeMode(mode: ThemeMode) {
         themeMode = mode
         prefs.themeMode = mode
     }
 
-    fun setDynamicColor(enabled: Boolean) {
+    fun updateDynamicColor(enabled: Boolean) {
         dynamicColor = enabled
         prefs.dynamicColor = enabled
     }
