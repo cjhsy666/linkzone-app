@@ -43,10 +43,29 @@ fun Throwable.toUserMessage(fallback: String = ErrorMessages.GENERIC): String {
         is java.io.IOException -> return ErrorMessages.NETWORK
     }
 
-    // 空消息直接兜底
-    if (raw.isBlank()) return fallback
+    return raw.toUserMessageByKeyword(fallback)
+}
 
-    // 3. 按关键字翻译（只保留精准匹配，宽泛匹配宁可透传原文）
+/**
+ * 把一段**原始错误文本**翻译成用户文案。
+ *
+ * 为什么需要 String 版本：`ExecutionEvent.Failed` 携带的是引擎从
+ * provider/网关捕获到的一句 `String`（例如 `stream timeout: no data
+ * received within 2m0s`），已经脱离了 Throwable。没有这个重载时，调用方
+ * 只能把它原样贴到界面上，用户看到的就是服务端内部英文文案。
+ *
+ * 两个入口共用同一份关键字表，避免「异常路径翻译了、字符串路径没翻译」
+ * 这种只在一半路径上生效的修补。
+ */
+fun String.toUserMessage(fallback: String = ErrorMessages.GENERIC): String {
+    val raw = trim()
+    if (raw.isBlank()) return fallback
+    return raw.toUserMessageByKeyword(fallback)
+}
+
+// 3. 按关键字翻译（只保留精准匹配，宽泛匹配宁可透传原文）
+private fun String.toUserMessageByKeyword(fallback: String): String {
+    val raw = this
     return when {
         // HTTP 状态码透出
         raw.contains("401") -> ErrorMessages.AUTH_EXPIRED
