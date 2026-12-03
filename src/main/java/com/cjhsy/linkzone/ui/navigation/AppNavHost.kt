@@ -50,6 +50,8 @@ object Routes {
     const val APP_SETTINGS = "app_settings"
     /** 外观：深色模式与动态取色 */
     const val APPEARANCE = "appearance"
+    /** 设置搜索：跨页面查找设置项 */
+    const val SETTINGS_SEARCH = "settings_search"
     const val LLM_HUB = "llm_hub"
     const val LLM_PROVIDERS = "llm_providers"
     const val LLM_AGENTS = "llm_agents"
@@ -212,6 +214,17 @@ fun AppNavHost(
                 onRemoteServers = { navController.navigate(Routes.REMOTE_SERVERS) },
                 onStats = { navController.navigate(Routes.STATS) },
                 onAppearance = { navController.navigate(Routes.APPEARANCE) },
+                onSearchSettings = { navController.navigate(Routes.SETTINGS_SEARCH) },
+            )
+        }
+
+        composable(Routes.SETTINGS_SEARCH) {
+            com.cjhsy.linkzone.ui.settings.SettingsSearchScreen(
+                onBack = { navController.popBackStack() },
+                onOpen = { spot ->
+                    val route = (spot.destination as? com.cjhsy.linkzone.ui.settings.SettingsDestination.Route)?.route
+                    if (route != null) navController.navigate(route)
+                },
             )
         }
 

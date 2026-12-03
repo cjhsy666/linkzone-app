@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.Card
@@ -73,6 +74,8 @@ fun AppSettingsScreen(
     onStats: () -> Unit,
     /** 外观：深色模式与动态取色 */
     onAppearance: () -> Unit,
+    /** 设置搜索：跨页面查找设置项 */
+    onSearchSettings: () -> Unit,
     /** 是否已登录：游客态隐藏账号相关入口（点了会 401） */
     guest: Boolean = false,
 ) {
@@ -98,6 +101,32 @@ fun AppSettingsScreen(
                     fontWeight = FontWeight.Bold
                 )
                 TextButton(onClick = onBack) { Text("返回") }
+            }
+        }
+
+        // ---------- 搜索：设置项多了之后，「这项在哪一页」比翻页更贵 ----------
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                    .clickable(onClick = onSearchSettings)
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "搜索设置",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
