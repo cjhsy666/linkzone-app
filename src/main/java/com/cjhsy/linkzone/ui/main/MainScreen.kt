@@ -63,8 +63,6 @@ fun MainScreen(
     val profile by viewModel.profile.collectAsStateWithLifecycle()
     val loggedOut by viewModel.loggedOut.collectAsStateWithLifecycle()
     val guest by viewModel.guest.collectAsStateWithLifecycle()
-    // 已归档的本地会话 id：抽屉用它把归档项从主列表剔除、折叠到最底部。
-    val archivedConvIds by chatViewModel.archivedIds.collectAsStateWithLifecycle()
 
     // ChatViewModel 提升至此层：抽屉与会话页共享同一实例。
     // 只订阅抽屉/引擎选择器所需的少量字段（distinctUntilChanged 去重），
@@ -79,6 +77,8 @@ fun MainScreen(
     val convActivities by chatViewModel.convActivities.collectAsStateWithLifecycle()
     /** 当前宿主的会话列表（抽屉唯一数据源） */
     val drawerConversations by chatViewModel.activeConversations.collectAsStateWithLifecycle()
+    /** 已归档的本地会话 id：抽屉用它把归档项从主列表剔除、折叠到最底部 */
+    val archivedConvIds by chatViewModel.archivedIds.collectAsStateWithLifecycle()
     val drawerChat by remember(chatViewModel) {
         chatViewModel.state
             .map {
