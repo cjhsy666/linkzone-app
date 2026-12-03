@@ -150,7 +150,7 @@ interface LocalChatDao {
         "SELECT * FROM llm_local_message " +
             "WHERE convId = :convId AND recalled = 0 " +
             "AND (content LIKE '%' || :q || '%' ESCAPE '\\') " +
-            "ORDER BY timestamp ASC"
+            "ORDER BY timestamp ASC LIMIT :limit"
     )
     suspend fun searchInConversation(
         convId: String,
