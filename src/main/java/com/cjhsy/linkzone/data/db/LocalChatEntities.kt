@@ -128,6 +128,25 @@ interface LocalChatDao {
     @Query("SELECT * FROM llm_local_message WHERE convId = :convId ORDER BY timestamp ASC")
     suspend fun loadAll(convId: String): List<LocalMessageEntity>
 
+    /**
+     * 跨会话按内容搜消息（本地会话）。
+     *
+     * 用 LIKE 而不是 FTS：消息量在手机上通常是几千条，LIKE 全表扫一遍
+     * 也就几十毫秒；FTS 要额外建虚表 + 维护同步触发器，而它的收益
+     * （分词、排名）在这个规模上体现不出来。
+     *
+     * `recalled = 0` 排除已撤回的：搜到一条看不见的消息会让用户以为
+     * 「跳转坏了」。
+     */
+    @Query(
+        "SELECT m.* FROM llm_local_message m " +
+            "INNER JOIN llm_local_conversation c ON c.id = m.convId " +
+            "WHERE m.recalled = 0 AND c.archived = 0 " +
+            "AND (m.content LIKE '%' || :q || '%' ESCAPE '\\') " +
+            "ORDER BY m.timestamp DESC LIMIT :limit"
+    )
+    suspend fun searchMessages(q: String, limit: Int): List<LocalMessageEntity>
+
     @Upsert
     suspend fun insertMessage(entity: LocalMessageEntity)
 

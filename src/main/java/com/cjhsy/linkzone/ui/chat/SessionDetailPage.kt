@@ -115,6 +115,9 @@ internal fun SessionDetailPage(
     ) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             // ---------- 顶部：返回 + 标题 ----------
+            // 与外观/设置等页面同一套：左返回键 + 标题 + 右侧留白，
+            // 标题用 titleLarge + SemiBold。之前这里是标题左对齐紧贴返回键，
+            // 两行文字（标题 + 共 N 轮）挤在一起，与其他页面不像一家。
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -124,21 +127,28 @@ internal fun SessionDetailPage(
                 IconButton(onClick = onBack) {
                     Icon(Icons.Filled.ArrowBack, contentDescription = "返回")
                 }
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(2.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleLarge,
+                        text = "会话详情",
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
+                    )
+                    Spacer(Modifier.height(1.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = "共 ${turns.size} 轮",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
+                Text(
+                    text = "共 ${turns.size} 轮",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(end = 12.dp),
+                )
             }
 
             HorizontalDivider(
@@ -153,16 +163,13 @@ internal fun SessionDetailPage(
                 ),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                // ---------- 三格统计：用时 / 步骤 / 改动文件 ----------
+                // ---------- 统计卡：用时 / 步骤 / 改动文件 ----------
                 item(key = "stats") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        StatCell("用时", formatDuration(turns.sumOf { it.durationMs }), Modifier.weight(1f))
-                        StatCell("步骤", totalSteps.toString(), Modifier.weight(1f))
-                        StatCell("改动文件", changedFiles.toString(), Modifier.weight(1f))
-                    }
+                    StatsCard(
+                        duration = formatDuration(turns.sumOf { it.durationMs }),
+                        steps = totalSteps.toString(),
+                        files = changedFiles.toString(),
+                    )
                 }
 
                 // ---------- 来源信息 ----------
@@ -408,17 +415,56 @@ private fun toSteps(m: MessageItem): List<Step> = buildList {
 
 // ============ 组件 ============
 
+/**
+ * 统计卡片：三格并排，每格「数字 + 标签」，包在一张卡片里。
+ *
+ * 之前是三个裸文字直接排在页面上，和下方「运行位置 / 智能体」那组
+ * 右对齐的键值对是两套排版语言，看起来像两个页面拼在一起。
+ * 收进卡片后，它成为页面上的「第一块信息」，与下面的卡片同构。
+ */
 @Composable
-private fun StatCell(label: String, value: String, modifier: Modifier = Modifier) {
-    Column(modifier) {
+private fun StatsCard(duration: String, steps: String, files: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
+            .padding(vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        StatCell(duration, "用时", Modifier.weight(1f))
+        StatDivider()
+        StatCell(steps, "步骤", Modifier.weight(1f))
+        StatDivider()
+        StatCell(files, "改动文件", Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun StatDivider() {
+    Box(
+        Modifier
+            .height(28.dp)
+            .width(0.5.dp)
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
+    )
+}
+
+@Composable
+private fun StatCell(value: String, label: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Text(
             text = value,
-            style = MaterialTheme.typography.headlineSmall,
+            style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
         )
+        Spacer(Modifier.height(2.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }

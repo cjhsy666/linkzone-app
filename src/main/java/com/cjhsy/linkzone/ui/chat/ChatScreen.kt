@@ -8,6 +8,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
@@ -67,6 +68,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -95,6 +97,11 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.WifiOff
@@ -229,6 +236,29 @@ fun ChatScreen(
     var skillDraft by remember { mutableStateOf<String?>(null) }
     // 会话详情（点顶栏标题打开）
     var showSessionDetail by remember { mutableStateOf(false) }
+    // 点顶栏 + 时的确认框
+    var showNewConvConfirm by remember { mutableStateOf(false) }
+
+    /*
+     * 覆盖层与系统返回键。
+     *
+     * 详情页与搜索面板都是「盖在聊天页上的另一屏」，但它们是
+     * AnimatedVisibility 而不是导航目的地 —— 没有自己的返回栈，
+     * 所以系统返回键会直接退出 App。玩家点返回却发现整个 App 关掉，
+     * 是最容易被判定为「坏了」的交互。
+     *
+     * 按「最上层优先」注册：详情 > 搜索 > 扩展面板 > 模型面板。
+     * enabled=false 时 BackHandler 不拦截，事件继续往下传。
+     */
+    BackHandler(enabled = showSessionDetail) { showSessionDetail = false }
+    BackHandler(enabled = !showSessionDetail && state.searchOpen) { viewModel.closeSearch() }
+    BackHandler(enabled = !showSessionDetail && !state.searchOpen && showExtensionSheet) {
+        showExtensionSheet = false
+    }
+    BackHandler(
+        enabled = !showSessionDetail && !state.searchOpen && !showExtensionSheet && showModelSheet
+    ) { showModelSheet = false }
+    BackHandler(enabled = showNewConvConfirm) { showNewConvConfirm = false }
 
     // 模型选择面板打开时加载全部启用 Provider 的模型
     LaunchedEffect(showModelSheet) {
@@ -304,7 +334,12 @@ fun ChatScreen(
                 onOpenDrawer = onOpenDrawer,
                 onOpenSearch = viewModel::openSearch,
                 onOpenDetail = { showSessionDetail = true },
-                onNewConversation = onNewConversation,
+                // 新建对话：先确认。
+                //
+                // 之前点一下就直接开新会话 —— 手指擦到就丢开当前的，
+                // 而「回来」需要去抽屉里翻。这一步不可逆（当前会话不会
+                // 被销毁，但用户的注意力被切走了），所以值得一次确认。
+                onNewConversation = { showNewConvConfirm = true },
                 // 标题下那行：区分本机直连 / 服务端 SSE / 云端连接状态
                 statusLabel = when {
                     isHarness -> "服务端 · SSE"
@@ -325,7 +360,7 @@ fun ChatScreen(
                     state = state,
                     onQueryChange = viewModel::updateSearchQuery,
                     onClose = viewModel::closeSearch,
-                    onJump = viewModel::jumpToSearchResult,
+                    onJump = viewModel::jumpToSearchHit,
                     modifier = Modifier.weight(1f)
                 )
             } else {
@@ -662,6 +697,33 @@ fun ChatScreen(
     }
 
     }  // Box
+
+    // ---------- 新建对话确认 ----------
+    if (showNewConvConfirm) {
+        val remains = state.messages.count { !it.recalled }
+        AlertDialog(
+            onDismissRequest = { showNewConvConfirm = false },
+            title = { Text("新建对话？") },
+            text = {
+                Text(
+                    if (remains > 0) {
+                        "会在当前智能体下开一条新会话。这条（${remains} 条消息）保留在抽屉里，随时可以回去。"
+                    } else {
+                        "会在当前智能体下开一条新会话。"
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showNewConvConfirm = false
+                    onNewConversation()
+                }) { Text("新建") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewConvConfirm = false }) { Text("取消") }
+            },
+        )
+    }
 
     // 手动压缩结果提示（一次性 Toast）
     val compressNotice by viewModel.manualCompressNotice.collectAsStateWithLifecycle()
@@ -2823,10 +2885,9 @@ internal fun SearchPanel(
     state: ChatUiState,
     onQueryChange: (String) -> Unit,
     onClose: () -> Unit,
-    onJump: (com.cjhsy.linkzone.data.model.MessageItem) -> Unit,
+    onJump: (SearchHit) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var query by remember { mutableStateOf("") }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -2840,20 +2901,14 @@ internal fun SearchPanel(
             modifier = Modifier.fillMaxWidth()
         ) {
             TextField(
-                value = query,
-                onValueChange = {
-                    query = it
-                    onQueryChange(it)
-                },
+                value = state.searchQuery,
+                onValueChange = onQueryChange,
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("搜索聊天记录", style = MaterialTheme.typography.bodyMedium) },
+                placeholder = { Text("搜索全部会话的聊天内容", style = MaterialTheme.typography.bodyMedium) },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = {
-                            query = ""
-                            onQueryChange("")
-                        }) {
+                    if (state.searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onQueryChange("") }) {
                             Icon(Icons.Filled.Close, contentDescription = "清除", modifier = Modifier.size(16.dp))
                         }
                     }
@@ -2877,9 +2932,10 @@ internal fun SearchPanel(
         ) {
             Text(
                 text = when {
-                    state.searching -> "正在加载全部聊天记录…"
-                    state.searchQuery.isBlank() -> "输入关键词搜索本会话消息"
-                    else -> "${state.searchResults.size} 条结果"
+                    state.searching -> "搜索中…"
+                    state.searchQuery.isBlank() -> "输入关键词，跨会话查找"
+                    state.searchHits.isEmpty() -> "没有匹配的消息"
+                    else -> "${state.searchHits.size} 条结果"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2888,60 +2944,106 @@ internal fun SearchPanel(
             TextButton(onClick = onClose) { Text("关闭") }
         }
 
-        // 结果列表（时间倒序）
+        // 结果列表（时间倒序）：带会话名 + 命中词高亮
         LazyColumn(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             contentPadding = PaddingValues(vertical = 4.dp)
         ) {
-            itemsIndexed(
-                state.searchResults,
-                key = { _, m -> m.id }
-            ) { _, msg ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 1.dp,
-                    shadowElevation = 2.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onJump(msg) }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            items(
+                state.searchHits.size,
+                key = { i -> state.searchHits[i].messageId }
+            ) { i ->
+                val hit = state.searchHits[i]
+                val msg = state.searchResults.getOrNull(i) ?: return@items
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onJump(hit) }
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.SmartToy,
-                            contentDescription = null,
-                            tint = if (msg.isSelf) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = if (msg.isSelf) "我" else msg.senderName.ifBlank { "AI" },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                            // 会话名 + 时间：回答「这条在哪」
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Filled.Chat,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = hit.convName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = formatMessageTime(msg.timestamp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            // 消息正文，命中词标色
+                            HighlightedSnippet(
                                 text = msg.displayText,
+                                query = state.searchQuery,
                                 style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Text(
-                            text = formatMessageTime(msg.timestamp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                        )
                     }
-                }
             }
         }
     }
+}
+
+/**
+ * 消息摘要 + 命中词标色。
+ *
+ * 以命中位置为中心截取一段，而不是从头显示：命中词常常在长消息的
+ * 后半段，从头截断会让用户看到一段不含关键词的文字，误以为搜错了。
+ */
+@Composable
+private fun HighlightedSnippet(
+    text: String,
+    query: String,
+    style: TextStyle,
+) {
+    val term = query.trim().split(Regex("\\s+")).firstOrNull { it.isNotEmpty() } ?: ""
+    val index = if (term.isBlank()) -1 else text.indexOf(term, ignoreCase = true)
+    if (index < 0) {
+        Text(text = text, style = style, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        return
+    }
+    val start = (index - 24).coerceAtLeast(0)
+    val end = (index + term.length + 60).coerceAtMost(text.length)
+    val prefix = if (start > 0) "…" else ""
+    val suffix = if (end < text.length) "…" else ""
+    val shown = prefix + text.substring(start, end) + suffix
+    val hitStart = (index - start) + prefix.length
+    val hitEnd = (hitStart + term.length).coerceAtMost(shown.length)
+
+    Text(
+        text = buildAnnotatedString {
+            append(shown.substring(0, hitStart))
+            withStyle(
+                SpanStyle(
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            ) { append(shown.substring(hitStart, hitEnd)) }
+            append(shown.substring(hitEnd))
+        },
+        style = style,
+        maxLines = 3,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 /**

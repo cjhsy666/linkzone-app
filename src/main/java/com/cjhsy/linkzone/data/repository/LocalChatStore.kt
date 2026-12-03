@@ -212,6 +212,27 @@ class LocalChatStore(
     suspend fun loadAllMessages(convId: String): List<MessageItem> =
         dao.loadAll(convId).map { it.toMessageItem() }
 
+    /**
+     * 跨会话搜消息。
+     *
+     * 返回 (会话, 命中消息) 对 —— 界面要同时显示「哪条消息」和
+     * 「它在哪个会话里」，只给消息的话用户点进去会不知道到了哪。
+     *
+     * 已归档的会话不参与搜索：用户归档它就是因为不想在日常里看到。
+     */
+    suspend fun searchMessages(query: String, limit: Int = 100): List<Pair<ConvItem, MessageItem>> {
+        val q = query.trim()
+        if (q.isBlank()) return emptyList()
+        // LIKE 的元字符要转义，否则搜「100%」会变成通配符
+        val escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        val rows = dao.searchMessages(escaped, limit)
+        if (rows.isEmpty()) return emptyList()
+        val convs = dao.getConversations().associate { it.id to it.toConvItem() }
+        return rows.mapNotNull { row ->
+            convs[row.convId]?.let { it to row.toMessageItem() }
+        }
+    }
+
     suspend fun insertMessage(msg: MessageItem) = dao.insertMessage(msg.toEntity())
 
     suspend fun insertMessages(msgs: List<MessageItem>) {

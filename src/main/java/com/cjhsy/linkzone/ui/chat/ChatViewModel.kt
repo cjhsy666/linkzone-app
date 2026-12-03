@@ -194,6 +194,8 @@ data class ChatUiState(
     val searchQuery: String = "",
     /** 搜索结果（按时间倒序，最新的在前） */
     val searchResults: List<MessageItem> = emptyList(),
+    /** 搜索结果带上会话信息（跳转要知道去哪条会话） */
+    val searchHits: List<SearchHit> = emptyList(),
     /** 正在全量拉取历史以供搜索 */
     val searching: Boolean = false,
     /** 定位高亮的消息 id（搜索结果点击跳转） */
@@ -225,6 +227,19 @@ data class ChatUiState(
       */
      val compressedThisSession: Boolean = false,
  )
+
+/**
+ * 一条搜索命中：消息 + 它所在的会话。
+ *
+ * 界面要同时显示「哪条消息」和「它在哪个会话里」—— 只给消息的话
+ * 用户点进去会不知道到了哪。
+ */
+data class SearchHit(
+    val convId: String,
+    val messageId: String,
+    /** 会话标题，结果列表里作为副标题显示 */
+    val convName: String,
+)
 
 /**
  * 消息编辑目标：[resend] = true 走编辑重发（分叉新版本并重新生成回复，仅用户消息）；
@@ -729,6 +744,9 @@ class ChatViewModel(
         mcpManager.syncingStatus
 
     /** 本地智能体流式生成任务（stopGenerating 取消） */
+    /** 搜索请求句柄：每次输入都取消上一次，避免旧结果覆盖新关键词 */
+    private var searchJob: Job? = null
+
     private var generatingJob: Job? = null
 
     /** 会话打开序号：收尾等待期间用户又点了别的会话时，只让最后一次生效 */
@@ -5214,50 +5232,28 @@ class ChatViewModel(
         viewModelScope.launch { localStore.setPinned(convId, pinned) }
     }
 
-    // ============ 会话内搜索 ============
+    // ============ 全局搜索 ============
 
     /**
-     * 打开搜索面板：后台全量拉取当前会话历史（每页 100，最多 15 页）合并进
-     * 消息流，保证搜索覆盖完整历史而不只是已加载分页。
+     * 打开搜索面板。
+     *
+     * 从「只搜当前会话」改成「搜全部本地会话」：
+     *
+     * 用户想找的是「那句话在哪儿说过」，而不是「这句话在这次对话里
+     * 有没有出现」—— 后者在消息流里往上翻就行，不需要搜索框。
+     * 而且只搜当前会话时，点结果是在同一个列表里滚动，几乎看不出
+     * 发生了什么；跨会话搜索时点结果会**换到另一个会话**，这才是
+     * 一个搜索该有的作用。
+     *
+     * 不做预加载：结果在用户输入时才查库，避免打开面板就扫全表。
      */
     fun openSearch() {
-        _state.value = _state.value.copy(searchOpen = true, searching = true, searchResults = emptyList())
-        // 本地会话：消息全在本地库，一次读全即可
-        if (isLocalConvId(_state.value.currentConvId)) {
-            val convId = _state.value.currentConvId
-            viewModelScope.launch {
-                val items = localStore.loadAllMessages(convId)
-                if (_state.value.currentConvId != convId) return@launch
-                _state.value = _state.value.copy(messages = items, searching = false)
-                applySearchFilter()
-            }
-            return
-        }
-        viewModelScope.launch {
-            var pages = 0
-            while (pages < 15) {
-                val s = _state.value
-                if (!s.searchOpen || s.currentConvId.isBlank()) return@launch
-                val oldest = s.messages.firstOrNull()?.timestamp
-                    ?: chatRepository.loadHistory(s.currentConvId, limit = 1).getOrNull()?.items?.firstOrNull()?.timestamp
-                    ?: break
-                val resp = chatRepository.loadHistory(s.currentConvId, before = oldest, limit = 100).getOrNull()
-                    ?: break
-                if (resp.items.isEmpty()) break
-                // 搜索翻页结果顺手落库，缓存随浏览补全
-                cloudStore.insertMessages(resp.items)
-                val merged = (resp.items + _state.value.messages)
-                    .distinctBy { cleanId(it.id) }
-                    .sortedBy { it.timestamp }
-                _state.value = _state.value.copy(messages = merged, hasMore = resp.hasMore)
-                pages++
-                if (!resp.hasMore) break
-            }
-            if (_state.value.searchOpen) {
-                _state.value = _state.value.copy(searching = false)
-                applySearchFilter()
-            }
-        }
+        _state.value = _state.value.copy(
+            searchOpen = true,
+            searchQuery = "",
+            searchResults = emptyList(),
+            searching = false,
+        )
     }
 
     fun closeSearch() {
@@ -5269,29 +5265,52 @@ class ChatViewModel(
 
     fun updateSearchQuery(query: String) {
         _state.value = _state.value.copy(searchQuery = query, highlightMessageId = null)
-        applySearchFilter()
-    }
-
-    /** 内存过滤：命中 displayText / content（忽略大小写），按时间倒序展示 */
-    private fun applySearchFilter() {
-        val s = _state.value
-        val q = s.searchQuery.trim()
+        // 每次输入都取消上一次查询：快速打字时旧结果可能后到，
+        // 会覆盖掉新关键词的结果。
+        searchJob?.cancel()
+        val q = query.trim()
         if (q.isEmpty()) {
-            _state.value = s.copy(searchResults = emptyList())
+            _state.value = _state.value.copy(searchResults = emptyList(), searching = false)
             return
         }
-        val results = s.messages
-            .filter { !it.recalled }
-            .filter {
-                it.displayText.contains(q, ignoreCase = true) || it.content.contains(q, ignoreCase = true)
-            }
-            .sortedByDescending { it.timestamp }
-        _state.value = s.copy(searchResults = results)
+        _state.value = _state.value.copy(searching = true)
+        searchJob = viewModelScope.launch {
+            val hits = runCatching { localStore.searchMessages(q) }.getOrDefault(emptyList())
+            // 输入已经变了就丢弃这次结果
+            if (_state.value.searchQuery.trim() != q) return@launch
+            _state.value = _state.value.copy(
+                searchResults = hits.map { it.second },
+                searchHits = hits.map { (conv, msg) ->
+                    com.cjhsy.linkzone.ui.chat.SearchHit(
+                        convId = conv.id,
+                        messageId = msg.id,
+                        convName = conv.name.ifBlank { "新对话" },
+                    )
+                },
+                searching = false,
+            )
+        }
     }
 
-    /** 搜索结果点击：关闭搜索面板，定位并高亮该消息 */
+    /**
+     * 点搜索结果：切到那条消息所在会话，并高亮定位。
+     *
+     * 高亮必须在 openConv **之后**写入：openConv 会把 state 重置成
+     * 新会话的初始值（含 highlightMessageId = null），先写会被抹掉。
+     */
+    fun jumpToSearchHit(hit: SearchHit) {
+        _state.value = _state.value.copy(searchOpen = false, searchQuery = "", searching = false)
+        viewModelScope.launch {
+            if (hit.convId != _state.value.currentConvId) {
+                conversations.value.firstOrNull { it.id == hit.convId }?.let { openConv(it) }
+            }
+            _state.value = _state.value.copy(highlightMessageId = hit.messageId)
+        }
+    }
+
+    /** 兼容旧调用点（只在本会话内跳转） */
     fun jumpToSearchResult(m: MessageItem) {
-        _state.value = _state.value.copy(searchOpen = false, highlightMessageId = m.id)
+        jumpToSearchHit(SearchHit(m.convId.ifBlank { _state.value.currentConvId }, m.id, ""))
     }
 
     fun clearHighlight() {
