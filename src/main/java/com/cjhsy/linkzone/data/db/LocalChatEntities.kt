@@ -138,14 +138,25 @@ interface LocalChatDao {
      * `recalled = 0` 排除已撤回的：搜到一条看不见的消息会让用户以为
      * 「跳转坏了」。
      */
+    /**
+     * 在**单个会话**内搜消息内容。
+     *
+     * 只搜当前会话而不是全库：用户按搜索时的意图是「这段对话里某句话在哪」，
+     * 跨会话命中会把他带去别的会话，反而丢掉当前上下文。
+     *
+     * `recalled = 0` 排除已撤回的：搜到一条看不见的消息会让用户以为跳转坏了。
+     */
     @Query(
-        "SELECT m.* FROM llm_local_message m " +
-            "INNER JOIN llm_local_conversation c ON c.id = m.convId " +
-            "WHERE m.recalled = 0 AND c.archived = 0 " +
-            "AND (m.content LIKE '%' || :q || '%' ESCAPE '\\') " +
-            "ORDER BY m.timestamp DESC LIMIT :limit"
+        "SELECT * FROM llm_local_message " +
+            "WHERE convId = :convId AND recalled = 0 " +
+            "AND (content LIKE '%' || :q || '%' ESCAPE '\\') " +
+            "ORDER BY timestamp ASC"
     )
-    suspend fun searchMessages(q: String, limit: Int): List<LocalMessageEntity>
+    suspend fun searchInConversation(
+        convId: String,
+        q: String,
+        limit: Int,
+    ): List<LocalMessageEntity>
 
     @Upsert
     suspend fun insertMessage(entity: LocalMessageEntity)

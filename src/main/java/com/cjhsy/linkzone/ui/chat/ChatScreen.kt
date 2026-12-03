@@ -360,7 +360,7 @@ fun ChatScreen(
                     state = state,
                     onQueryChange = viewModel::updateSearchQuery,
                     onClose = viewModel::closeSearch,
-                    onJump = viewModel::jumpToSearchHit,
+                    onJump = viewModel::jumpToSearchResult,
                     modifier = Modifier.weight(1f)
                 )
             } else {
@@ -2885,7 +2885,7 @@ internal fun SearchPanel(
     state: ChatUiState,
     onQueryChange: (String) -> Unit,
     onClose: () -> Unit,
-    onJump: (SearchHit) -> Unit,
+    onJump: (com.cjhsy.linkzone.data.model.MessageItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -2904,7 +2904,7 @@ internal fun SearchPanel(
                 value = state.searchQuery,
                 onValueChange = onQueryChange,
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("搜索全部会话的聊天内容", style = MaterialTheme.typography.bodyMedium) },
+                placeholder = { Text("搜索本会话的聊天内容", style = MaterialTheme.typography.bodyMedium) },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 trailingIcon = {
                     if (state.searchQuery.isNotEmpty()) {
@@ -2933,9 +2933,9 @@ internal fun SearchPanel(
             Text(
                 text = when {
                     state.searching -> "搜索中…"
-                    state.searchQuery.isBlank() -> "输入关键词，跨会话查找"
-                    state.searchHits.isEmpty() -> "没有匹配的消息"
-                    else -> "${state.searchHits.size} 条结果"
+                    state.searchQuery.isBlank() -> "输入关键词，在本会话内查找"
+                    state.searchResults.isEmpty() -> "没有匹配的消息"
+                    else -> "${state.searchResults.size} 条结果"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2944,60 +2944,50 @@ internal fun SearchPanel(
             TextButton(onClick = onClose) { Text("关闭") }
         }
 
-        // 结果列表（时间倒序）：带会话名 + 命中词高亮
+        // 结果列表（时间正序，与对话顺序一致）
         LazyColumn(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             contentPadding = PaddingValues(vertical = 4.dp)
         ) {
-            items(
-                state.searchHits.size,
-                key = { i -> state.searchHits[i].messageId }
-            ) { i ->
-                val hit = state.searchHits[i]
-                val msg = state.searchResults.getOrNull(i) ?: return@items
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 1.dp,
-                        shadowElevation = 2.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onJump(hit) }
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            // 会话名 + 时间：回答「这条在哪」
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Filled.Chat,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = hit.convName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = formatMessageTime(msg.timestamp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                                )
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            // 消息正文，命中词标色
-                            HighlightedSnippet(
-                                text = msg.displayText,
-                                query = state.searchQuery,
-                                style = MaterialTheme.typography.bodyMedium,
+            items(state.searchResults, key = { it.id }) { msg ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onJump(msg) }
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (msg.isSelf) "你" else msg.senderName.ifBlank { "AI" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (msg.isSelf) MaterialTheme.colorScheme.onSurfaceVariant
+                                else MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = formatMessageTime(msg.timestamp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                             )
                         }
+                        Spacer(Modifier.height(4.dp))
+                        // 消息正文，命中词标色
+                        HighlightedSnippet(
+                            text = msg.displayText,
+                            query = state.searchQuery,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
+                }
             }
         }
     }
