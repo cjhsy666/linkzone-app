@@ -887,27 +887,50 @@ class ChatViewModel(
 
     /**
      * 工具调用审批（RikkaHub 式调用前确认）：置入 UI 状态并挂起，等用户点「批准/拒绝」。
-     * 用户停止生成时协程被取消，await 抛 CancellationException 随工具链路向上传播。
+     *
+     * # 为什么审批请求存在 map 里而不是只存 [ChatState.toolApproval]
+     *
+     * 用户可能切到别的会话。旧实现只把审批写进 `_state.toolApproval`，
+     * 而 `_state` 是**单个当前会话**的状态——切走就被下一个会话覆盖，
+     * 切回来也找不回。
+     *
+     * 后果比「卡丢了」严重：`deferred.await()` 没有超时，而清除 `toolApproval`
+     * 的 finally 里有 `if (currentConvId == convId)` 守卫。切走之后这个守卫不成立，
+     * 界面上的卡片不会消失（它属于新会话的状态，本来就不该有），
+     * 但**那个会话的协程永久挂起** → `isGenerating` 恒为 true →
+     * 生成永远不结束，界面上一直转圈、字数不动、耗时却还在涨。
+     *
+     * 现在请求按 convId 存在 [pendingApprovalRequests]：切回该会话时从 map 恢复卡片，
+     * 与「生成中的气泡」用同一套机制（[generatingBubbles]）。
+     *
+     * # 用户停止生成
+     *
+     * 协程取消 → `await` 抛 CancellationException → 工具链路向上传播 → 走收尾。
+     * 所以「停止」按钮始终能解开这个挂起，不会因为审批而卡死。
      */
     private suspend fun awaitToolApproval(convId: String, call: UIMessagePart.Tool): Boolean {
         val deferred = CompletableDeferred<Boolean>()
+        val request = ToolApprovalRequest(
+            toolCallId = call.toolCallId,
+            toolName = call.toolName,
+            summary = summarizeToolInput(call.toolName, call.input),
+            input = call.input,
+        )
         pendingToolApprovals[convId] = deferred
+        // 按会话存：切走再切回来，卡片还在
+        pendingApprovalRequests[convId] = request
         setPending(convId, true, PendingSource.LOCAL_APPROVAL)
         if (_state.value.currentConvId == convId) {
-            _state.value = _state.value.copy(
-                toolApproval = ToolApprovalRequest(
-                    toolCallId = call.toolCallId,
-                    toolName = call.toolName,
-                    summary = summarizeToolInput(call.toolName, call.input),
-                    input = call.input
-                )
-            )
+            _state.value = _state.value.copy(toolApproval = request)
         }
         try {
             return deferred.await()
         } finally {
             pendingToolApprovals.remove(convId)
+            pendingApprovalRequests.remove(convId)
             setPending(convId, false, PendingSource.LOCAL_APPROVAL)
+            // 只清当前会话的卡片。别的会话那张属于它自己，
+            // 由它切回来时从 pendingApprovalRequests 恢复。
             if (_state.value.currentConvId == convId) {
                 _state.value = _state.value.copy(toolApproval = null)
             }
@@ -2186,6 +2209,13 @@ class ChatViewModel(
                 // 该会话可能在后台继续生成：切回来时停止按钮要还在
                 generating = isGenerating(conv.id),
                 generatingStartedAt = if (isGenerating(conv.id)) System.currentTimeMillis() else 0L,
+                // 切回一个「正在等你审批」的会话：卡片必须恢复。
+                //
+                // 丢掉这张卡不是「少个提示」——`awaitToolApproval` 里的
+                // `deferred.await()` 没有超时，卡片不见就意味着没有任何入口能
+                // 唤醒它，协程永久挂起，界面上永远停在「生成中」。
+                // 这正是「生成中 6:31 一直在走、字数却不动」的成因。
+                toolApproval = pendingApprovalRequests[conv.id],
                 error = null,
                 todos = todoStore.load(conv.id),
             )
@@ -3173,9 +3203,22 @@ class ChatViewModel(
     private fun stopGeneration(convId: String) {
         val job = generationJobs.remove(convId) ?: return
         pendingDispatchConvs.remove(convId)
-        if (!job.isActive) return
-        interruptedConvs.add(convId)
-        job.cancel()
+        if (job.isActive) {
+            interruptedConvs.add(convId)
+            job.cancel()
+            return
+        }
+        // 任务已经结束，但界面仍显示「生成中」——说明复位那条路径被跳过了
+        // （例如收尾时用户不在这个会话，`isCurrentNow` 为 false）。
+        // 用户此刻按停止，唯一合理的响应是把状态真的复位，而不是静默 return
+        // 让他继续盯着一根永远不消失的进度条。
+        if (_state.value.currentConvId == convId) {
+            _state.value = _state.value.copy(
+                generating = false,
+                generatingStartedAt = 0L,
+                generatingChars = 0,
+            )
+        }
     }
 
     /**
@@ -4068,7 +4111,20 @@ class ChatViewModel(
         val (thinkFromText, clean) = extractThinkTags(text)
         val mergedThinking = (thinking + thinkFromText).trim()
         val md = clean.ifBlank { if (statusHint != null) "" else "…" }
+        // 内容没变就什么都不做。
+        //
+        // 事件层已经按 40~140ms 节流，但节流是按时间放行的，不保证内容真的变了：
+        // 工具执行期间每帧都会重发同一份正文 + 同一批工具卡。每次写 `_state`
+        // 都会让下游 `remember(messages)` 失效、`toMessageNodes()` 重跑、
+        // Markdown 重新解析——纯属白烧主线程。
+        val target = _state.value.messages.firstOrNull { it.id == msgId } ?: return
+        val alreadySame = target.content == md &&
+            target.segments?.any { it.type == "markdown" && it.get("content") == md } == true &&
+            target.segments?.filter { it.type == "tool" }.orEmpty() == toolSegs
+        if (alreadySame) return
         _state.value = _state.value.copy(
+            // 只替换目标那条，其余保持原引用——`.map` 出来的新列表元素虽然相等，
+            // 但下游 LazyColumn 的条目会认为自己变了。
             messages = _state.value.messages.map { m ->
                 if (m.id == msgId) {
                     val segments = buildList {
@@ -6075,22 +6131,12 @@ class ChatViewModel(
 
         /** 本地智能体回复占位气泡 id 前缀（本地会话中该 id 即最终消息 id） */
         private const val BOT_LOCAL_MSG_PREFIX = "bot-local-msg-"
-        /** 流式生成 UI 刷新节流（毫秒） */
-        private const val THROTTLE_MS = 40L
         /** 启动引导的云端网络等待上限：超时直接进入离线可用状态 */
         private const val BOOTSTRAP_TIMEOUT_MS = 5_000L
 
-        /**
-         * 刷新间隔随正文长度自适应（对齐 DeepSeek chat-demo 的「渲染耗时 × 倍数」节流）：
-         * 短回复保持 25fps 的顺滑观感；长回复降低刷新频率，
-         * 避免每次刷新全量 Markdown 重排导致主线程掉帧。
-         */
-        private fun streamThrottleMs(textLength: Int): Long = when {
-            textLength > 6000 -> 140L
-            textLength > 3000 -> 90L
-            textLength > 1200 -> 60L
-            else -> THROTTLE_MS
-        }
+        // 自适应节流已移入 LocalExecutionEngine.streamThrottleMs。
+        // 原先定义在这里却从未被调用——引擎用的是固定 40ms，长回答因此刷爆主线程。
+        // 留在原处会让人以为「自适应已经生效」，实际是死代码。
         private const val NAME_MAX_LEN = 12
         /** 手动重命名标题上限（抽屉长按「重命名」） */
         private const val RENAME_MAX_LEN = 50

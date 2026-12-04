@@ -161,7 +161,7 @@ class LocalExecutionEngine {
                             }
 
                             val due = chunk is StreamChunk.Finish ||
-                                now - lastEmitAt >= spec.throttleMs
+                                now - lastEmitAt >= streamThrottleMs(latestText.length)
                             if (!due) return@streamWithIdleTimeout
 
                             lastEmitAt = now
@@ -435,4 +435,35 @@ class LocalExecutionEngine {
         cachedTokens = acc.cachedTokens + step.cachedTokens,
         totalTokens = acc.totalTokens + step.totalTokens,
     )
+}
+
+/**
+ * 流式刷新间隔随正文长度自适应（见 [LocalExecutionEngine] 内的调用点）。
+ *
+ * # 为什么不能固定 40ms
+ *
+ * 每帧刷新的代价不是「发一个事件」，而是 UI 侧的一整条链路：
+ *
+ *   1. 重建整个 `messages` 列表（`map { m -> if (m.id == msgId) m.copy(...) else m }`）
+ *   2. 下游 `remember(messages)` 失效 → `toMessageNodes()` 对**全部**消息重跑
+ *   3. Markdown 每次内容变化都要重新解析 AST（长文解析远超一帧）
+ *
+ * 这三步都随「文本长度」线性甚至更差地增长。固定 40ms 时，2k 字的回答
+ * 每秒要跑 25 次全量解析——解析比刷新还慢，队列持续堆积，
+ * 表现就是「文字一顿一顿」和「页面卡顿」。
+ *
+ * 短回复仍保持 25fps 的顺滑；长回复主动降频，宁可让步进感粗一点，
+ * 也不要主线程被解析任务堵死。
+ *
+ * 抽成顶层 internal 是为了能被单测直接调用：它是一条纯映射，
+ * 放在类里既无法单独测试，也会被误认为只是一种内部细节。
+ *
+ * 注：这个策略曾经只写在 ChatViewModel 里且**从未被调用**，引擎用的是
+ * 固定 `throttleMs`。定义存在不等于生效——这正是卡顿持续存在的原因。
+ */
+internal fun streamThrottleMs(textLength: Int): Long = when {
+    textLength > 6000 -> 140L
+    textLength > 3000 -> 90L
+    textLength > 1200 -> 60L
+    else -> 40L
 }

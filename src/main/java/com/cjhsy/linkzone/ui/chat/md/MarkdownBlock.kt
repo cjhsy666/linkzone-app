@@ -223,8 +223,9 @@ fun MarkdownBlock(
     //
     // 退避策略对齐 DeepSeek chat-demo 的 useThrottleMarkdownRender：
     // 每次解析后记录耗时，下一次至少等待「耗时 × MARKDOWN_COST_RATE」（上限 MARKDOWN_MAX_WAIT_MS）。
-    // 只按文本长度分级（ViewModel 的 streamThrottleMs）不够——它无法感知本次解析本身的成本，
-    // 当解析比 emit 更慢时刷新会持续堆积，表现为长回答「一顿一顿」。
+    // 光靠事件侧的按长度节流（LocalExecutionEngine.streamThrottleMs）不够——
+    // 它无法感知本次解析本身的成本，当解析比 emit 更慢时刷新会持续堆积，
+    // 表现为长回答「一顿一顿」。
     val updatedContent by rememberUpdatedState(content)
     LaunchedEffect(Unit) {
         snapshotFlow { updatedContent }
