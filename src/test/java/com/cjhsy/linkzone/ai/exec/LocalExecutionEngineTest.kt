@@ -75,8 +75,12 @@ class LocalExecutionEngineTest {
                     emit(StreamChunk.TextEnd("t1"))
                 }
                 if (script.callTool) {
-                    emit(StreamChunk.ToolCallStart("call-1", "demo_tool"))
-                    emit(StreamChunk.ToolCallDelta("call-1", inputDelta = "{}"))
+                    // 每轮必须用不同的 toolCallId：真实 provider 不会重复，
+                    // 复用同一个 id 会被 StreamChunkHandler 当成「已存在」而跳过，
+                    // 引擎就看不到待执行工具、直接正常结束（测试会误判成上限没生效）。
+                    val callId = "call-$streamCalls"
+                    emit(StreamChunk.ToolCallStart(callId, "demo_tool"))
+                    emit(StreamChunk.ToolCallDelta(callId, inputDelta = "{}"))
                 }
                 if (script.throwsAfterText) {
                     throw java.io.IOException("connection reset")
