@@ -77,6 +77,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -3155,7 +3157,7 @@ class ChatViewModel(
                 // 当前轮结束：若期间有新消息入队，再跑一轮（直到队列清空）
                 if (drainQueue) {
                     while (pendingDispatchConvs.remove(convId)) {
-                        if (!isActive) break
+                        if (!currentCoroutineContext().isActive) break
                         runLocalGeneration(convId = convId, botId = botId)
                     }
                 }
@@ -3239,6 +3241,9 @@ class ChatViewModel(
 
         // 收尾（finally）要用到的状态：必须在 try 之外声明，否则异常路径里取不到。
         var botMsgId = ""
+        // 署名在 finally 里要用（落库），必须在 try 之外声明
+        val senderName = agent.name.ifBlank { "AI" } +
+            if (overrideModelId != null) " · " + model.displayName.ifBlank { model.modelId } else ""
         var uiMessages: List<UIMessage> = emptyList()
         var latestText = ""
         var latestThinking = ""
@@ -3251,9 +3256,6 @@ class ChatViewModel(
         val sourceMap = LinkedHashMap<String, String>()
 
         try {
-            val senderName = agent.name.ifBlank { "AI" } +
-                if (overrideModelId != null) " · " + model.displayName.ifBlank { model.modelId } else ""
-
             // 在插入占位气泡前组装上下文（此时消息流末尾是刚发送的用户消息）。
             // 上下文组装含 PDF/文档解析与图片压缩编码（CPU+IO 密集），必须离开主线程。
             //
@@ -3342,7 +3344,11 @@ class ChatViewModel(
                         add(versionSegment(versionAnchorId, versionIdx, versionIdx, System.currentTimeMillis() * 1000))
                     } else {
                         // 普通追加：挂到当前可见分支（切上游版本时新尾巴随分支切换）
-                        addAll(convMessages.activeBranchConstraints())
+                        // 注意用本会话的消息算分支，不能用 _state.value.messages——
+                        // 非当前会话时那是别人的消息。
+                        convMessages.toMessageNodes().resolveVisible()
+                            .filter { it.versions.size > 1 }
+                            .forEach { node -> add(branchSegment(node.anchorId, node.selectedIndex)) }
                     }
                     add(Segments.markdown("…"))
                 }
