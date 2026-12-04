@@ -307,7 +307,8 @@ private fun SegmentView(
          * 展开显示摘要正文——用户能核对该保留的事实有没有被压掉，
          * 而不是只能笼统怀疑「它失忆了」。
          */
-        "sys.compact" -> {            val count = seg.getInt("count")
+        "sys.compact" -> {
+            val count = seg.getInt("count")
             val summary = seg.get("summary")
             var expanded by remember(seg) { mutableStateOf(false) }
             Column {
