@@ -416,11 +416,16 @@ private fun SegmentView(
  * 一行摘要 = 图标 + 工具名 + 状态，点击展开查看输入/输出（等宽字体）。
  * 刻意保持轻量：浅色底、无阴影、无边框，与思考过程面板的视觉层级一致。
  *
- * 状态有四档，对应工具调用的真实生命周期：
+ * 状态与 dsh-go 的 ToolStatus 对齐，六档对应真实生命周期：
  *  - `streaming`   参数仍在生成（卡片常驻展开，否则用户看不到它在长）
  *  - `running`     已派发、等结果
+ *  - `awaiting`    审批请求挂着，在等你回答（工具一步都没跑）
+ *  - `denied`      你拒绝了这次调用（不是失败——什么都没坏）
  *  - `interrupted` 生成被中断，参数不完整、工具没执行
- *  - 空 / `ok`    终态，由 [ok] 字段区分成败
+ *  - 空 / `ok`     终态，由 [ok] 字段区分成败
+ *
+ * dsh-go 还有 `succeeded` / `failed`，对应这里的 `ok` 真/假；
+ * 它的 `cancelled` 与这里的 `interrupted` 是同义（轮次结束前没拿到结果）。
  */
 @Composable
 private fun ToolBlock(seg: MessageSegment, onSurface: Color) {
@@ -435,8 +440,11 @@ private fun ToolBlock(seg: MessageSegment, onSurface: Color) {
     // 首帧按当时的状态定初值，之后交给用户控制。
     val streaming = status == "streaming"
     val running = status == "running"
-    val settled = !streaming && !running
-    var expanded by remember { mutableStateOf(streaming) }
+    // awaiting 也算「未结束」：正在等你拍板，卡片不该收起——
+    // 收起了你就看不到到底要执行什么，还得再点开一次。
+    val awaiting = status == "awaiting"
+    val settled = !streaming && !running && !awaiting
+    var expanded by remember { mutableStateOf(streaming || awaiting) }
     // 从流式进入终态时自动收起一次，否则刚跑完的长卡片会一直占着屏幕。
     // 只跟随状态变化，不覆盖用户此后的手动操作。
     LaunchedEffect(settled) { if (settled) expanded = false }
@@ -473,6 +481,19 @@ private fun ToolBlock(seg: MessageSegment, onSurface: Color) {
                     "执行中",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
+                )
+                // 等你确认：用主色而不是灰色——这是**需要你动手**的状态，
+                // 和「正在跑」一样重要，不能因为不用你操作就弱化。
+                status == "awaiting" -> Text(
+                    "等你确认",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                // 已拒绝：中性色。你做的决定不是错误，不该用红色报错色，
+                // 否则用户会以为工具坏了去排查环境。
+                status == "denied" -> Text(
+                    "已拒绝",
+                    style = MaterialTheme.typography.labelSmall, color = muted
                 )
                 status == "interrupted" -> Text(
                     "已中断",

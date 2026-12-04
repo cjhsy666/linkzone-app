@@ -3558,7 +3558,29 @@ class ChatViewModel(
                         )
                     )
                 },
-                executeFn = { calls -> executeToolCalls(convId, tools, calls) },
+                executeFn = { calls ->
+                    executeToolCalls(convId, tools, calls) { tool, newStatus ->
+                        // 审批挂起/批准时刷新卡片状态。
+                        //
+                        // 只改内存卡片、不落库：awaiting/running 都是过程态，
+                        // 落库后重启会永久停在「等你确认」。终态由收尾覆盖。
+                        //
+                        // 用已有的 liveToolCards 全量重建，而不是就地改某个元素：
+                        // Segments.tool 返回的是不可变对象，就地改不会触发 Compose 重组。
+                        liveToolCards[tool.toolCallId] = Segments.tool(
+                            callId = tool.toolCallId,
+                            name = tool.toolName.ifBlank { "工具" },
+                            input = previewText(tool.input, TOOL_STREAM_INPUT_MAX),
+                            output = "",
+                            ok = true,
+                            status = newStatus,
+                        )
+                        updateLocalBotBubble(
+                            convId, botMsgId, latestText, latestThinking,
+                            toolSegs = liveToolCards.values.toList(),
+                        )
+                    }
+                },
                 usageFn = { u ->
                     runCatching {
                         usageStats.record(
@@ -4765,10 +4787,25 @@ class ChatViewModel(
      * 标记了 needsApproval 的工具（写文件/改文件/shell/日历写删等）先在聊天里挂确认卡片，
      * 用户批准才执行；拒绝则以 error JSON 告知模型「用户拒绝」，不中断整轮生成。
      */
+    /**
+     * 执行一批工具调用。
+     *
+     * @param onStatus 卡片状态回调：审批挂起时把卡片从「执行中」改成「等你确认」。
+     *
+     * # 为什么必须回调
+     *
+     * 引擎在 `executeTools` **之前**就发了 `status="running"`——那时它只知道
+     * 「派发了」。真正可能卡住的是审批：写文件、shell 这类工具会挂起等你回答。
+     * 不回调的话界面会出现自相矛盾的一幕：卡片写着「执行中」，底部却在问
+     * 「要执行吗？」——同一个工具，一边说在跑一边问要不要跑。
+     *
+     * 子代理调用不传这个参数（没有界面），默认 null 即可。
+     */
     private suspend fun executeToolCalls(
         convId: String,
         tools: List<Tool>,
-        calls: List<UIMessagePart.Tool>
+        calls: List<UIMessagePart.Tool>,
+        onStatus: ((UIMessagePart.Tool, String) -> Unit)? = null,
     ): List<UIMessagePart.Tool> = calls.map { call ->
         val def = tools.firstOrNull { it.name == call.toolName }
             ?: return@map call.copy(output = listOf(UIMessagePart.Text(errorJson("工具 '${call.toolName}' 不存在"))))
@@ -4783,12 +4820,22 @@ class ChatViewModel(
                 output = listOf(UIMessagePart.Text(errorJson("工具 '${call.toolName}' 已被用户禁用，未执行。"))) ,
                 approvalState = ToolApprovalState.Denied("已禁用")
             )
-            ToolPermission.Ask -> when (awaitToolApproval(convId, call)) {
-                true -> ToolApprovalState.Approved
-                false -> return@map call.copy(
-                    output = listOf(UIMessagePart.Text(errorJson("用户拒绝了本次工具调用，未执行。"))) ,
-                    approvalState = ToolApprovalState.Denied("用户拒绝")
-                )
+            // 审批等待要如实反映在卡片上：这期间工具一步都没跑。
+            // 引擎在 executeTools 之前已把卡片置为 running，若不改回来，
+            // 界面会出现「卡片说执行中、底部问要不要执行」的自相矛盾。
+            ToolPermission.Ask -> {
+                onStatus?.invoke(call, "awaiting")
+                when (awaitToolApproval(convId, call)) {
+                    true -> {
+                        // 批准后工具才真正开始跑，卡片跟着切回「执行中」
+                        onStatus?.invoke(call, "running")
+                        ToolApprovalState.Approved
+                    }
+                    false -> return@map call.copy(
+                        output = listOf(UIMessagePart.Text(errorJson("用户拒绝了本次工具调用，未执行。"))),
+                        approvalState = ToolApprovalState.Denied("用户拒绝")
+                    )
+                }
             }
         }
         val output = runCatching {
@@ -4839,7 +4886,22 @@ class ChatViewModel(
         val clippedIn = if (input.length > TOOL_INPUT_MAX) {
             input.take(TOOL_INPUT_MAX) + "…(已截断)"
         } else input
-        return Segments.tool(toolCallId, toolName, clippedIn, clippedOut, !isFailureOutput(outText))
+        // 用户拒绝 ≠ 工具失败。
+        //
+        // 拒绝路径产出的也是 `{"error":"用户拒绝了…"}`，靠 isFailureOutput 判定
+        // 会渲染成红色的「失败」——什么都没失败，是用户做的决定。渲染成失败
+        // 会让人以为工具坏了，甚至去排查环境问题。
+        //
+        // 这里把「审批被拒」单独标成 denied，UI 用中性色显示「已拒绝」。
+        val denied = approvalState is ToolApprovalState.Denied
+        return Segments.tool(
+            callId = toolCallId,
+            name = toolName,
+            input = clippedIn,
+            output = clippedOut,
+            ok = denied || !isFailureOutput(outText),
+            status = if (denied) "denied" else null,
+        )
     }
 
     /**

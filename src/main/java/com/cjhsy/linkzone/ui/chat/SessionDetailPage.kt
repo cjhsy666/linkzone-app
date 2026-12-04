@@ -398,10 +398,18 @@ private fun toSteps(m: MessageItem): List<Step> = buildList {
                 // detail 用压平后的文本；path 必须用原始入参解析，
                 // 压平会破坏 JSON 结构（引号内的换行被替换掉）。
                 val flatInput = seg.get("input").replace('\n', ' ').trim()
+                // 被拒绝/被中断的调用没跑过：ok 为 false 会渲染成红色错误图标，
+                // 但这不是「执行失败」。详情页用中性标签区分，和气泡卡片保持一致。
+                val toolStatus = seg.get("status")
+                val label = when (toolStatus) {
+                    "denied" -> "$name（已拒绝）"
+                    "interrupted" -> "$name（已中断）"
+                    else -> name
+                }
                 add(
                     Step(
                         kind = Step.Kind.Tool,
-                        label = name,
+                        label = label,
                         detail = flatInput.take(120),
                         durationMs = 0L,
                         ok = seg.getBool("ok"),
