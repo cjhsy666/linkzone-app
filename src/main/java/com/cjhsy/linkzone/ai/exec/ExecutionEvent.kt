@@ -176,11 +176,11 @@ data class ToolPreview(
      * 展示状态：
      * - `streaming` 参数仍在生成
      * - `running` 已派发，等结果
-     * - `ok` / `failed` 已有结果
+     *
+     * 只有这两档：更后面的终态（成功/失败/中断）由 [ExecutionEvent.ToolsExecuted]
+     * 和收尾流程用完整 tool 段表达，不需要在这里重复。
      */
     val status: String,
-    /** 结果摘要（截断，仅用于流式期间的卡片预览；最终落库走完整 tool 段） */
-    val outputPreview: String = "",
 )
 
 /**

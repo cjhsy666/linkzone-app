@@ -3612,7 +3612,7 @@ class ChatViewModel(
                                 callId = t.callId,
                                 name = t.name.ifBlank { "工具" },
                                 input = previewText(t.input, TOOL_STREAM_INPUT_MAX),
-                                output = t.outputPreview,
+                                output = "",
                                 ok = t.status != "failed",
                                 status = t.status,
                             )
