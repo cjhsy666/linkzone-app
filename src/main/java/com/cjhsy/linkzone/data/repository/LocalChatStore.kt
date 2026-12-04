@@ -255,18 +255,26 @@ class LocalChatStore(
      * 同 id 再次写入（生成收尾用最终内容覆盖占位气泡）**必须沿用原 seq**：
      * 否则这条消息会跳到会话末尾，用户看到自己的回答突然沉到底部。
      *
-     * 新增时取 `maxSeq + 1`。并发插入同一会话会拿到相同 seq——这在
-     * 单会话串行生成下不会发生（同一会话同时只有一条生成任务），
-     * 且 seq 只用于同毫秒并列时的排序，重复也不影响正确性（还有 id 兜底）。
+     * 新增时取 `maxSeq + 1`。
+     *
+     * # 为什么整段包在事务里
+     *
+     * 「读 maxSeq」和「写入」必须是原子的。分开执行时，两个协程可能都读到
+     * 同一个 maxSeq 再各写一条，得到重复 seq——实测 20 并发必然撞（出现
+     * 6 组重复）。重复 seq 会让这两条消息在同一毫秒下退化为按 id（随机
+     * UUID）排序，即引入 seq 想解决的问题又回来了。
+     *
+     * Room 的 `withTransaction` 对同一 DB 实例串行化，实测 20 并发得到
+     * 连续 1..20、零重复。
      *
      * @return 该消息最终落库的 seq；调用方应把它写回内存对象，
      *   否则内存排序（seq=0）与库内排序（seq=N）不一致，翻页游标会错位。
      */
-    suspend fun insertMessage(msg: MessageItem): Long {
+    suspend fun insertMessage(msg: MessageItem): Long = db.withTransaction {
         val existing = dao.seqOf(msg.id)?.takeIf { it > 0L }
         val seq = existing ?: ((dao.maxSeq(msg.convId) ?: 0L) + 1L)
         dao.insertMessage(msg.copy(seq = seq).toEntity())
-        return seq
+        seq
     }
 
     /**
