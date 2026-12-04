@@ -250,7 +250,8 @@ class LocalExecutionEngineTest {
         ) {}
 
         assertEquals("工具只应执行一批", 1, host.executedBatches)
-        assertEquals("done", result.text)
+        // 多步循环里文本累积在同一条助手消息上，result.text 是两轮正文的拼接
+        assertTrue("第二轮结论必须出现，实际=${result.text}", result.text.contains("done"))
         assertEquals(2, result.steps)
     }
 

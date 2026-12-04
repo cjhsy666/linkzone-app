@@ -168,10 +168,30 @@ class LocalExecutionEngine {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        // 已产生新正文就放弃重试，交给外层转成 Failed
-                        val produced = messages.lastOrNull()
+                        // 先把这一轮已经收到的内容同步出来。
+                        // 节流只在 throttleMs 到期那一帧才写 latestText，
+                        // 所以「流吐了一半然后连接断」时 latestText 可能还是空——
+                        // 用户看到的就是「明明有字，结束时却什么都没留下」。
+                        // messages 里是 handler 逐 chunk 合并的权威内容。
+                        val lastAssistant = messages.lastOrNull()
                             ?.takeIf { it.role == MessageRole.ASSISTANT }
-                            ?.toText().orEmpty()
+                        if (lastAssistant != null) {
+                            val tail = lastAssistant.toText()
+                            val merged = if (spec.continueFromText.isNotEmpty()) {
+                                spec.continueFromText + tail
+                            } else {
+                                tail
+                            }
+                            if (merged.length >= latestText.length) {
+                                latestText = merged
+                                latestThinking = lastAssistant.parts
+                                    .filterIsInstance<UIMessagePart.Reasoning>()
+                                    .joinToString("") { it.reasoning }
+                                    .ifBlank { latestThinking }
+                            }
+                        }
+                        // 已产生新正文就放弃重试，交给外层转成 Failed
+                        val produced = lastAssistant?.toText().orEmpty()
                         val hasNewContent = produced.isNotBlank() && produced != textBeforeAttempt
                         if (hasNewContent || streamAttempt >= MAX_PRE_TOKEN_RETRIES) throw e
                         streamAttempt++

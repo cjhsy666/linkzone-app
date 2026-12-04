@@ -62,6 +62,8 @@ class StreamChunkHandler(private val model: Model? = null) {
     private val reasoningPartIndexes = mutableMapOf<String, Int>()
     private val imagePartIndexes = mutableMapOf<String, Int>()
     private val serverToolInputBuffers = mutableMapOf<String, StringBuilder>()
+    /** 名字已由 ToolCallStart 完整给出的工具 id：后续 name delta 必须忽略（防重复拼接） */
+    private val finalizedToolNames = mutableSetOf<String>()
 
     /**
      * 将一个 [chunk] 合并进消息列表末尾的助手消息，并返回新的消息列表。
@@ -171,18 +173,23 @@ class StreamChunkHandler(private val model: Model? = null) {
                     toolName = chunk.toolName,
                     input = "",
                     metadata = chunk.metadata,
-                ))
+                )).also {
+                    // 记住这个名字是否由 Start 完整给出：给出了就进入终态，
+                    // 后续 delta 再带 name 属于重复，必须忽略；
+                    // 没给出（空）则允许 delta 分片拼接。
+                    if (chunk.toolName.isNotBlank()) finalizedToolNames.add(chunk.id)
+                }
             }
 
             is StreamChunk.ToolCallDelta -> copy(parts = parts.map { part ->
                 // 工具调用可以并行生成，通过 toolCallId 而不是 part 位置识别目标。
                 if (part is UIMessagePart.Tool && part.toolCallId == chunk.id) {
                     part.copy(
-                        // ToolCallStart 已经给过完整名字；后续 delta 若再带 name
-                        // 就是重复（旧写法会拼成 "get_weatherget_weather"）。
-                        // 只有名字仍为空时才接受增量（Start 没带名字的 provider）。
-                        toolName = if (part.toolName.isBlank()) part.toolName + chunk.toolNameDelta
-                        else part.toolName,
+                        // ToolCallStart 已给过完整名字时，后续 delta 再带 name 就是重复
+                        // （旧写法会拼成 "get_weatherget_weather"）。
+                        // 但 Start 没给名字的 provider 需要按分片拼接，不能一概忽略。
+                        toolName = if (chunk.id in finalizedToolNames) part.toolName
+                        else part.toolName + chunk.toolNameDelta,
                         input = part.input + chunk.inputDelta,
                         metadata = chunk.metadata ?: part.metadata,
                     )
@@ -315,6 +322,7 @@ class StreamChunkHandler(private val model: Model? = null) {
                 reasoningPartIndexes.clear()
                 imagePartIndexes.clear()
                 serverToolInputBuffers.clear()
+                finalizedToolNames.clear()
             }
         }
     }
