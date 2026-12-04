@@ -155,19 +155,20 @@ data class ToolApprovalRequest(
 const val LOCAL_PREFIX = "local-"
 
 /**
- * 消息全序比较器（与 Room 的 `ORDER BY timestamp ASC, id ASC` 严格一致）。
+ * 消息全序比较器（与 Room 的 `ORDER BY timestamp ASC, seq ASC, id ASC` 严格一致）。
  *
  * 内存合并（翻页拼接、appendMessage、乐观气泡替换）必须与数据库用同一个
  * 顺序，否则会出现「翻页后消息顺序跳变」或「同一条消息短暂重复」。
  *
- * 为什么 tie-break 用 id：同一毫秒插入的两条消息 timestamp 相同，
- * 只按时间戳排序在 Kotlin 里是稳定排序（保持插入序），但数据库返回的
- * 是 id 序——两边不一致就会错位。统一成 id 后两边可互换。
+ * tie-break 依次是 seq、id：
+ *  - **seq**（本地会话的插入序）才是「谁先写的」的真实答案。同一毫秒插入
+ *    两条消息（用户消息 + 助手占位气泡）时 timestamp 完全相同，用 seq 才能
+ *    保证用户的话排在回答前面。
+ *  - **id** 兜底云端消息：它们没有 seq（恒为 0），且云端本来就按 id 定序。
  */
 val MESSAGE_ORDER: Comparator<com.cjhsy.linkzone.data.model.MessageItem> =
-    compareBy({ it.timestamp }, { it.id })
+    compareBy({ it.timestamp }, { it.seq }, { it.id })
 
-/** 本地智能体单次回复的最大工具调用轮数（防失控循环） */
 private const val MAX_TOOL_STEPS = 32
 
 /** 工具段落库的输入/输出截断长度（字符）：控制消息体积与回传上下文的 token 占用 */
@@ -2627,7 +2628,7 @@ class ChatViewModel(
                 appendMessage(msg)
                 if (isFirst || s.currentName == NEW_CONV_NAME) maybeNameConversation(preview)
                 viewModelScope.launch {
-                    localStore.insertMessage(msg)
+                    persistAndSyncSeq(msg)
                     localStore.touch(s.currentConvId, preview, msg.timestamp)
                 }
                 if (replySeg != null) _state.value = _state.value.copy(replyTo = null)
@@ -2859,7 +2860,7 @@ class ChatViewModel(
                     }
                 )
                 val msg = _state.value.messages.firstOrNull { it.id == clientId } ?: return@launch
-                localStore.insertMessage(msg)
+                persistAndSyncSeq(msg)
                 localStore.touch(s.currentConvId, remoteSeg.display, msg.timestamp)
                 maybeDispatchLocal()
             }
@@ -3069,7 +3070,7 @@ class ChatViewModel(
             appendMessage(msg)
             if (isFirst || s.currentName == NEW_CONV_NAME) maybeNameConversation(preview)
             viewModelScope.launch {
-                localStore.insertMessage(msg)
+                persistAndSyncSeq(msg)
                 localStore.touch(s.currentConvId, preview, msg.timestamp)
             }
             if (replySeg != null) {
@@ -3497,12 +3498,26 @@ class ChatViewModel(
                 pendingBotPlaceholders[botMsgId] = placeholder
                 // 按会话存一份：切回仍在生成的会话时用它重建气泡
                 generatingBubbles[convId] = placeholder
-                if (isCurrent()) appendMessage(placeholder)
                 // 落库占位（带 pending 标记）：这是「进程被杀后能知道这轮没跑完」
                 // 的唯一凭据。非当前会话也要写——它同样可能在后台被杀。
-                runCatching {
+                //
+                // 落库会分配 seq，必须把它写回内存对象：内存里 seq=0 而库里是 N，
+                // 两者排序不一致会让「刚发出的消息」排到会话最前面。
+                val persisted = runCatching {
                     if (localStore.getConversation(convId) != null) {
-                        localStore.insertMessage(placeholder.copy(segments = persistedSegs))
+                        val seq = localStore.insertMessage(placeholder.copy(segments = persistedSegs))
+                        placeholder.copy(segments = persistedSegs, seq = seq)
+                    } else null
+                }.getOrNull()
+                if (persisted != null) {
+                    pendingBotPlaceholders[botMsgId] = persisted
+                    generatingBubbles[convId] = persisted
+                    if (isCurrent()) {
+                        _state.value = _state.value.copy(
+                            messages = _state.value.messages.map {
+                                if (it.id == botMsgId) it.copy(seq = persisted.seq) else it
+                            }
+                        )
                     }
                 }
             }
@@ -3848,6 +3863,9 @@ class ChatViewModel(
             // 本地会话：占位气泡即最终消息（同 id），直接落本地库；
             // 版本化生成的消息沿用占位气泡的锚点时间戳，保证版本聚集
             val timestamp = placeholderItem?.timestamp ?: System.currentTimeMillis() * 1000
+            // seq 沿用占位气泡的：它是这条消息在会话里的位置锚点。
+            // store 层也会按 id 查库回填，但内存对象可能已被清（用户切走），
+            // 显式带上更稳妥。
             localStore.insertMessage(
                 MessageItem(
                     id = botMsgId,
@@ -3857,7 +3875,8 @@ class ChatViewModel(
                     segments = segments,
                     content = finalText,
                     isSelf = false,
-                    timestamp = timestamp
+                    timestamp = timestamp,
+                    seq = placeholderItem?.seq ?: 0L
                 )
             )
             localStore.touch(
@@ -5097,6 +5116,26 @@ class ChatViewModel(
      * - 若收到服务端版（无 local-）且本地存在对应乐观版 → 替换
      * - 若 id 已存在（含乐观/正式） → 忽略
      */
+    /**
+     * 落库并回写 seq。
+     *
+     * # 为什么必须回写
+     *
+     * store 层在插入时分配会话内 seq。若只落库不回写内存对象，
+     * 内存里这条消息 seq=0 而库内是 N，两者排序不一致：
+     * 从库重新加载后消息顺序会「跳一下」，翻页游标也会错位
+     * （`seq < 0` 永远不成立）。
+     */
+    private suspend fun persistAndSyncSeq(msg: MessageItem) {
+        val seq = runCatching { localStore.insertMessage(msg) }.getOrNull() ?: return
+        if (seq == msg.seq) return
+        _state.value = _state.value.copy(
+            messages = _state.value.messages.map {
+                if (it.id == msg.id) it.copy(seq = seq) else it
+            }
+        )
+    }
+
     private fun appendMessage(msg: MessageItem) {
         val s = _state.value
         if (msg.id.isNotBlank()) {

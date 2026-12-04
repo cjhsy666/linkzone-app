@@ -91,6 +91,9 @@ class LocalExecutionEngine {
                 }
                 steps++
                 val stepStartedAt = host.now()
+                // 首 token 延迟：本步第一次出现内容（正文或思考）的时刻。
+                // 0 = 还没出字。重试不重置——用户等的是第一次，重试是额外成本。
+                var firstTokenAt = 0L
                 // 生成中插话：用户在本轮运行期间发的新消息，在**这一步**就带上。
                 //
                 // 放在 steps++ 之后、发起请求之前：语义是「这一轮的下一个 step 生效」，
@@ -130,6 +133,21 @@ class LocalExecutionEngine {
                         host.streamWithIdleTimeout(snapshot, spec.tools, spec.idleTimeoutMs) { chunk ->
                             messages = handler.handle(messages, chunk)
                             val now = host.now()
+
+                            // 首 token：必须在节流判断**之前**记录。
+                            // 节流会跳过大部分 chunk，放在后面会把 TTFT 记成
+                            // 「第一次节流放行」而不是「第一次出字」，系统性地偏大。
+                            if (firstTokenAt == 0L) {
+                                val a = messages.lastOrNull()
+                                    ?.takeIf { it.role == MessageRole.ASSISTANT }
+                                val hasContent = a != null && (
+                                    a.toText().isNotBlank() ||
+                                        a.parts.any {
+                                            it is UIMessagePart.Reasoning && it.reasoning.isNotBlank()
+                                        }
+                                    )
+                                if (hasContent) firstTokenAt = now
+                            }
 
                             val due = chunk is StreamChunk.Finish ||
                                 now - lastEmitAt >= spec.throttleMs
@@ -265,6 +283,7 @@ class LocalExecutionEngine {
                         promptTokens = spanPrompt,
                         completionTokens = spanCompletion,
                         toolCalls = 0,
+                        ttftMs = if (firstTokenAt > 0L) firstTokenAt - stepStartedAt else 0L,
                     )
                     break
                 }
@@ -295,6 +314,7 @@ class LocalExecutionEngine {
                     promptTokens = spanPrompt,
                     completionTokens = spanCompletion,
                     toolCalls = pending.size,
+                    ttftMs = if (firstTokenAt > 0L) firstTokenAt - stepStartedAt else 0L,
                 )
                 sink(ExecutionEvent.ToolsExecuted(executed.toList(), imageUrls.toList()))
                 // 工具结果已回填，下一轮模型接着写

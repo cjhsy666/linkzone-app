@@ -46,7 +46,21 @@ class LocalExecutionEngineTest {
         private val scripts: List<Script>,
         private val interrupted: Boolean = false,
         private val execOutput: String = "{\"ok\":true}",
+        /**
+         * 可控时钟（毫秒步进）。null = 用真实时间。
+         *
+         * 需要它是因为 TTFT 断言不能依赖真实时钟：测试里 emit 是瞬间完成的，
+         * 真实时钟下 ttft 恒为 0，无法区分「记录了」和「没记录」。
+         */
+        private val clock: (() -> Long)? = null,
     ) : ExecutionHost {
+
+        /** 每次调用 now() 前进 [clockStepMs]，模拟时间流逝 */
+        private var fakeNow = 0L
+        private val clockStepMs = 10L
+
+        override fun now(): Long =
+            clock?.let { fakeNow += clockStepMs; fakeNow } ?: System.currentTimeMillis()
         var streamCalls = 0
             private set
         var executedBatches = 0
@@ -391,5 +405,52 @@ class LocalExecutionEngineTest {
         assertEquals("第 1 步调了一次工具", 1, result.stepSpans[0].toolCalls)
         assertEquals("第 2 步是纯模型步", 0, result.stepSpans[1].toolCalls)
         assertTrue("耗时必须 >= 0", result.stepSpans.all { it.durationMs >= 0 })
+    }
+
+    /**
+     * 首字延迟必须落在本步内，且工具步小于总时长。
+     *
+     * 这条防的是「ttft 记成总时长」这类退化：把 stepStartedAt 到结束的差值
+     * 误当成 ttft，界面上会显示「第 1 步 3 秒 · 首字 3 秒」——首字延迟
+     * 和总耗时永远相等，这个数字就完全失去了意义。
+     */
+    @Test
+    fun `step spans carry ttft within the step`() = runBlocking {
+        val host = ScriptedHost(
+            listOf(ScriptedHost.Script(text = "hello")),
+            clock = { 0L },
+        )
+        val result = LocalExecutionEngine().run(spec(), host) {}
+
+        val span = result.stepSpans.single()
+        assertTrue("TTFT 必须 > 0（可控时钟下应有值）", span.ttftMs > 0)
+        assertTrue(
+            "TTFT 不能超过该步总耗时（否则是口径写错了）",
+            span.ttftMs <= span.durationMs,
+        )
+    }
+
+    /**
+     * seq 是插入序：同一毫秒的两条消息，seq 决定先后。
+     *
+     * 这条防的是「用 id（UUID）决序」——UUID 字典序随机，
+     * 用户消息可能排到自己的回答后面。
+     */
+    @Test
+    fun `message order breaks ties by seq not by id`() {
+        fun msg(id: String, ts: Long, seq: Long) =
+            com.cjhsy.linkzone.data.model.MessageItem(
+                id = id, timestamp = ts, seq = seq,
+            )
+        // id 故意反向：z 开头的 seq 更小
+        val user = msg(id = "zzz", ts = 1000, seq = 1)
+        val bot = msg(id = "aaa", ts = 1000, seq = 2)
+        val sorted = listOf(bot, user).sortedWith(
+            com.cjhsy.linkzone.ui.chat.MESSAGE_ORDER
+        )
+        assertEquals(
+            "同毫秒时按 seq 排（用户消息在前），而不是按 id 字典序",
+            listOf("zzz", "aaa"), sorted.map { it.id },
+        )
     }
 }

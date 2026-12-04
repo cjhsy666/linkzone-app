@@ -206,11 +206,11 @@ class LocalChatStore(
      *
      * @param before 游标：取比这条消息更早的一页；null = 最新一页
      *
-     * 游标是 `(timestamp, id)` 复合值而不是单个时间戳：同毫秒消息
+     * 游标是 `(timestamp, seq)` 复合值而不是单个时间戳：同毫秒消息
      * timestamp 相同，只按时间戳翻页会漏掉并列的那条（详见 DAO 注释）。
      */
     suspend fun loadMessagesPage(convId: String, before: MessageItem?): Pair<List<MessageItem>, Boolean> {
-        val raw = dao.loadPageDesc(convId, before?.timestamp, before?.id, PAGE_SIZE + 1)
+        val raw = dao.loadPageDesc(convId, before?.timestamp, before?.seq, PAGE_SIZE + 1)
         val hasMore = raw.size > PAGE_SIZE
         val items = raw.take(PAGE_SIZE).reversed().map { it.toMessageItem() }
         return items to hasMore
@@ -236,10 +236,49 @@ class LocalChatStore(
         return dao.searchInConversation(convId, escaped, limit).map { it.toMessageItem() }
     }
 
-    suspend fun insertMessage(msg: MessageItem) = dao.insertMessage(msg.toEntity())
+    /**
+     * 写一条消息，自动分配会话内 seq，返回最终使用的 seq。
+     *
+     * # 覆盖 vs 新增
+     *
+     * 同 id 再次写入（生成收尾用最终内容覆盖占位气泡）**必须沿用原 seq**：
+     * 否则这条消息会跳到会话末尾，用户看到自己的回答突然沉到底部。
+     *
+     * 新增时取 `maxSeq + 1`。并发插入同一会话会拿到相同 seq——这在
+     * 单会话串行生成下不会发生（同一会话同时只有一条生成任务），
+     * 且 seq 只用于同毫秒并列时的排序，重复也不影响正确性（还有 id 兜底）。
+     *
+     * @return 该消息最终落库的 seq；调用方应把它写回内存对象，
+     *   否则内存排序（seq=0）与库内排序（seq=N）不一致，翻页游标会错位。
+     */
+    suspend fun insertMessage(msg: MessageItem): Long {
+        val existing = dao.seqOf(msg.id)?.takeIf { it > 0L }
+        val seq = existing ?: ((dao.maxSeq(msg.convId) ?: 0L) + 1L)
+        dao.insertMessage(msg.copy(seq = seq).toEntity())
+        return seq
+    }
 
+    /**
+     * 批量写入（导入历史 / 云端缓存回填）。
+     *
+     * 按传入顺序在会话内递增分配；已存在的消息沿用原 seq，
+     * 保证重复导入幂等且不打乱既有顺序。
+     */
     suspend fun insertMessages(msgs: List<MessageItem>) {
-        if (msgs.isNotEmpty()) dao.insertMessages(msgs.map { it.toEntity() })
+        if (msgs.isEmpty()) return
+        db.withTransaction {
+            val convId = msgs.first().convId
+            var next = dao.maxSeq(convId) ?: 0L
+            val prepared = msgs.map { m ->
+                val kept = dao.seqOf(m.id)?.takeIf { it > 0L }
+                if (kept != null) m.copy(seq = kept)
+                else {
+                    next += 1L
+                    m.copy(seq = next)
+                }
+            }
+            dao.insertMessages(prepared.map { it.toEntity() })
+        }
     }
 
     suspend fun deleteMessages(ids: List<String>) {
@@ -327,7 +366,8 @@ class LocalChatStore(
         content = content,
         isSelf = isSelf,
         recalled = recalled,
-        timestamp = timestamp
+        timestamp = timestamp,
+        seq = seq,
     )
 
     private fun MessageItem.toEntity() = LocalMessageEntity(
@@ -339,7 +379,8 @@ class LocalChatStore(
         content = content,
         isSelf = isSelf,
         recalled = recalled,
-        timestamp = timestamp
+        timestamp = timestamp,
+        seq = seq,
     )
 
     private fun List<MessageSegment>?.encodeJson(): String =

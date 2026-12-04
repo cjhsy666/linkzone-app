@@ -293,6 +293,13 @@ data class MessageItem(
     @SerialName("is_self") val isSelf: Boolean = false,
     val recalled: Boolean = false,
     val timestamp: Long = 0L,
+    /**
+     * 会话内插入序（仅本地会话有值；云端消息恒为 0）。
+     *
+     * 排序仍以 [timestamp] 为主（版本消息按锚点时间聚集），seq 只做同毫秒
+     * 消息的 tie-breaker——见 [com.cjhsy.linkzone.data.db.LocalMessageEntity.seq]。
+     */
+    val seq: Long = 0L,
     /** 媒体正在后台上传（本地临时 URL 展示中），UI 显示上传遮罩 */
     val uploading: Boolean = false,
     /** 媒体上传/发送失败，UI 显示失败标记，可删除后重发 */
@@ -418,6 +425,7 @@ object Segments {
                         if (s.promptTokens != 0L) put("pt", JsonPrimitive(s.promptTokens))
                         if (s.completionTokens != 0L) put("ct", JsonPrimitive(s.completionTokens))
                         if (s.toolCalls != 0) put("tools", JsonPrimitive(s.toolCalls))
+                        if (s.ttftMs != 0L) put("ttft", JsonPrimitive(s.ttftMs))
                     }
                 }
             )

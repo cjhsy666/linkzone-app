@@ -122,6 +122,20 @@ data class StepSpan(
     val completionTokens: Long,
     /** 该步触发了几个工具调用（0 = 纯模型步） */
     val toolCalls: Int,
+    /**
+     * 首 token 延迟（毫秒）；0 = 未记录。
+     *
+     * # 为什么单独记它
+     *
+     * 用户对「慢」的感知几乎全部集中在**点了发送到开始出字**这一段：
+     * prefill 大上下文时这段可能长达几十秒，而出字后反而是流畅的。
+     * 只记总时长会把「首包慢」和「工具跑得久」混成一个数字，
+     * 排查时无法区分——这正是 dsh-go `TraceSpan.ttft` 存在的理由。
+     *
+     * 口径：step 开始 → 第一个携带内容的 chunk（含 reasoning）。
+     * 重试时取**首次尝试**的值：用户等的是第一次，重试是额外成本。
+     */
+    val ttftMs: Long = 0L,
 )
 
 /**

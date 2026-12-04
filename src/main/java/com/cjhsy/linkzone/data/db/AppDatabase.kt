@@ -59,7 +59,7 @@ abstract class AppDatabase : RoomDatabase() {
          * 「哪些版本有 Migration 覆盖」都读它。两处各写一个数字，
          * 加迁移时漏改一处就会让 DbSafety 误判（该备份的没备份）。
          */
-        const val SCHEMA_VERSION = 11
+        const val SCHEMA_VERSION = 12
 
         /** v1 → v2：新增收藏消息表 */
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -314,6 +314,43 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "ALTER TABLE llm_local_conversation ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
+        /**
+         * v11 → v12：本地消息新增 seq 列（会话内插入序，同毫秒消息的 tie-breaker）。
+         *
+         * 迁移要点：
+         *  1. 新增列必须带 DEFAULT 0，否则老数据无法插入。
+         *  2. **回填历史数据的 seq**：按 (timestamp, id) 给每个会话内的消息编号。
+         *     不回填的话，所有老消息 seq 都是 0，翻页游标 `seq < 0` 永远不成立，
+         *     用户一翻历史就到底——比不加这一列更糟。
+         *  3. 加 (convId, seq) 复合索引，翻页查询才走索引。
+         */
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE llm_local_message ADD COLUMN seq INTEGER NOT NULL DEFAULT 0"
+                )
+                // 按会话分组、组内按时间顺序回填 1..n。
+                // SQLite 的窗口函数在 Android 7+ (SQLite 3.25+) 可用；
+                // 但为兼容更老的 ROM，这里用相关子查询，语义等价：
+                //   seq = 该会话内 (timestamp, id) 不大于自己的消息条数
+                db.execSQL(
+                    """
+                    UPDATE llm_local_message SET seq = (
+                        SELECT COUNT(*) FROM llm_local_message AS m2
+                        WHERE m2.convId = llm_local_message.convId
+                          AND (m2.timestamp < llm_local_message.timestamp
+                               OR (m2.timestamp = llm_local_message.timestamp
+                                   AND m2.id <= llm_local_message.id))
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_llm_local_message_convId_seq " +
+                        "ON llm_local_message (convId, seq)"
                 )
             }
         }

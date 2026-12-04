@@ -332,9 +332,16 @@ private fun SegmentView(
                         val step = obj["step"]?.jsonPrimitive?.contentOrNull.orEmpty()
                         val stepMs = obj["ms"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
                         val tools = obj["tools"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+                        val ttft = obj["ttft"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
                         val line = buildList {
                             add("第 $step 步")
                             if (stepMs > 0) add(formatTurnDuration(stepMs))
+                            // 首字延迟：用户体感上最在意的指标，单独标出来。
+                            // 工具步的 ttft 通常极小（模型只是回了个 tool call），
+                            // 纯模型步才是真正的「等它开口」。
+                            if (ttft > 0 && ttft <= stepMs) {
+                                add("首字 ${formatTtft(ttft)}")
+                            }
                             if (tools > 0) add("$tools 个工具")
                         }.joinToString(" · ")
                         Text(
@@ -1190,3 +1197,16 @@ private fun formatTurnDuration(ms: Long): String {
     return if (totalSec < 60) "$totalSec 秒"
     else "%d 分 %02d 秒".format(totalSec / 60, totalSec % 60)
 }
+
+/**
+ * 首字延迟格式化：保留毫秒精度。
+ *
+ * 不能复用 [formatTurnDuration]——TTFT 常在 300~900ms 之间，
+ * 按秒取整会全部显示「0 秒」，而这个数字恰恰是用户最在意的那一个。
+ */
+private fun formatTtft(ms: Long): String =
+    if (ms < 1000) "$ms ms"
+    // Locale.US：`%.1f` 默认取系统 Locale，阿拉伯语/波斯语环境会输出
+    // 「٠٫٥ 秒」这类数字，中文界面里显得突兀。小数点在中文下是「.」，
+    // 这里固定 US 即可。
+    else String.format(java.util.Locale.US, "%.1f 秒", ms / 1000.0)

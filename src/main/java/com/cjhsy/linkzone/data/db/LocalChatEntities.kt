@@ -49,7 +49,7 @@ data class LocalConversationEntity(
  */
 @Entity(
     tableName = "llm_local_message",
-    indices = [Index("convId"), Index("timestamp")]
+    indices = [Index("convId"), Index("timestamp"), Index(value = ["convId", "seq"])]
 )
 data class LocalMessageEntity(
     @PrimaryKey val id: String,
@@ -61,6 +61,26 @@ data class LocalMessageEntity(
     val isSelf: Boolean,
     val recalled: Boolean,
     val timestamp: Long,
+    /**
+     * 会话内单调递增的插入序号（1 起）。
+     *
+     * # 为什么需要它
+     *
+     * 排序主键仍是 [timestamp]（版本消息靠 `anchorTs + versionIdx` 把同一节点
+     * 的多个版本聚在一起，换排序会打散版本链）。但 timestamp 会并列：用户消息
+     * 与助手占位气泡在同一毫秒插入，时间戳完全相同。此时需要一个**确定的**
+     * tie-breaker：
+     *
+     *  - 之前用 `id`（UUID）——顺序稳定但**无意义**，两条同毫秒消息谁在前
+     *    全靠随机串字典序，与用户实际发送顺序无关。
+     *  - 现在用 [seq]——由 store 层在插入时分配，真实反映「谁先写进来」。
+     *
+     * 这也让翻页游标 `(timestamp, seq)` 比 `(timestamp, id)` 更可靠：
+     * seq 单调，不会因为 id 是随机串而出现「游标两侧都命中」的边界情况。
+     *
+     * 0 = 历史数据迁移而来（迁移时按 timestamp 顺序回填）。
+     */
+    val seq: Long = 0L,
 )
 
 @Dao
@@ -120,36 +140,49 @@ interface LocalChatDao {
     /**
      * 倒序取一页（before 为 null 时取最新一页）；store 层反转回正序。
      *
-     * # 为什么是复合游标 (beforeTs, beforeId) 而不是单个 timestamp
+     * # 为什么是复合游标 (beforeTs, beforeSeq) 而不是单个 timestamp
      *
      * 同一毫秒插入两条消息（用户消息 + 助手占位气泡）时 timestamp 相同，
      * 旧条件 `timestamp < :before` 会把并列的另一条**整条跳过**——翻页漏消息。
-     * 加上 id 作为并列 tie-breaker 后：
-     *   - `ORDER BY timestamp DESC, id DESC` 给出确定性顺序
-     *   - 游标条件 `(timestamp, id) < (beforeTs, beforeId)` 精确接续
+     *
+     * tie-breaker 用 [LocalMessageEntity.seq] 而不是 id：
+     * seq 是插入序（单调），能真实反映先后；id 是 UUID，字典序随机。
      *
      * 排序仍以 timestamp 为主键：版本消息靠 `anchorTs + versionIdx` 把
      * 同一节点的多个版本聚集在一起（见 MessageNodes.kt），换成别的排序
-     * 会打散版本链。
+     * 会打散版本链。seq 只在 timestamp 并列时起作用。
      */
     @Query(
         "SELECT * FROM llm_local_message WHERE convId = :convId " +
             "AND (:beforeTs IS NULL OR timestamp < :beforeTs " +
-            "     OR (timestamp = :beforeTs AND id < :beforeId)) " +
-            "ORDER BY timestamp DESC, id DESC LIMIT :limit"
+            "     OR (timestamp = :beforeTs AND seq < :beforeSeq)) " +
+            "ORDER BY timestamp DESC, seq DESC, id DESC LIMIT :limit"
     )
     suspend fun loadPageDesc(
         convId: String,
         beforeTs: Long?,
-        beforeId: String?,
+        beforeSeq: Long?,
         limit: Int,
     ): List<LocalMessageEntity>
 
     @Query(
         "SELECT * FROM llm_local_message WHERE convId = :convId " +
-            "ORDER BY timestamp ASC, id ASC"
+            "ORDER BY timestamp ASC, seq ASC, id ASC"
     )
     suspend fun loadAll(convId: String): List<LocalMessageEntity>
+
+    /** 会话内当前最大 seq；空会话返回 null */
+    @Query("SELECT MAX(seq) FROM llm_local_message WHERE convId = :convId")
+    suspend fun maxSeq(convId: String): Long?
+
+    /**
+     * 已存在消息的 seq。
+     *
+     * 收尾时占位气泡会被最终内容**覆盖**（同 id upsert）。覆盖必须沿用原 seq，
+     * 否则这条消息会跳到会话末尾——用户看到自己的回答突然沉到底部。
+     */
+    @Query("SELECT seq FROM llm_local_message WHERE id = :id")
+    suspend fun seqOf(id: String): Long?
 
     /**
      * 跨会话按内容搜消息（本地会话）。
@@ -173,7 +206,7 @@ interface LocalChatDao {
         "SELECT * FROM llm_local_message " +
             "WHERE convId = :convId AND recalled = 0 " +
             "AND (content LIKE '%' || :q || '%' ESCAPE '\\') " +
-            "ORDER BY timestamp ASC, id ASC LIMIT :limit"
+            "ORDER BY timestamp ASC, seq ASC, id ASC LIMIT :limit"
     )
     suspend fun searchInConversation(
         convId: String,
