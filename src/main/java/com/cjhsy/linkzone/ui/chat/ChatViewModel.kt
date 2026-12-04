@@ -429,7 +429,8 @@ class ChatViewModel(
             stopBackgroundStreams()
         }
         viewModelScope.launch {
-            settleLocalGeneration()
+            // 换宿主（可能换通道）：不是同一通道内的并行，旧任务的会话已不在视图里
+            settleAllGenerations()
             val recent = conversations.value
                 .filter { ConversationHostGrouping.hostOf(it) == target }
                 .maxByOrNull { com.cjhsy.linkzone.core.time.toEpochMillis(it.lastTime) }
@@ -458,9 +459,9 @@ class ChatViewModel(
         // 继续收事件只会把数据写进不属于当前视图的会话里。
         stopBackgroundStreams()
         viewModelScope.launch {
-            // 先收尾旧通道的在途生成（suspend，只能在协程里调）。
-            // 顺序重要：必须在打开新会话之前完成，否则流式回包会写进新会话。
-            settleLocalGeneration()
+            // 换通道：旧通道的会话不再属于当前视图，它们的生成必须全部收尾
+            // （不同于切会话——那是同一通道内并行，允许继续跑）
+            settleAllGenerations()
 
             // 云端的实时连接是**按需**的：切到需要账号的通道才建。
             // 本机通道不需要（消息不出设备），切走也不主动断
@@ -735,18 +736,17 @@ class ChatViewModel(
     val mcpStatus: StateFlow<Map<String, com.cjhsy.linkzone.data.ai.mcp.McpStatus>> =
         mcpManager.syncingStatus
 
-    /** 本地智能体流式生成任务（stopGenerating 取消） */
     /** 搜索请求句柄：每次输入都取消上一次，避免旧结果覆盖新关键词 */
     private var searchJob: Job? = null
-
-    private var generatingJob: Job? = null
 
     /** 会话打开序号：收尾等待期间用户又点了别的会话时，只让最后一次生效 */
     private var openConvToken = 0
 
-    /** 生成中用户又发了消息：当前生成结束后再跑一轮（排队，不阻塞发送） */
-    @Volatile
-    private var pendingDispatch = false
+    /**
+     * 生成中用户又发了消息的会话集合：这些会话当前轮结束后再跑一轮。
+     * 按会话存：A 会话排队不能被 B 会话消费掉。
+     */
+    private val pendingDispatchConvs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /**
      * 本地会话自动标题跟踪：在集合中 = 标题仍是自动命名（首条消息截断），
@@ -754,27 +754,50 @@ class ChatViewModel(
      */
     private val autoTitledConvs = mutableSetOf<String>()
 
-    /** ask_user 挂起中的应答通道；工具 execute 内 await，提交后 complete 继续 */
-    private var pendingAskUser: CompletableDeferred<JsonElement>? = null
+    /**
+     * ask_user 挂起中的应答通道，**按会话**存。
+     *
+     * 并行生成时 A 会话在等作答、B 会话也在等，用单个变量会让后者的 finally
+     * 把前者的通道清空（表现为「点了提交没反应」）。UI 只显示当前会话的那一个。
+     */
+    private val pendingAskUsers = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<JsonElement>>()
 
-    /** 工具审批挂起中的决定通道；executeToolCalls 内 await，用户点击后 complete 继续 */
-    private var pendingToolApproval: CompletableDeferred<Boolean>? = null
+    /** 工具审批挂起中的决定通道，按会话存（理由同上） */
+    private val pendingToolApprovals = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
     /**
-     * ask_user 桥：置入 UI 状态并挂起等待用户作答。
-     * 用户停止生成时协程被取消，await 抛 CancellationException 随工具链路向上传播。
+     * 正在追问/等待选图/等待审批的会话。
+     *
+     * 这些挂起点是**按会话**的：A 会话在等审批时，B 会话完全可以继续跑。
+     * 抽屉「待确认」角标就是从这里 + [pendingConvIds] 合成的。
      */
-    private val askUserBridge = com.cjhsy.linkzone.data.ai.AskUserBridge { questions ->
-        val deferred = CompletableDeferred<JsonElement>()
-        pendingAskUser = deferred
-        _state.value = _state.value.copy(askUser = parseAskUserQuestions(questions))
-        try {
-            deferred.await()
-        } finally {
-            pendingAskUser = null
-            _state.value = _state.value.copy(askUser = null)
+    private val askingConvIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * 构造 ask_user 桥。**必须按会话构造**：桥挂起时用户可能已切到别的会话，
+     * 用 `_state.value.currentConvId` 会把卡片挂到别人的会话上，也会把
+     * 待确认角标记错会话。
+     */
+    private fun askUserBridgeFor(convId: String) =
+        com.cjhsy.linkzone.data.ai.AskUserBridge { questions ->
+            val deferred = CompletableDeferred<JsonElement>()
+            pendingAskUsers[convId] = deferred
+            askingConvIds += convId
+            setPending(convId, true)
+            if (_state.value.currentConvId == convId) {
+                _state.value = _state.value.copy(askUser = parseAskUserQuestions(questions))
+            }
+            try {
+                deferred.await()
+            } finally {
+                pendingAskUsers.remove(convId)
+                askingConvIds -= convId
+                setPending(convId, false)
+                if (_state.value.currentConvId == convId) {
+                    _state.value = _state.value.copy(askUser = null)
+                }
+            }
         }
-    }
 
     /** 解析 ask_user 工具入参为 UI 模型（宽松解析：缺 id 自动补序号） */
     private fun parseAskUserQuestions(args: JsonElement): AskUserPrompt? {
@@ -806,12 +829,12 @@ class ChatViewModel(
         val payload = buildJsonObject {
             answers.forEach { (id, answer) -> put(id, answer) }
         }
-        pendingAskUser?.complete(payload)
+        pendingAskUsers[_state.value.currentConvId]?.complete(payload)
     }
 
     /** 跳过追问：以提示语作答，模型可据此继续或改述 */
     fun skipAskUser() {
-        pendingAskUser?.complete(buildJsonObject {
+        pendingAskUsers[_state.value.currentConvId]?.complete(buildJsonObject {
             put("_skipped", "The user skipped these questions. Continue with reasonable assumptions.")
         })
     }
@@ -820,22 +843,30 @@ class ChatViewModel(
      * 工具调用审批（RikkaHub 式调用前确认）：置入 UI 状态并挂起，等用户点「批准/拒绝」。
      * 用户停止生成时协程被取消，await 抛 CancellationException 随工具链路向上传播。
      */
-    private suspend fun awaitToolApproval(call: UIMessagePart.Tool): Boolean {
+    private suspend fun awaitToolApproval(convId: String, call: UIMessagePart.Tool): Boolean {
         val deferred = CompletableDeferred<Boolean>()
-        pendingToolApproval = deferred
-        _state.value = _state.value.copy(
-            toolApproval = ToolApprovalRequest(
-                toolCallId = call.toolCallId,
-                toolName = call.toolName,
-                summary = summarizeToolInput(call.toolName, call.input),
-                input = call.input
+        pendingToolApprovals[convId] = deferred
+        askingConvIds += convId
+        setPending(convId, true)
+        if (_state.value.currentConvId == convId) {
+            _state.value = _state.value.copy(
+                toolApproval = ToolApprovalRequest(
+                    toolCallId = call.toolCallId,
+                    toolName = call.toolName,
+                    summary = summarizeToolInput(call.toolName, call.input),
+                    input = call.input
+                )
             )
-        )
+        }
         try {
             return deferred.await()
         } finally {
-            pendingToolApproval = null
-            _state.value = _state.value.copy(toolApproval = null)
+            pendingToolApprovals.remove(convId)
+            askingConvIds -= convId
+            setPending(convId, false)
+            if (_state.value.currentConvId == convId) {
+                _state.value = _state.value.copy(toolApproval = null)
+            }
         }
     }
 
@@ -846,12 +877,13 @@ class ChatViewModel(
             resolveHarnessApproval(approved, alwaysAllow)
             return
         }
+        val convId = _state.value.currentConvId
         if (approved && alwaysAllow) {
             _state.value.toolApproval?.toolName?.let {
                 toolPermissions.set(it, ToolPermission.Allow)
             }
         }
-        pendingToolApproval?.complete(approved)
+        pendingToolApprovals[convId]?.complete(approved)
     }
 
     /**
@@ -909,31 +941,38 @@ class ChatViewModel(
         }?.ifBlank { null }
     }.getOrNull() ?: input.take(120)
 
-    /** ask_user_for_photo 挂起中的应答通道；工具 execute 内 await，选完图 complete 继续 */
-    private var pendingAskPhoto: CompletableDeferred<JsonElement>? = null
+    /** ask_user_for_photo 挂起中的应答通道，按会话存（理由同 [pendingAskUsers]） */
+    private val pendingAskPhotos = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<JsonElement>>()
 
-    /**
-     * ask_user_for_photo 桥：置入 UI 状态并挂起，等用户在系统 Photo Picker 选图/跳过。
-     * 用户停止生成时协程被取消，await 抛 CancellationException 随工具链路向上传播。
-     */
-    private val askPhotoBridge = com.cjhsy.linkzone.data.ai.AskPhotoBridge { reason ->
-        val deferred = CompletableDeferred<JsonElement>()
-        pendingAskPhoto = deferred
-        _state.value = _state.value.copy(askPhotoReason = reason)
-        try {
-            deferred.await()
-        } finally {
-            pendingAskPhoto = null
-            _state.value = _state.value.copy(askPhotoReason = null)
+    /** 按会话构造选图桥（理由同 [askUserBridgeFor]） */
+    private fun askPhotoBridgeFor(convId: String) =
+        com.cjhsy.linkzone.data.ai.AskPhotoBridge { reason ->
+            val deferred = CompletableDeferred<JsonElement>()
+            pendingAskPhotos[convId] = deferred
+            askingConvIds += convId
+            setPending(convId, true)
+            if (_state.value.currentConvId == convId) {
+                _state.value = _state.value.copy(askPhotoReason = reason)
+            }
+            try {
+                deferred.await()
+            } finally {
+                pendingAskPhotos.remove(convId)
+                askingConvIds -= convId
+                setPending(convId, false)
+                if (_state.value.currentConvId == convId) {
+                    _state.value = _state.value.copy(askPhotoReason = null)
+                }
+            }
         }
-    }
 
     /**
      * 用户在 Photo Picker 选完图：拷贝到缓存后以 file:// 回传工具。
      * 在 IO 线程拷贝，避免大图卡主线程。
      */
     fun submitAskPhoto(uri: android.net.Uri) {
-        val deferred = pendingAskPhoto ?: return
+        val convId = _state.value.currentConvId
+        val deferred = pendingAskPhotos[convId] ?: return
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val payload = runCatching { copyPickedPhotoToCache(uri) }
                 .map { file ->
@@ -945,15 +984,17 @@ class ChatViewModel(
                 .getOrElse {
                     buildJsonObject { put("cancelled", true) }
                 }
-            _state.value = _state.value.copy(askPhotoReason = null)
-            pendingAskPhoto = null
+            if (_state.value.currentConvId == convId) {
+                _state.value = _state.value.copy(askPhotoReason = null)
+            }
+            pendingAskPhotos.remove(convId)
             deferred.complete(payload)
         }
     }
 
     /** 用户跳过选图 */
     fun cancelAskPhoto() {
-        pendingAskPhoto?.complete(buildJsonObject { put("cancelled", true) })
+        pendingAskPhotos[_state.value.currentConvId]?.complete(buildJsonObject { put("cancelled", true) })
     }
 
     /** Photo Picker 的 content:// 拷进应用缓存，返回真实文件（vision/OCR 链路统一走 file://） */
@@ -1302,7 +1343,7 @@ class ChatViewModel(
         if (_activeHost.value == host) return
         _activeHost.value = host
         llmPrefs.putString(KEY_ACTIVE_HOST, host.encode())
-        settleLocalGeneration()
+        settleAllGenerations()
     }
 
     /** 服务端可用智能体列表（抽屉「服务端智能体」分组用） */
@@ -1401,6 +1442,27 @@ class ChatViewModel(
             }
         }
         return true
+    }
+
+    /**
+     * 生成中的占位气泡（按会话）：切回仍在生成的会话时用于重建气泡。
+     */
+    private val generatingBubbles = java.util.concurrent.ConcurrentHashMap<String, MessageItem>()
+
+    /**
+     * 切回仍在生成的会话时，把后台生成中的占位气泡补回消息流。
+     *
+     * 后台生成时 `appendMessage(placeholder)` 被 isCurrent 守卫跳过（那时用户
+     * 在别的会话），气泡只存在于 [pendingBotPlaceholders]。不补的话，切回来
+     * 会看到「停止按钮 + 没有正在更新的回复」。
+     */
+    private fun restoreGeneratingBubble(convId: String) {
+        if (_state.value.currentConvId != convId) return
+        val msg = generatingBubbles[convId]
+            ?: pendingBotPlaceholders.values.lastOrNull { it.convId == convId }
+            ?: return
+        if (_state.value.messages.any { it.id == msg.id }) return
+        appendMessage(msg)
     }
 
     /** 当前会话的 harness 事件流 Job（切会话时取消，避免多连接） */
@@ -1528,7 +1590,12 @@ class ChatViewModel(
     private fun stopBackgroundStreams() {
         backgroundStreams.values.forEach { it.cancel() }
         backgroundStreams.clear()
-        _runningConvIds.value = emptySet()
+        // 只清 harness 会话的 running 标记：本机会话的还在跑（settleAllGenerations
+        // 会自己 markRunning(convId,false)），这里无差别清空会让抽屉显示错误。
+        val harnessRunning = backgroundStreams.keys
+        _runningConvIds.value = _runningConvIds.value
+            .filterNot { it in harnessRunning || com.cjhsy.linkzone.core.host.HostRef.of(it)?.isServer == true }
+            .toSet()
     }
 
 
@@ -1903,8 +1970,8 @@ class ChatViewModel(
         if (convId.isBlank()) return
         viewModelScope.launch {
             val wasCurrent = _state.value.currentConvId == convId
-            // 删除正在生成的会话前先收尾，避免收尾逻辑把已删会话的消息重新写回
-            if (wasCurrent) settleLocalGeneration()
+            // 删除会话：先停掉它自己的生成任务（不影响其他会话）
+            settleGeneration(convId)
             val host = com.cjhsy.linkzone.core.host.HostRef.of(convId)
             if (host?.isCloud == true) {
                 // 云端：后端删除失败就不动本地缓存，否则界面显示已删、刷新又回来
@@ -1980,9 +2047,9 @@ class ChatViewModel(
     /** 打开会话：切换当前状态 + 加载历史 + 已读 + 刷新列表未读 */
     private suspend fun openConv(conv: ConvItem) {
         val token = ++openConvToken
-        // 切换会话前先收尾正在生成的本地回复，避免流式/收尾逻辑写到新会话
-        if (conv.id != _state.value.currentConvId) settleLocalGeneration()
-        // 收尾等待期间用户又点了别的会话：以最后一次点击为准，放弃本次打开
+        // 切会话**不再中断**本机生成：用户在 A 会话的问题可以继续跑，
+        // 他去看 B 会话即可（抽屉「运行中」就是为此存在的）。
+        // 只把界面状态切过去；A 的流式刷新由 updateLocalBotBubble 的 convId 守卫拦住。
         if (token != openConvToken) return
         if (com.cjhsy.linkzone.core.host.HostRef.of(conv.id)?.isServer == true) {
             // 服务端智能体会话：本地只存消息缓存，权威在服务端事件日志。
@@ -1996,7 +2063,7 @@ class ChatViewModel(
                 loading = true,
                 ready = true,
                 hasMore = false,
-                generating = false,
+                generating = isGenerating(conv.id),
                 error = null,
                 todos = todoStore.load(conv.id),
             )
@@ -2026,11 +2093,17 @@ class ChatViewModel(
                 loading = true,
                 ready = true,
                 hasMore = false,
-                generating = false,
+                // 该会话可能在后台继续生成：切回来时停止按钮要还在
+                generating = isGenerating(conv.id),
+                generatingStartedAt = if (isGenerating(conv.id)) System.currentTimeMillis() else 0L,
                 error = null,
                 todos = todoStore.load(conv.id),
             )
             loadHistory()
+            // 切回一个仍在后台生成的会话：把占位气泡放回去，否则用户只看到
+            // 停止按钮，正文却停在切走前的那一刻（流式刷新还在继续，只是
+            // updateLocalBotBubble 找不到目标消息而静默丢弃）。
+            if (isGenerating(conv.id)) restoreGeneratingBubble(conv.id)
             localStore.clearUnread(conv.id)
             return
         }
@@ -2969,60 +3042,88 @@ class ChatViewModel(
     }
 
     // ============ 本地智能体流式生成 ============
+    //
+    // # 为什么按会话存任务，而不是一个 generatingJob
+    //
+    // 旧实现只有一个 generatingJob，切换会话时 `settleLocalGeneration()` 直接
+    // cancel 掉——于是「让它跑着，我去问另一个」在本机通道不可能实现，抽屉的
+    // 「运行中 / 未读」在本机永远是空的（服务端 SSE 才有后台流）。
+    //
+    // 现在每个会话各有一条生成任务：切走不打断，用户在别的会话发消息也不会
+    // 互相覆盖。代价是状态全部要按 convId 寻址，不能读 `_state.value.currentConvId`。
 
-    /** 中断标记：本轮由用户主动停止（而非异常），用于在气泡尾部标记"已中断"并提供继续生成 */
-    private var interruptedByUser = false
+    /** 会话 → 在途生成任务。任务结束时由自身移除，不依赖调用方清理。 */
+    private val generationJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+
+    /**
+     * 会话 → 最近一次「用户主动停止」的标记。
+     *
+     * 必须是 per-conv：并行时 A 会话被用户停止，不能把 B 会话也标成「已中断」。
+     */
+    private val interruptedConvs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /**
      * 生成中的占位气泡快照（按消息 id）：切换会话后收尾仍能拿到时间戳/版本段，
      * 保证旧会话回复不丢失、也不串进新会话。仅内存，不落库。
      */
-    private val pendingBotPlaceholders = mutableMapOf<String, MessageItem>()
+    private val pendingBotPlaceholders = java.util.concurrent.ConcurrentHashMap<String, MessageItem>()
 
-    /** 用户主动停止生成 */
+    /** 某会话是否正在生成（UI 用；只有当前会话的 generating 会显示在聊天页） */
+    private fun isGenerating(convId: String): Boolean = generationJobs[convId]?.isActive == true
+
+    /** 用户主动停止生成（只停当前会话；别的会话在后台继续跑） */
     fun stopGenerating() {
-        val job = generatingJob ?: return
-        generatingJob = null
+        val convId = _state.value.currentConvId
+        if (convId.isBlank()) return
+        stopGeneration(convId)
+    }
+
+    /** 停止指定会话的生成；不影响其他会话 */
+    private fun stopGeneration(convId: String) {
+        val job = generationJobs.remove(convId) ?: return
+        pendingDispatchConvs.remove(convId)
         if (!job.isActive) return
-        interruptedByUser = true
-        pendingDispatch = false
+        interruptedConvs.add(convId)
         job.cancel()
     }
 
     /**
-     * 切换/删除会话前收尾正在进行的本地生成：
-     * 标记中断 → 取消 → 等待收尾落库，避免旧会话回复丢失或写进新会话。
+     * 收尾指定会话的在途生成（删除会话/退出通道时用）。
      * 最多等 1.5s（云端 upsert 可能网络慢），剩余收尾由 NonCancellable 继续完成。
      */
-    private suspend fun settleLocalGeneration() {
-        val job = generatingJob ?: return
-        generatingJob = null
-        if (!job.isActive) return
-        interruptedByUser = true
-        pendingDispatch = false
+    private suspend fun settleGeneration(convId: String) {
+        val job = generationJobs[convId] ?: return
+        if (!job.isActive) {
+            generationJobs.remove(convId)
+            return
+        }
+        interruptedConvs.add(convId)
+        pendingDispatchConvs.remove(convId)
         job.cancel()
         withTimeoutOrNull(1500) { job.join() }
+        generationJobs.remove(convId)
     }
 
-    /**
-     * 生成本身的串行锁。
-     *
-     * 为什么需要：旧实现靠 `generatingJob?.isActive` 判断「是否在生成」，
-     * 但调度（maybeDispatchLocal / continueGeneration / regenerate）都跑在
-     * Main.immediate 上，而 `runLocalGeneration` 结束到 Job 变 inactive 之间
-     * 存在窗口——「上一轮的排队循环」与「新一轮点击」可以同时进入，
-     * 两个 runLocalGeneration 并行改写同一份 generating 状态、抢同一个
-     * interruptedByUser，收尾会互相覆盖。用 Mutex 把「真正执行」串起来，
-     * 比修每一个调用点更可靠。
-     */
-    private val generationLock = kotlinx.coroutines.sync.Mutex()
+    /** 收尾当前会话的在途生成 */
+    private suspend fun settleLocalGeneration() {
+        val convId = _state.value.currentConvId
+        if (convId.isNotBlank()) settleGeneration(convId)
+    }
+
+    /** 停掉全部本地生成（换通道时用：旧通道的会话不属于新视图） */
+    private suspend fun settleAllGenerations() {
+        val convIds = generationJobs.keys.toList()
+        convIds.forEach { settleGeneration(it) }
+    }
 
     /**
      * 所有本地生成的唯一入口。
      *
-     * @param alreadyQueued true = 由内部排队循环调用（不再设 generatingJob 之外的语义）
+     * 同一会话已在生成时：消息入队（[pendingDispatchConvs]），本轮结束后再跑，
+     * 不打断正在流式的回答。不同会话互不影响，可以并行。
      */
     private fun startGeneration(
+        convId: String,
         botId: String,
         continueMode: Boolean = false,
         overrideModelId: String? = null,
@@ -3032,9 +3133,17 @@ class ChatViewModel(
         versionAnchorTs: Long = 0L,
         drainQueue: Boolean = true,
     ) {
-        generatingJob = viewModelScope.launch {
-            generationLock.withLock {
+        if (convId.isBlank() || isGenerating(convId)) {
+            if (convId.isNotBlank()) pendingDispatchConvs.add(convId)
+            return
+        }
+        // 先建 Job 再挂到 map：协程体可能极快跑完（模型配置缺失直接 return），
+        // 那时 finally 里的 `generationJobs[convId] === job` 必须已经有值。
+        lateinit var job: Job
+        job = viewModelScope.launch {
+            try {
                 runLocalGeneration(
+                    convId = convId,
                     botId = botId,
                     overrideModelId = overrideModelId,
                     trimTrailingAssistant = trimTrailingAssistant,
@@ -3045,24 +3154,35 @@ class ChatViewModel(
                 )
                 // 当前轮结束：若期间有新消息入队，再跑一轮（直到队列清空）
                 if (drainQueue) {
-                    while (pendingDispatch) {
-                        pendingDispatch = false
-                        runLocalGeneration(botId)
+                    while (pendingDispatchConvs.remove(convId)) {
+                        if (!isActive) break
+                        runLocalGeneration(convId = convId, botId = botId)
                     }
                 }
+            } finally {
+                // 只在自己仍是「当前任务」时移除：期间可能已被 stop/替换
+                if (generationJobs[convId] === job) {
+                    generationJobs.remove(convId)
+                }
+                pendingDispatchConvs.remove(convId)
+                interruptedConvs.remove(convId)
+                markRunning(convId, false)
             }
+        }
+        generationJobs[convId] = job
+        markRunning(convId, true)
+        // 前台服务保活/释放成对出现：在 job 生命周期内持有
+        com.cjhsy.linkzone.service.ChatGenerationForegroundService.acquire(appContext, convId)
+        job.invokeOnCompletion {
+            // invokeOnCompletion 在协程线程执行，release 是线程安全的原子计数
+            com.cjhsy.linkzone.service.ChatGenerationForegroundService.release(appContext)
         }
     }
 
     /** 用户消息已入会话后触发本地生成；同一会话正在生成时排队，结束后续跑 */
     private fun maybeDispatchLocal() {
         if (!isLocalConv()) return
-        val botId = _state.value.currentBotId
-        if (generatingJob?.isActive == true) {
-            pendingDispatch = true
-            return
-        }
-        startGeneration(botId)
+        startGeneration(_state.value.currentConvId, _state.value.currentBotId)
     }
 
     /**
@@ -3079,6 +3199,7 @@ class ChatViewModel(
      *   上下文末尾保留已有回复并提示模型接着写
      */
     private suspend fun runLocalGeneration(
+        convId: String,
         botId: String,
         overrideModelId: String? = null,
         trimTrailingAssistant: Boolean = false,
@@ -3087,29 +3208,34 @@ class ChatViewModel(
         versionAnchorTs: Long = 0L,
         continueMode: Boolean = false
     ) {
-        val convId = _state.value.currentConvId
-        // 优先用当前会话的智能体快照（含会话级覆盖配置），保证 AI 扩展面板的
-        // 改动（模型/参数/提示词/开关/工具）**即时生效**；无快照时回退数据库
+        // 所有状态读写都按 convId 寻址：本函数可能正在为**非当前**会话运行
+        // （用户切走了，生成继续）。读 `_state.value.messages` 会读到别人的消息，
+        // 那是并行改造前最危险的坑。
+        fun isCurrent() = _state.value.currentConvId == convId
+        // 当前会话的智能体快照（含会话级覆盖配置）；非当前会话回退数据库
         val baseAgentId = extractAgentId(botId)
-        val agent = _state.value.currentAgent?.takeIf { it.id == baseAgentId }
+        val agent = (if (isCurrent()) _state.value.currentAgent else null)
+            ?.takeIf { it.id == baseAgentId }
             ?: llmRepository.getAgent(baseAgentId)
         if (agent == null) {
-            _state.value = _state.value.copy(error = "智能体不存在或已被删除")
+            if (isCurrent()) _state.value = _state.value.copy(error = "智能体不存在或已被删除")
             return
         }
         val resolved = if (overrideModelId != null) resolveChatModelById(overrideModelId) else null
         val (setting, model) = resolved ?: (resolveChatModel(agent) ?: run {
-            _state.value = _state.value.copy(error = ErrorMessages.MODEL_UNCONFIGURED)
+            if (isCurrent()) _state.value = _state.value.copy(error = ErrorMessages.MODEL_UNCONFIGURED)
             return
         })
 
-        _state.value = _state.value.copy(
-            generating = true,
-            generatingStartedAt = System.currentTimeMillis(),
-            generatingChars = 0,
-        )
-        // 前台服务保活：退到后台/锁屏时生成不被系统杀死
-        com.cjhsy.linkzone.service.ChatGenerationForegroundService.acquire(appContext, convId)
+        val startedAt = System.currentTimeMillis()
+        if (isCurrent()) {
+            _state.value = _state.value.copy(
+                generating = true,
+                generatingStartedAt = startedAt,
+                generatingChars = 0,
+            )
+        }
+        // 前台服务与 running 标记由 startGeneration 统一持有，这里不再重复 acquire
 
         // 收尾（finally）要用到的状态：必须在 try 之外声明，否则异常路径里取不到。
         var botMsgId = ""
@@ -3118,35 +3244,23 @@ class ChatViewModel(
         var latestThinking = ""
         var thinkingMs = 0L
         // 中止原因：由 Finished(notice) 或引擎返回值填充。
-        // 之前完全没有接住它（sink 的 else -> Unit 把事件吞了），
-        // 于是「步数超限」这类中止在界面上表现为「突然停了、无任何提示」。
         var abortNotice: String? = null
         // 本轮步数（模型调用次数），由引擎返回值填充，用于气泡脚注「用时 · 步数」
         var turnSteps = 0
         val generatedImageUrls = mutableListOf<String>()
         val sourceMap = LinkedHashMap<String, String>()
 
-        // 从这里开始的一切都可能抛异常：文档解析、图片 base64、MCP 拉工具、
-        // Room 查询、Provider 构造。旧实现的 try/finally 只包住了 engine.run，
-        // 前面任何一步失败都会：
-        //   1. 异常冲出无 handler 的 viewModelScope.launch → 进程崩溃；
-        //   2. generating 永久 true、前台服务计数不归零 → UI 卡在「生成中」。
-        // 因此「已占用资源之后的所有逻辑」必须整体纳入 try。
         try {
             val senderName = agent.name.ifBlank { "AI" } +
                 if (overrideModelId != null) " · " + model.displayName.ifBlank { model.modelId } else ""
 
             // 在插入占位气泡前组装上下文（此时消息流末尾是刚发送的用户消息）。
-            // 上下文组装含 PDF/文档解析与图片压缩编码（CPU+IO 密集），必须离开主线程，
-            // 否则带图/带文件生成时界面冻结数秒，系统可能弹 ANR 被当成"闪退"
+            // 上下文组装含 PDF/文档解析与图片压缩编码（CPU+IO 密集），必须离开主线程。
             //
             // 注意这里**不能**把 continueMode 也当成 trimTrailingAssistant：
-            // 续写的语义是「接着上一条助手回复写」，那条回复必须在上下文里，
-            // 否则模型只看到 [system, 用户问题, "请继续"]，根本不知道续写什么
-            // （表现为重复开头或另起一段）。旧实现把两者合并成一个参数，
-            // 等于续写功能从来没真正生效过。
+            // 续写的语义是「接着上一条助手回复写」，那条回复必须在上下文里。
             val context = withContext(Dispatchers.IO) {
-                buildLocalContext(agent, model, trimTrailingAssistant)
+                buildLocalContext(convId, agent, model, trimTrailingAssistant)
             }
                 .let { ctx ->
                     if (continueMode) {
@@ -3168,7 +3282,7 @@ class ChatViewModel(
                 emptyList()
             }
             val searchOptions = if (agent.enableWebSearch) llmRepository.getSelectedSearchOptions() else null
-            val tools = buildLocalTools(agent, model, searchOptions, memoryAgentId)
+            val tools = buildLocalTools(convId, agent, model, searchOptions, memoryAgentId)
             // 记忆与工具索引拼进系统提示（顺序对齐 RikkaHub：记忆块在前、工具索引在后）
             val memoryPrompt = if (agent.enableMemory) buildMemoryPrompt(memories) else ""
             val toolPrompt = tools.joinToString("\n") { it.systemPrompt(model, context) }.trim()
@@ -3186,13 +3300,18 @@ class ChatViewModel(
             val baseContext = if (extraPrompt.isNotBlank()) mergeSystemPrompt(context, extraPrompt) else context
             uiMessages = baseContext
 
+            // 会话消息：非当前会话从 Room 读（它的界面状态不在 _state.messages 里）
+            val convMessages: List<MessageItem> = if (isCurrent()) {
+                _state.value.messages
+            } else {
+                localStore.loadAllMessages(convId)
+            }
+
             // 占位气泡：首个 delta 到达前显示 ……
-            // 换模型重答的回复带模型名署名，便于区分同问多答；
-            // 版本化生成（重生成/多模型重答）携带 sys.ver 段并锚定时间戳
             // 续写模式：复用最后一条 bot 消息（清除中断标记），不新建占位气泡；
             // 起始文本取已有正文，流式在其后追加
             val continueFromMsg = if (continueMode) {
-                _state.value.messages.lastOrNull { !it.isSelf && it.senderId == botId }
+                convMessages.lastOrNull { !it.isSelf && it.senderId == botId }
             } else null
             latestText = continueFromMsg?.content ?: ""
             if (continueFromMsg != null) {
@@ -3203,25 +3322,27 @@ class ChatViewModel(
                 )
                 // 快照留存：切走会话后收尾仍能拿到时间戳/版本段
                 pendingBotPlaceholders[botMsgId] = cleared
-                _state.value = _state.value.copy(
-                    messages = _state.value.messages.map { m ->
-                        if (m.id == botMsgId) cleared else m
-                    }
-                )
+                generatingBubbles[convId] = cleared
+                if (isCurrent()) {
+                    _state.value = _state.value.copy(
+                        messages = _state.value.messages.map { m ->
+                            if (m.id == botMsgId) cleared else m
+                        }
+                    )
+                }
             } else {
                 botMsgId = "bot-local-msg-" + UUID.randomUUID()
                 val placeholderSegs = buildList {
                     if (versionAnchorId != null) {
-                        // 版本化生成：继承锚点**当前选中版本**的分支约束（嵌套分支）+ sys.ver 段，
-                        // 新版本属于锚点新分支，旧尾巴已钉到旧版本
-                        _state.value.messages.toMessageNodes()
+                        // 版本化生成：继承锚点**当前选中版本**的分支约束（嵌套分支）+ sys.ver 段
+                        convMessages.toMessageNodes()
                             .firstOrNull { it.anchorId == versionAnchorId }
                             ?.selected?.branchConstraints()
                             ?.forEach { add(branchSegment(it.first, it.second)) }
                         add(versionSegment(versionAnchorId, versionIdx, versionIdx, System.currentTimeMillis() * 1000))
                     } else {
                         // 普通追加：挂到当前可见分支（切上游版本时新尾巴随分支切换）
-                        addAll(activeBranchConstraints())
+                        addAll(convMessages.activeBranchConstraints())
                     }
                     add(Segments.markdown("…"))
                 }
@@ -3238,11 +3359,14 @@ class ChatViewModel(
                 )
                 // 快照留存：切走会话后收尾仍能拿到时间戳/版本段
                 pendingBotPlaceholders[botMsgId] = placeholder
-                appendMessage(placeholder)
+                // 按会话存一份：切回仍在生成的会话时用它重建气泡
+                generatingBubbles[convId] = placeholder
+                if (isCurrent()) appendMessage(placeholder)
+                // 非当前会话：占位不落库（收尾时直接写最终消息），
+                // 但要把 snapshot 留在 pendingBotPlaceholders 里给 finalize 用
             }
 
             // 生成循环交给引擎：它只发事件、返回结果，不碰 UI 状态。
-            // 这样同一份逻辑能被前台会话、后台会话、子代理复用（互不覆盖）。
             val engine = com.cjhsy.linkzone.ai.exec.LocalExecutionEngine()
 
             val host = com.cjhsy.linkzone.ai.exec.ViewModelExecutionHost(
@@ -3262,7 +3386,7 @@ class ChatViewModel(
                         )
                     )
                 },
-                executeFn = { calls -> executeToolCalls(tools, calls) },
+                executeFn = { calls -> executeToolCalls(convId, tools, calls) },
                 usageFn = { u ->
                     runCatching {
                         usageStats.record(
@@ -3273,9 +3397,8 @@ class ChatViewModel(
                         )
                     }
                 },
-                // 中断标记必须接线：否则 ExecutionResult.interrupted 与
-                // Finished(interrupted) 恒为 false，任何人读它都会被骗。
-                interruptedFn = { interruptedByUser },
+                // 中断标记按会话读取：并行时 A 会话停止不能影响 B 会话
+                interruptedFn = { convId in interruptedConvs },
             )
 
             val spec = com.cjhsy.linkzone.ai.exec.ExecutionSpec(
@@ -3293,15 +3416,13 @@ class ChatViewModel(
                 when (event) {
                     is com.cjhsy.linkzone.ai.exec.ExecutionEvent.TextUpdate -> {
                         latestText = event.text
-                        if (_state.value.currentConvId == convId) {
+                        if (isCurrent()) {
                             _state.value = _state.value.copy(generatingChars = event.text.length)
                         }
                         updateLocalBotBubble(convId, botMsgId, latestText, latestThinking)
                     }
                     is com.cjhsy.linkzone.ai.exec.ExecutionEvent.ThinkingUpdate -> {
                         latestThinking = event.thinking
-                        // 思考过程要实时可见：不刷新的话，思考期间气泡只有省略号。
-                        // 正文尚未开始时 text 为空，updateLocalBotBubble 会保留占位。
                         updateLocalBotBubble(convId, botMsgId, latestText, latestThinking)
                     }
                     is com.cjhsy.linkzone.ai.exec.ExecutionEvent.ToolsPending -> {
@@ -3319,10 +3440,12 @@ class ChatViewModel(
                         event.sources.forEach { sourceMap.putIfAbsent(it.url, it.title) }
                     }
                     is com.cjhsy.linkzone.ai.exec.ExecutionEvent.Failed -> {
-                        // 引擎抛出的是 provider/网关的原始英文，必须过一遍翻译：
-                        // 之前直接写 event.message，用户看到的是
-                        // 「stream timeout: no data received within 2m0s」这种内部文案。
-                        _state.value = _state.value.copy(error = event.message.toUserMessage(ErrorMessages.CHAT_GENERATE))
+                        // 引擎抛出的是 provider/网关的原始英文，必须过一遍翻译
+                        if (isCurrent()) {
+                            _state.value = _state.value.copy(
+                                error = event.message.toUserMessage(ErrorMessages.CHAT_GENERATE)
+                            )
+                        }
                     }
                     is com.cjhsy.linkzone.ai.exec.ExecutionEvent.Finished -> {
                         // 有 notice 才记。null 是正常完成，不该在气泡尾部留痕。
@@ -3331,14 +3454,11 @@ class ChatViewModel(
                     else -> Unit
                 }
             }
-            // 引擎的返回值是权威结果：事件可能因节流漏掉若干条，
-            // 落库必须用完整的文本与消息列表。
+            // 引擎的返回值是权威结果：事件可能因节流漏掉若干条
             uiMessages = result.messages
             latestText = result.text
             latestThinking = result.thinking
             thinkingMs = result.thinkingMs
-            // 返回值是权威来源：事件可能因节流漏掉，这里再兜一次。
-            // 不覆盖已有值，避免某个非 null 的 notice 被后到的 null 冲掉。
             if (abortNotice.isNullOrBlank()) {
                 result.notice?.takeIf { it.isNotBlank() }?.let { abortNotice = it }
             }
@@ -3350,53 +3470,58 @@ class ChatViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _state.value = _state.value.copy(error = e.toUserMessage(ErrorMessages.CHAT_GENERATE))
+            if (isCurrent()) {
+                _state.value = _state.value.copy(error = e.toUserMessage(ErrorMessages.CHAT_GENERATE))
+            }
+            abortNotice = abortNotice ?: e.toUserMessage(ErrorMessages.CHAT_GENERATE)
         } finally {
             // 停止/异常/正常结束统一收尾；NonCancellable 保证取消后仍能落库
             withContext(NonCancellable) {
-                // 用户主动中断标记先取出并复位，交给 finalize 统一写入其所属会话
-                val wasInterrupted = interruptedByUser
-                interruptedByUser = false
-                // finalize 内部异常（如落库失败）不得中断收尾：
-                // 否则 generating 复位被跳过，UI 永远卡在生成态
+                val wasInterrupted = interruptedConvs.remove(convId)
+                val isCurrentNow = isCurrent()
+                // finalize 内部异常（如落库失败）不得中断收尾
                 runCatching {
-                    // 收集本轮全部已执行工具调用（多轮工具循环累积在同一助手消息的 parts 里），
-                    // 随消息落库为 tool 段：UI 可回看、历史可回传给 AI
                     val executedToolParts = uiMessages.lastOrNull()
                         ?.takeIf { it.role == MessageRole.ASSISTANT }
                         ?.parts?.filterIsInstance<UIMessagePart.Tool>()
                         ?.filter { it.isExecuted }
                         .orEmpty()
-                    // 思考耗时由引擎算好（thinkingMs 在外层声明）
                     finalizeLocalBotMessage(
-                        convId, botId, agent, model, botMsgId, senderNameFor(agent, model, overrideModelId),
+                        convId, botId, agent, model, botMsgId, senderName,
                         latestText, latestThinking, generatedImageUrls, executedToolParts,
                         thinkingMs = thinkingMs,
                         sources = sourceMap.map { (url, title) -> ChatSource(title = title, url = url) },
                         interrupted = wasInterrupted,
                         abortNotice = abortNotice,
                         turnSteps = turnSteps,
-                        turnDurationMs = (System.currentTimeMillis() -
-                            (_state.value.generatingStartedAt.takeIf { it > 0 } ?: System.currentTimeMillis())),
+                        turnDurationMs = System.currentTimeMillis() - startedAt,
                     )
                 }
-                // 完成提醒：用户可能在锁屏等待，这是唯一能告知结束的方式。
-                // 放在 finalize 之后：先把消息落库，否则点通知进来可能还看不到它。
-                runCatching {
-                    notifyTurnDoneIfNeeded(
-                        convName = _state.value.currentName,
-                        interrupted = wasInterrupted,
-                    )
+                // 完成提醒：用户可能在锁屏等待。只有当前不在该会话时才值得提醒
+                // （正在看着它的人不需要通知）。
+                if (!isCurrentNow) {
+                    runCatching {
+                        notifyTurnDoneIfNeeded(
+                            convName = conversations.value.firstOrNull { it.id == convId }?.name
+                                ?: _state.value.currentName,
+                            interrupted = wasInterrupted,
+                        )
+                    }
                 }
-                // 已切到别的会话时不复位生成态：新会话的 generating 由 openConv 自己初始化
-                if (_state.value.currentConvId == convId) {
+                // 后台答完：记未读（用户没在看这个会话）
+                if (!isCurrentNow && latestText.isNotBlank() && !wasInterrupted) {
+                    runCatching { localStore.bumpUnread(convId) }
+                }
+                // 气泡已落库，内存快照可以释放
+                generatingBubbles.remove(convId)
+                // 只有当前会话才复位界面上的生成态
+                if (isCurrentNow) {
                     _state.value = _state.value.copy(
                         generating = false,
                         generatingStartedAt = 0L,
                         generatingChars = 0,
                     )
                 }
-                com.cjhsy.linkzone.service.ChatGenerationForegroundService.release(appContext)
             }
         }
     }
@@ -3409,8 +3534,10 @@ class ChatViewModel(
 
     /** 点击「继续生成」：在现有回复基础上续写（Deepseek 式） */
     fun continueGeneration() {
-        if (!isLocalConv() || generatingJob?.isActive == true) return
-        startGeneration(_state.value.currentBotId, continueMode = true)
+        if (!isLocalConv()) return
+        val convId = _state.value.currentConvId
+        if (isGenerating(convId)) return
+        startGeneration(convId, _state.value.currentBotId, continueMode = true)
     }
 
     /** 生成结束：无内容移除占位，有内容刷新气泡并落库（本地 Room / 云端 upsert） */
@@ -3611,9 +3738,15 @@ class ChatViewModel(
         /** 非空时在正文尾部追加工具执行状态行（不覆盖正文），流式恢复后自动消失 */
         statusHint: String? = null,
     ) {
-        // 已切到别的会话：气泡不在当前消息流，跳过刷新避免串进新会话
-        // （最终内容仍由收尾逻辑按 convId 落库，不会丢失）
-        if (_state.value.currentConvId != convId) return
+        // 已切到别的会话：气泡不在当前消息流，跳过界面刷新避免串进新会话，
+        // 但要把最新进度记进 generatingBubbles——用户切回来时立刻能看到当前位置。
+        if (_state.value.currentConvId != convId) {
+            val progress = listOf(text, statusHint).filterNotNull()
+                .filter { it.isNotBlank() }.joinToString(" ")
+            val base = generatingBubbles[convId] ?: pendingBotPlaceholders[msgId]
+            if (base != null) generatingBubbles[convId] = base.copy(content = progress)
+            return
+        }
         val (thinkFromText, clean) = extractThinkTags(text)
         val mergedThinking = (thinking + thinkFromText).trim()
         val md = clean.ifBlank { if (statusHint != null) "" else "…" }
@@ -3699,6 +3832,7 @@ class ChatViewModel(
      * @param memoryAgentId 记忆归属 id（全局记忆或本智能体）
      */
     private suspend fun buildLocalTools(
+        convId: String,
         agent: LlmAgent,
         model: Model,
         searchOptions: com.cjhsy.linkzone.data.search.SearchServiceOptions?,
@@ -3714,12 +3848,15 @@ class ChatViewModel(
         depth: Int = 0,
     ): List<Tool> = buildList {
             // 待办清单：多步任务时模型用它规划进度，UI 在输入栏上方显示。
+            // 会话按 convId 寻址：并行生成时不能把 B 会话的待办写进 A 会话
             // 无论是否绑定工作区都提供 —— 它是「任务管理」而不是「文件操作」。
             add(
                 com.cjhsy.linkzone.data.ai.buildTodoWriteTool { todos ->
-                    val convId = _state.value.currentConvId
+                    // 会话按 convId 寻址：并行生成时不能把 B 会话的待办写进 A 会话
                     todoStore.save(convId, todos)
-                    _state.value = _state.value.copy(todos = todos)
+                    if (_state.value.currentConvId == convId) {
+                        _state.value = _state.value.copy(todos = todos)
+                    }
                 }
             )
             if (agent.enableMemory) {
@@ -3741,7 +3878,8 @@ class ChatViewModel(
             ))
             // 本地工具：时间感知/剪贴板/追问/日历/TTS，按智能体开关启用
             addAll(createLocalTools(
-                appContext, agent.localTools, askUserBridge, askPhotoBridge,
+                appContext, agent.localTools,
+                askUserBridgeFor(convId), askPhotoBridgeFor(convId),
                 supportsImageInput = supportsVision(model)
             ))
             // 会话查询工具：让模型按需检索历史会话（仅本地会话可见）
@@ -3861,7 +3999,9 @@ class ChatViewModel(
                     add(UIMessage.user(request.prompt))
                 }
                 // 传 childDepth：子代理若还有余量，自己也能再派一层
-                val tools = buildLocalTools(agent, model, null, agent.id, childDepth)
+                // 子代理有独立 convId：它的 todo / 追问不能写进主会话
+                val subConvId = "subagent-${System.nanoTime()}"
+                val tools = buildLocalTools(subConvId, agent, model, null, agent.id, childDepth)
                     .filter { it.name in subagentAllowedTools || it.name == "subagent" }
 
                 val host = com.cjhsy.linkzone.ai.exec.ViewModelExecutionHost(
@@ -3881,10 +4021,10 @@ class ChatViewModel(
                             ),
                         )
                     },
-                    executeFn = { calls -> executeToolCalls(tools, calls) },
+                    executeFn = { calls -> executeToolCalls(subConvId, tools, calls) },
                 )
                 val spec = com.cjhsy.linkzone.ai.exec.ExecutionSpec(
-                    convId = "subagent-${System.nanoTime()}",
+                    convId = subConvId,
                     botMessageId = "subagent",
                     modelId = model.modelId,
                     messages = messages,
@@ -3927,23 +4067,32 @@ class ChatViewModel(
 
     /** 组装 LLM 请求消息：system（prompt 变量替换）+ 历史上下文（阶梯式截断）+ 提示词注入 */
     private suspend fun buildLocalContext(
+        convId: String,
         agent: LlmAgent,
         model: Model,
         trimTrailingAssistant: Boolean = false
     ): List<UIMessage> {
+        // 会话消息按 convId 取：本函数可能为**非当前**会话组装上下文（并行生成）
+        val convMessages: List<MessageItem> = if (_state.value.currentConvId == convId) {
+            _state.value.messages
+        } else {
+            localStore.loadAllMessages(convId)
+        }
         val messages = mutableListOf<UIMessage>()
         val systemPrompt = renderSystemPrompt(agent, model)
         if (systemPrompt.isNotBlank()) {
             messages += UIMessage.system(systemPrompt)
         }
         // 上下文源：按版本节点取每个节点当前选中的版本（旧版本不进上下文）
-        val selected = _state.value.messages.toMessageNodes().selectedMessages()
+        val selected = convMessages.toMessageNodes().selectedMessages()
         val source = if (trimTrailingAssistant) {
             // 重生成/换模型重答：剔除末尾的 bot 回复（保留在界面为旧版本，但不进本次上下文）
             selected.dropLastWhile { !it.isSelf }.ifEmpty { selected }
         } else {
             selected
         }
+        // 手动压缩检查点是按会话存的：别的会话的检查点不能拿来截断这一轮
+        val convKey = convId
         val history = buildList {
             for (msg in source) {
                 if (msg.recalled || msg.uploadFailed) continue
@@ -3968,7 +4117,6 @@ class ChatViewModel(
         }
         // 上下文压缩：手动检查点优先（用户从扩展面板主动触发），其次自动压缩
         //（RikkaHub CompressPrompt 思路：把将被截断的旧消息总结为检查点，保留近期消息）
-        val convKey = _state.value.currentConvId
         val manual = manualCheckpoint
             ?.takeIf { it.first == convKey && history.size > manualCheckpointCovered }
         val compressed = when {
@@ -4272,6 +4420,7 @@ class ChatViewModel(
      * 用户批准才执行；拒绝则以 error JSON 告知模型「用户拒绝」，不中断整轮生成。
      */
     private suspend fun executeToolCalls(
+        convId: String,
         tools: List<Tool>,
         calls: List<UIMessagePart.Tool>
     ): List<UIMessagePart.Tool> = calls.map { call ->
@@ -4288,7 +4437,7 @@ class ChatViewModel(
                 output = listOf(UIMessagePart.Text(errorJson("工具 '${call.toolName}' 已被用户禁用，未执行。"))) ,
                 approvalState = ToolApprovalState.Denied("已禁用")
             )
-            ToolPermission.Ask -> when (awaitToolApproval(call)) {
+            ToolPermission.Ask -> when (awaitToolApproval(convId, call)) {
                 true -> ToolApprovalState.Approved
                 false -> return@map call.copy(
                     output = listOf(UIMessagePart.Text(errorJson("用户拒绝了本次工具调用，未执行。"))) ,
@@ -4898,7 +5047,7 @@ class ChatViewModel(
         if (content.isEmpty() && kept.isEmpty() && addedImages.isEmpty()) return
         _state.value = _state.value.copy(editing = null)
         // 生成进行中忽略：快速连点会让两个占位气泡拿到相同 version idx，版本链永久错乱
-        if (generatingJob?.isActive == true) return
+        if (isGenerating(_state.value.currentConvId)) return
         viewModelScope.launch {
             stopGeneratingAndWait()
             val s = _state.value
@@ -5067,8 +5216,9 @@ class ChatViewModel(
 
     /** 停止生成并等待收尾完成（防止旧任务 finalize 延迟落库陈旧内容） */
     private suspend fun stopGeneratingAndWait() {
-        val job = generatingJob
-        generatingJob = null
+        val convId = _state.value.currentConvId
+        if (convId.isBlank()) return
+        val job = generationJobs.remove(convId)
         job?.cancelAndJoin()
     }
 
@@ -5112,7 +5262,7 @@ class ChatViewModel(
     fun regenerateAt(message: MessageItem) {
         if (!isLocalConv()) return
         // 生成进行中直接忽略：并发重生成会产生相同 version idx 的占位，版本链错乱
-        if (generatingJob?.isActive == true) return
+        if (isGenerating(_state.value.currentConvId)) return
         viewModelScope.launch {
             stopGeneratingAndWait()
             val allNodes = _state.value.messages.toMessageNodes()
@@ -5147,6 +5297,7 @@ class ChatViewModel(
             }
             val newIdx = node.versions.size
             startGeneration(
+                convId = _state.value.currentConvId,
                 botId = _state.value.currentBotId,
                 trimTrailingAssistant = true,
                 versionAnchorId = node.anchorId,
@@ -5278,7 +5429,7 @@ class ChatViewModel(
      */
     fun regenerateWithModel(modelRef: String) {
         if (!isLocalConv()) return
-        if (generatingJob?.isActive == true) return
+        if (isGenerating(_state.value.currentConvId)) return
         viewModelScope.launch {
             stopGeneratingAndWait()
             val node = _state.value.messages.toMessageNodes().resolveVisible()
@@ -5286,6 +5437,7 @@ class ChatViewModel(
             // 旧尾巴钉到旧版本分支，新版本从空白尾巴重新长
             pinTailToVersion(node.anchorId, node.selectedIndex)
             startGeneration(
+                convId = _state.value.currentConvId,
                 botId = _state.value.currentBotId,
                 overrideModelId = modelRef,
                 trimTrailingAssistant = true,
