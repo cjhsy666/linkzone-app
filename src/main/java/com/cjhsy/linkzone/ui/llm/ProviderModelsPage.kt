@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -58,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.cjhsy.linkzone.ai.provider.BuiltInTools
@@ -757,6 +759,13 @@ private fun ModelEditorSheet(
     var outputModalities by remember { mutableStateOf(initial.outputModalities.toSet()) }
     var abilities by remember { mutableStateOf(initial.abilities.toSet()) }
     var builtInTools by remember { mutableStateOf(initial.tools) }
+    // 空字符串 = 跟随内置注册表，而不是 0；用户清空输入时应当回落到自动识别
+    var contextTokensText by remember {
+        mutableStateOf(initial.contextTokens.takeIf { it > 0 }?.toString() ?: "")
+    }
+    val registryWindow = remember(modelId) {
+        ModelRegistry.MODEL_CONTEXT_LENGTH.getData(modelId.trim())
+    }
 
     // 新建时输入 modelId 实时识别；displayName 未手动编辑时跟随 id
     val recognized = remember(modelId) { recognizeModelId(modelId) }
@@ -955,6 +964,33 @@ private fun ModelEditorSheet(
                         }
                     }
                 }
+                // 上下文窗口：决定「单次能带多少历史」。留空则跟随内置注册表，
+                // 注册表也没收录时按 128k 保守处理（见 Model.resolveContextWindow）。
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedTextField(
+                        value = contextTokensText,
+                        onValueChange = { raw ->
+                            // 只允许数字：粘贴 "128000 tokens" 这类文本时不要让整个框变红
+                            contextTokensText = raw.filter { it.isDigit() }.take(9)
+                        },
+                        label = { Text("上下文窗口（token）") },
+                        placeholder = {
+                            Text(
+                                registryWindow?.let { "留空跟随内置识别：${it / 1000}k" }
+                                    ?: "留空使用默认 128k"
+                            )
+                        },
+                        supportingText = {
+                            Text(
+                                "影响单轮请求能携带多少历史。填错（填大于真实窗口）会导致请求超限被拒；" +
+                                    "留空由内置模型库自动识别。"
+                            )
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
 
             Row(
@@ -975,6 +1011,7 @@ private fun ModelEditorSheet(
                                 outputModalities = outputModalities.toList().ifEmpty { listOf(Modality.TEXT) },
                                 abilities = abilities.toList(),
                                 tools = builtInTools,
+                                contextTokens = contextTokensText.toIntOrNull() ?: 0,
                             )
                         )
                     },

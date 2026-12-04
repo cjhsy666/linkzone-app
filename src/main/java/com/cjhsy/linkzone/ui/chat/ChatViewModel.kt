@@ -41,7 +41,9 @@ import com.cjhsy.linkzone.ai.ui.UIMessage
 import com.cjhsy.linkzone.ai.ui.UIMessageAnnotation
 import com.cjhsy.linkzone.ai.document.DocumentParser
 import com.cjhsy.linkzone.ai.ui.UIMessagePart
-import com.cjhsy.linkzone.ai.ui.CONTEXT_CHAR_BUDGET
+import com.cjhsy.linkzone.ai.provider.resolveContextWindow
+import com.cjhsy.linkzone.ai.provider.resolveInputTokenBudget
+import com.cjhsy.linkzone.ai.ui.charBudgetFor
 import com.cjhsy.linkzone.ai.ui.clampToolOutputs
 import com.cjhsy.linkzone.ai.ui.estimatedChars
 import com.cjhsy.linkzone.ai.ui.limitByBudget
@@ -3861,11 +3863,11 @@ class ChatViewModel(
             // 先把单条工具结果压到 6KB（本轮刚跑完的是 32KB 级原文），
             // 再按字符预算截断。顺序不能反：先截窗口会把刚跑的工具结果整条丢掉。
             .clampToolOutputs()
-            // 第二道闸：按字符预算截断。
+            // 第二道闸：按字符预算截断，预算取自**该模型**的上下文窗口。
             // 条数限制治不了「一条 workspace_shell 结果 32KB」这种情况，
             // 实测出现过单轮 47 万 prompt tokens → 服务端 prefill 一分多钟
             // → 任何上游超时都先于首个 token 触发（表现为"流式一直超时"）。
-            .limitByBudget()
+            .limitByBudget(charBudgetFor(model.resolveInputTokenBudget()))
             .let {
                 if (agent.enableTimeReminder) {
                     applyTimeReminder(it, agent.timeReminderIntervalMinutes)
@@ -3887,7 +3889,9 @@ class ChatViewModel(
             LlmPromptInjector.apply(messages, prompts, lorebooks, agent.promptIds, agent.lorebookIds)
         }
         android.util.Log.d("LZC-ctx", "context built: msgs=${result.size} " +
-            "chars=${result.sumOf { it.estimatedChars() }} budget=$CONTEXT_CHAR_BUDGET " +
+            "chars=${result.sumOf { it.estimatedChars() }} " +
+            "budget=${charBudgetFor(model.resolveInputTokenBudget())} " +
+            "window=${model.resolveContextWindow()} model=${model.modelId} " +
             "toolOutputs=${result.sumOf { m -> m.parts.filterIsInstance<UIMessagePart.Tool>().size }}")
         return result
     }

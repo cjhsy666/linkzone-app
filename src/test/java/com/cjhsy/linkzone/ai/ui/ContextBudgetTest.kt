@@ -1,6 +1,9 @@
 package com.cjhsy.linkzone.ai.ui
 
 import com.cjhsy.linkzone.ai.core.MessageRole
+import com.cjhsy.linkzone.ai.provider.Model
+import com.cjhsy.linkzone.ai.provider.resolveContextWindow
+import com.cjhsy.linkzone.ai.provider.resolveInputTokenBudget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -104,6 +107,64 @@ class ContextBudgetTest {
         assertTrue("应保留尾部：$dbg", text.endsWith("o"))
         // 总量应落在 maxCharsPerTool + 标记文本 的量级内，而不是把 20KB 原样带过去
         assertTrue("压缩后不应超过预算太多：$dbg", text.length <= 1_200)
+    }
+
+    @Test
+    fun `最后一条用户消息即使超预算也会保留`() {
+        // dshgo 的 latestUser 规则：最后一条 user 是本次请求要回答的东西。
+        // 丢掉它模型就会答非所问——这比预算超一点严重得多。
+        val msgs = listOf(
+            UIMessage.system("sys"),
+            text(2_000, 'a'),
+            text(2_000, 'b'),
+            text(2_000, 'c'),   // 最后一条 user，单个就远超预算
+        )
+        val out = msgs.limitByBudget(maxChars = 500)
+        assertTrue(
+            "最后一条用户消息不能被裁掉：size=${out.size} roles=${out.map { it.role }}",
+            out.any { it.role == MessageRole.USER },
+        )
+        // 必须保留的是**最后那条**（c），不是任意一条 user
+        assertTrue(
+            "保留的应是最后一条 user",
+            out.last().parts.filterIsInstance<UIMessagePart.Text>().any { it.text.startsWith("c") },
+        )
+    }
+
+    @Test
+    fun `预算换算按保守系数折算且不低于下限`() {
+        // 128k 窗口 - 输出预留后乘 0.85，再按 2.5 字符/token 折算
+        assertEquals("1000 token → 2500 字符", 2_500, charBudgetFor(1_000))
+        // 极小预算也要留出可用空间，不能是 0 或负数
+        assertTrue("极小预算要有下限", charBudgetFor(0) >= 4_000)
+        assertTrue("负数预算要有下限", charBudgetFor(-100) >= 4_000)
+    }
+
+    @Test
+    fun `大窗口模型不会把预算放到受延迟限制之上`() {
+        // 1M 窗口若用满会是 85 万 token → prefill 50 秒级 → 重新撞上游超时。
+        // 所以必须有延迟上限，哪怕模型能吃下。
+        val big = Model(modelId = "deepseek-v4.1-flash", contextTokens = 999_999)
+        val budget = big.resolveInputTokenBudget()
+        assertTrue("1M 模型预算不能超上限：实际 $budget", budget <= 200_000)
+        assertTrue("但也要足够用", budget >= 100_000)
+    }
+
+    @Test
+    fun `小窗口模型按真实窗口收紧`() {
+        val small = Model(modelId = "some-32k-model", contextTokens = 32_000)
+        val budget = small.resolveInputTokenBudget()
+        assertTrue("32k 模型预算应远小于 128k 默认：实际 $budget", budget < 100_000)
+        assertTrue("但仍要给足输出预留：实际 $budget", budget in 1_000..30_000)
+    }
+
+    @Test
+    fun `未填窗口时回落到默认值`() {
+        val unknown = Model(modelId = "totally-unknown-model-xyz", contextTokens = 0)
+        assertEquals("未知模型用 128k 兜底", 128_000, unknown.resolveContextWindow())
+        // 显式填写优先于注册表
+        val explicit = Model(modelId = "deepseek-v4.1-flash", contextTokens = 64_000)
+        assertEquals("用户填写优先", 64_000, explicit.resolveContextWindow())
     }
 
     @Test

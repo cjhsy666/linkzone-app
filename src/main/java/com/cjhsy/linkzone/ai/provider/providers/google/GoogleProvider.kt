@@ -204,6 +204,10 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                         modelId = modelObject["name"]!!.jsonPrimitive.content.substringAfter("/"),
                         displayName = modelObject["displayName"]!!.jsonPrimitive.content,
                         type = if ("generateContent" in supportedGenerationMethods) ModelType.CHAT else ModelType.EMBEDDING,
+                        // Google 的 models.list 直接给出窗口上限，免费拿到的信息不要浪费：
+                        // 填进来后预算计算就按真实窗口走，不必依赖内置注册表是否收录。
+                        contextTokens = modelObject["inputTokenLimit"]
+                            ?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0,
                     )
                 }
             } else {

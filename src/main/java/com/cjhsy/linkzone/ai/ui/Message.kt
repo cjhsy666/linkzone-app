@@ -162,17 +162,33 @@ fun List<UIMessagePart>.isEmptyUIMessage(): Boolean {
 private const val CONTEXT_KEEP_RATIO = 0.5f
 
 /**
- * 单次请求的上下文字符预算（不减 system）。
+ * 字符数 → token 数的保守折算系数。
  *
- * 为什么需要「按字符」的第二道闸：`limitContext` 只数消息**条数**，
- * 而一条 `workspace_shell` 结果就可能带 32KB，五条工具结果就顶掉几百条
- * 普通消息的体积。实测出现过单轮 47 万 prompt tokens 的请求，服务端要
- * prefill 一分多钟才能吐出第一个 token，任何上游超时都会先于它触发。
+ * 实测本 App 的中文+代码会话是 2.82 字符/token。取 2.5（更小 = 假设每个
+ * token 吃掉更少字符 = 算出的预算更保守），保证「估算不超真实窗口」。
  *
- * 480k 字符 ≈ 120k token（中文按 2~3 字符/token、英文按 4 字符/token 取中），
- * 留出输出空间，也远低于主流模型的上下文窗口。
+ * 为什么不用 4：那是纯英文的典型值。中文、代码、JSON 都远低于 4，
+ * 用 4 会让预算虚高近一倍，正是「算着刚好、实际 400」的来源。
  */
-const val CONTEXT_CHAR_BUDGET = 480_000
+private const val CHARS_PER_TOKEN = 2.5
+
+/**
+ * 按 token 预算换算出字符预算（供 [limitByBudget] 使用）。
+ *
+ * 为什么要有这一步而不是直接用 token：我们的估算器数的是字符，
+ * 没有词表就无法精确 tokenize。用保守系数折算，误差方向始终是「少装」，
+ * 不会出现「以为装下了、其实超了」。
+ */
+fun charBudgetFor(tokenBudget: Int): Int =
+    (tokenBudget * CHARS_PER_TOKEN).toInt().coerceAtLeast(4_000)
+
+/**
+ * 兜底字符预算：模型窗口未知、调用方也没传预算时使用。
+ *
+ * 按 128k 窗口推出来（见 [com.cjhsy.linkzone.ai.provider.resolveInputTokenBudget]），
+ * 只作最后一道防线，正常路径都会传入按模型算好的预算。
+ */
+const val CONTEXT_CHAR_BUDGET = 240_000
 
 /**
  * 估算一条消息在请求体里的字符量。
@@ -241,6 +257,15 @@ fun List<UIMessage>.limitByBudget(maxChars: Int = CONTEXT_CHAR_BUDGET): List<UIM
         start = i
     }
     if (start >= size) return this
+
+    // 本轮意图保护（dshgo 的 latestUser 规则）：
+    // 最后一条 user 消息是这次请求要回答的东西，丢掉它等于答非所问。
+    // 超预算也要带上——预算超一点会被服务端压缩/容忍，答非所问则是直接的错误答案。
+    val latestUserIndex = (size - 1 downTo bodyStart)
+        .firstOrNull { this[it].role == MessageRole.USER }
+    if (latestUserIndex != null && start > latestUserIndex) {
+        start = latestUserIndex
+    }
     // 回退到安全点：不能在 tool 结果处开窗（它的 tool_call 被丢掉的话上游直接拒绝）。
     // 必须在**完整列表**上回退，子列表上的下标已经失去前文，退不回去。
     //
