@@ -201,9 +201,16 @@ class LocalChatStore(
 
     // ============ 消息 ============
 
-    /** 正序一页历史（向上翻页传 before=最早时间戳），hasMore 按多取一条判断 */
-    suspend fun loadMessagesPage(convId: String, before: Long?): Pair<List<MessageItem>, Boolean> {
-        val raw = dao.loadPageDesc(convId, before, PAGE_SIZE + 1)
+    /**
+     * 正序一页历史。
+     *
+     * @param before 游标：取比这条消息更早的一页；null = 最新一页
+     *
+     * 游标是 `(timestamp, id)` 复合值而不是单个时间戳：同毫秒消息
+     * timestamp 相同，只按时间戳翻页会漏掉并列的那条（详见 DAO 注释）。
+     */
+    suspend fun loadMessagesPage(convId: String, before: MessageItem?): Pair<List<MessageItem>, Boolean> {
+        val raw = dao.loadPageDesc(convId, before?.timestamp, before?.id, PAGE_SIZE + 1)
         val hasMore = raw.size > PAGE_SIZE
         val items = raw.take(PAGE_SIZE).reversed().map { it.toMessageItem() }
         return items to hasMore

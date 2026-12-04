@@ -257,7 +257,11 @@ class LocalExecutionEngine {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // 不向上抛：调用方要拿到已生成的部分去落库
+            // 不向上抛：调用方要拿到已生成的部分去落库。
+            //
+            // notice 必须同时设置：它是落库的唯一凭据（调用方把它写成 sys.abort 段）。
+            // 旧实现只发 Failed 事件、不设 notice，于是「用户切到别的会话时这一轮失败」
+            // 在库里完全没痕迹——切回来只看到半截气泡，不知道发生过什么。
             val msg = e.message ?: e.javaClass.simpleName
             sink(ExecutionEvent.Failed(msg))
             notice = msg

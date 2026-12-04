@@ -117,15 +117,38 @@ interface LocalChatDao {
 
     // ---------- 消息 ----------
 
-    /** 倒序取一页（before 为 null 时取最新一页）；store 层反转回正序 */
+    /**
+     * 倒序取一页（before 为 null 时取最新一页）；store 层反转回正序。
+     *
+     * # 为什么是复合游标 (beforeTs, beforeId) 而不是单个 timestamp
+     *
+     * 同一毫秒插入两条消息（用户消息 + 助手占位气泡）时 timestamp 相同，
+     * 旧条件 `timestamp < :before` 会把并列的另一条**整条跳过**——翻页漏消息。
+     * 加上 id 作为并列 tie-breaker 后：
+     *   - `ORDER BY timestamp DESC, id DESC` 给出确定性顺序
+     *   - 游标条件 `(timestamp, id) < (beforeTs, beforeId)` 精确接续
+     *
+     * 排序仍以 timestamp 为主键：版本消息靠 `anchorTs + versionIdx` 把
+     * 同一节点的多个版本聚集在一起（见 MessageNodes.kt），换成别的排序
+     * 会打散版本链。
+     */
     @Query(
         "SELECT * FROM llm_local_message WHERE convId = :convId " +
-            "AND (:before IS NULL OR timestamp < :before) " +
-            "ORDER BY timestamp DESC LIMIT :limit"
+            "AND (:beforeTs IS NULL OR timestamp < :beforeTs " +
+            "     OR (timestamp = :beforeTs AND id < :beforeId)) " +
+            "ORDER BY timestamp DESC, id DESC LIMIT :limit"
     )
-    suspend fun loadPageDesc(convId: String, before: Long?, limit: Int): List<LocalMessageEntity>
+    suspend fun loadPageDesc(
+        convId: String,
+        beforeTs: Long?,
+        beforeId: String?,
+        limit: Int,
+    ): List<LocalMessageEntity>
 
-    @Query("SELECT * FROM llm_local_message WHERE convId = :convId ORDER BY timestamp ASC")
+    @Query(
+        "SELECT * FROM llm_local_message WHERE convId = :convId " +
+            "ORDER BY timestamp ASC, id ASC"
+    )
     suspend fun loadAll(convId: String): List<LocalMessageEntity>
 
     /**
@@ -150,7 +173,7 @@ interface LocalChatDao {
         "SELECT * FROM llm_local_message " +
             "WHERE convId = :convId AND recalled = 0 " +
             "AND (content LIKE '%' || :q || '%' ESCAPE '\\') " +
-            "ORDER BY timestamp ASC LIMIT :limit"
+            "ORDER BY timestamp ASC, id ASC LIMIT :limit"
     )
     suspend fun searchInConversation(
         convId: String,
