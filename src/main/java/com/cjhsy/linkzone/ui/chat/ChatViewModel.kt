@@ -822,6 +822,21 @@ class ChatViewModel(
     private val pendingToolApprovals = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
     /**
+     * 正在等待审批的请求内容，按会话存。
+     *
+     * # 为什么不能只放在 ChatState.toolApproval 里
+     *
+     * `pendingToolApprovals` 持有的是唤醒通道，但通道本身不含任何可展示内容。
+     * 用户切到别的会话时 `toolApproval` 会被清掉（那是「当前会话」的字段），
+     * 切回来若只从通道里读，拿不到工具名和参数——卡片就恢复不了。
+     *
+     * 一旦卡片恢复不了，`deferred.await()` 又没有超时，这个协程就再没有任何
+     * 入口能被唤醒：界面永远停在「生成中」，耗时一直涨、字数不动。
+     * 这正是用户看到的那个 bug 的成因。
+     */
+    private val pendingApprovalRequests = java.util.concurrent.ConcurrentHashMap<String, ToolApprovalRequest>()
+
+    /**
      * 构造 ask_user 桥。**必须按会话构造**：桥挂起时用户可能已切到别的会话，
      * 用 `_state.value.currentConvId` 会把卡片挂到别人的会话上，也会把
      * 待确认角标记错会话。
