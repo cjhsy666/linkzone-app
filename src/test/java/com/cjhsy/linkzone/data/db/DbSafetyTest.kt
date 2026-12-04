@@ -125,6 +125,7 @@ class DbSafetyTest {
         val covered = listOf(
             1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6,
             6 to 7, 7 to 8, 8 to 9, 9 to 10, 10 to 11,
+            11 to 12,
         )
         // 迁移链必须连续、无缺口
         covered.forEachIndexed { i, (from, to) ->

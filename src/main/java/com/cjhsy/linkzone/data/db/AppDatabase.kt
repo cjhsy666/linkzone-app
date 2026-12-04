@@ -327,27 +327,52 @@ abstract class AppDatabase : RoomDatabase() {
          *     不回填的话，所有老消息 seq 都是 0，翻页游标 `seq < 0` 永远不成立，
          *     用户一翻历史就到底——比不加这一列更糟。
          *  3. 加 (convId, seq) 复合索引，翻页查询才走索引。
+         *
+         * # 为什么用窗口函数而不是相关子查询
+         *
+         * 相关子查询是 O(n²)：一万条消息要扫一亿次，老用户升级会卡住十几秒
+         * 甚至触发 ANR。`ROW_NUMBER() OVER (PARTITION BY convId ORDER BY ...)`
+         * 一次扫描即可，O(n log n)。
+         *
+         * SQLite 3.25+ 支持窗口函数，对应 Android 11+（API 30）。
+         * 更低版本回退到相关子查询——那里消息量通常也不大，
+         * 而且总比「不回填」好。两条路径语义完全一致。
          */
         val MIGRATION_11_12 = object : Migration(11, 12) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "ALTER TABLE llm_local_message ADD COLUMN seq INTEGER NOT NULL DEFAULT 0"
                 )
-                // 按会话分组、组内按时间顺序回填 1..n。
-                // SQLite 的窗口函数在 Android 7+ (SQLite 3.25+) 可用；
-                // 但为兼容更老的 ROM，这里用相关子查询，语义等价：
-                //   seq = 该会话内 (timestamp, id) 不大于自己的消息条数
-                db.execSQL(
-                    """
-                    UPDATE llm_local_message SET seq = (
-                        SELECT COUNT(*) FROM llm_local_message AS m2
-                        WHERE m2.convId = llm_local_message.convId
-                          AND (m2.timestamp < llm_local_message.timestamp
-                               OR (m2.timestamp = llm_local_message.timestamp
-                                   AND m2.id <= llm_local_message.id))
+                val supportsWindowFn = db.version >= 3025000
+                if (supportsWindowFn) {
+                    db.execSQL(
+                        """
+                        UPDATE llm_local_message SET seq = (
+                            SELECT rn FROM (
+                                SELECT id AS mid,
+                                       ROW_NUMBER() OVER (
+                                           PARTITION BY convId
+                                           ORDER BY timestamp ASC, id ASC
+                                       ) AS rn
+                                FROM llm_local_message
+                            ) WHERE mid = llm_local_message.id
+                        )
+                        """.trimIndent()
                     )
-                    """.trimIndent()
-                )
+                } else {
+                    // 老 ROM 回退：语义等价，只是慢
+                    db.execSQL(
+                        """
+                        UPDATE llm_local_message SET seq = (
+                            SELECT COUNT(*) FROM llm_local_message AS m2
+                            WHERE m2.convId = llm_local_message.convId
+                              AND (m2.timestamp < llm_local_message.timestamp
+                                   OR (m2.timestamp = llm_local_message.timestamp
+                                       AND m2.id <= llm_local_message.id))
+                        )
+                        """.trimIndent()
+                    )
+                }
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS index_llm_local_message_convId_seq " +
                         "ON llm_local_message (convId, seq)"
