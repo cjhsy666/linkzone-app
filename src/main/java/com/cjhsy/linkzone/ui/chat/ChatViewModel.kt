@@ -781,14 +781,6 @@ class ChatViewModel(
     private val pendingToolApprovals = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
     /**
-     * 正在追问/等待选图/等待审批的会话。
-     *
-     * 这些挂起点是**按会话**的：A 会话在等审批时，B 会话完全可以继续跑。
-     * 抽屉「待确认」角标就是从这里 + [pendingConvIds] 合成的。
-     */
-    private val askingConvIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-
-    /**
      * 构造 ask_user 桥。**必须按会话构造**：桥挂起时用户可能已切到别的会话，
      * 用 `_state.value.currentConvId` 会把卡片挂到别人的会话上，也会把
      * 待确认角标记错会话。
@@ -797,8 +789,7 @@ class ChatViewModel(
         com.cjhsy.linkzone.data.ai.AskUserBridge { questions ->
             val deferred = CompletableDeferred<JsonElement>()
             pendingAskUsers[convId] = deferred
-            askingConvIds += convId
-            setPending(convId, true)
+            setPending(convId, true, PendingSource.LOCAL_ASK)
             if (_state.value.currentConvId == convId) {
                 _state.value = _state.value.copy(askUser = parseAskUserQuestions(questions))
             }
@@ -806,8 +797,7 @@ class ChatViewModel(
                 deferred.await()
             } finally {
                 pendingAskUsers.remove(convId)
-                askingConvIds -= convId
-                setPending(convId, false)
+                setPending(convId, false, PendingSource.LOCAL_ASK)
                 if (_state.value.currentConvId == convId) {
                     _state.value = _state.value.copy(askUser = null)
                 }
@@ -861,8 +851,7 @@ class ChatViewModel(
     private suspend fun awaitToolApproval(convId: String, call: UIMessagePart.Tool): Boolean {
         val deferred = CompletableDeferred<Boolean>()
         pendingToolApprovals[convId] = deferred
-        askingConvIds += convId
-        setPending(convId, true)
+        setPending(convId, true, PendingSource.LOCAL_APPROVAL)
         if (_state.value.currentConvId == convId) {
             _state.value = _state.value.copy(
                 toolApproval = ToolApprovalRequest(
@@ -877,8 +866,7 @@ class ChatViewModel(
             return deferred.await()
         } finally {
             pendingToolApprovals.remove(convId)
-            askingConvIds -= convId
-            setPending(convId, false)
+            setPending(convId, false, PendingSource.LOCAL_APPROVAL)
             if (_state.value.currentConvId == convId) {
                 _state.value = _state.value.copy(toolApproval = null)
             }
@@ -964,8 +952,7 @@ class ChatViewModel(
         com.cjhsy.linkzone.data.ai.AskPhotoBridge { reason ->
             val deferred = CompletableDeferred<JsonElement>()
             pendingAskPhotos[convId] = deferred
-            askingConvIds += convId
-            setPending(convId, true)
+            setPending(convId, true, PendingSource.LOCAL_PHOTO)
             if (_state.value.currentConvId == convId) {
                 _state.value = _state.value.copy(askPhotoReason = reason)
             }
@@ -973,8 +960,7 @@ class ChatViewModel(
                 deferred.await()
             } finally {
                 pendingAskPhotos.remove(convId)
-                askingConvIds -= convId
-                setPending(convId, false)
+                setPending(convId, false, PendingSource.LOCAL_PHOTO)
                 if (_state.value.currentConvId == convId) {
                     _state.value = _state.value.copy(askPhotoReason = null)
                 }
@@ -1607,9 +1593,17 @@ class ChatViewModel(
         const val HARNESS_BACKGROUND = "harness-bg"
     }
 
-    /** 本地生成的审批 / 追问挂起 */
+    /**
+     * 待确认来源。
+     *
+     * 三个本地挂起点各用一个 key：同一轮里可能先挂工具审批、批准后又挂
+     * ask_user 追问。共用一个 key 会「后一个挂上、前一个结束就清掉」，
+     * 表现为抽屉「待确认」闪一下就没了。
+     */
     private object PendingSource {
         const val LOCAL_ASK = "local-ask"
+        const val LOCAL_APPROVAL = "local-approval"
+        const val LOCAL_PHOTO = "local-photo"
         const val HARNESS = "harness"
     }
 
