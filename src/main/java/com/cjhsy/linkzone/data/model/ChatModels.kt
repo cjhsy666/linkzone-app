@@ -304,7 +304,12 @@ data class MessageItem(
     /** 是否有富媒体/结构化内容（需要专用渲染而非纯文本气泡） */
     val hasRichContent: Boolean
         get() = segments?.any {
-            it.type !in setOf("text", "markdown", "mention", "mention_all", "reply", "sys.abort", "sys.listen_stop", "thinking")
+            it.type !in setOf(
+                "text", "markdown", "mention", "mention_all", "reply",
+                "sys.abort", "sys.listen_stop", "thinking",
+                // 内部标记与提示段：不是「富内容」，不该触发气泡包裹
+                "sys.pending", "sys.compact", "sys.turn", "sys.stop",
+            )
         } == true
 }
 

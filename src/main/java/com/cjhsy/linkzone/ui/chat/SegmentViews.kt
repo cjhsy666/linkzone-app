@@ -307,8 +307,7 @@ private fun SegmentView(
          * 展开显示摘要正文——用户能核对该保留的事实有没有被压掉，
          * 而不是只能笼统怀疑「它失忆了」。
          */
-        "sys.compact" -> {
-            val count = seg.getInt("count")
+        "sys.compact" -> {            val count = seg.getInt("count")
             val summary = seg.get("summary")
             var expanded by remember(seg) { mutableStateOf(false) }
             Column {
@@ -341,6 +340,10 @@ private fun SegmentView(
                 }
             }
         }
+
+        // 生成中标记：纯内部状态，落库时为「这轮还没跑完」留凭据。
+        // 正常收尾会整条覆盖，不该出现在界面任何位置。
+        "sys.pending" -> Unit
 
         else -> Text(
             seg.display, style = MaterialTheme.typography.bodyMedium, color = onSurface

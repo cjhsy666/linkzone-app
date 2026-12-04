@@ -115,6 +115,11 @@ private val DOCUMENT_FRIENDLY_TYPES = setOf(
     "reply", "mention", "mention_all", "sys.abort", "sys.listen_stop", "sys.emotion",
     // 执行摘要（用时/步数）：属于回答的脚注，必须跟随正文留在文档流里
     "sys.turn",
+    // 上下文压缩提示：脚注性质，留在文档流
+    "sys.compact",
+    // 生成中标记：只是占位期间的内部状态，绝不能自己撑出一个气泡
+    "sys.pending",
+    "sys.stop",
     "music", "audio",
     // 联网搜索来源摘要：属于回答内容，必须留在文档流里
     "sources",

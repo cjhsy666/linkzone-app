@@ -3378,16 +3378,10 @@ class ChatViewModel(
             }
             // 压缩事实要带到气泡上：否则用户只在「AI 忘了前面的事」时才发现
             compactInfo = context.compact
-            // 后续逻辑都按「消息列表」用（systemPrompt / mergeSystemPrompt / spec.messages），
-            // 这里把 ContextBuild 拆开，避免每条使用点都解包。
+            // 后续逻辑都按「消息列表」用（systemPrompt / mergeSystemPrompt / spec.messages）。
+            // 续写提示不能在这里加——它最后要拼在正文侧（见下方 baseContext），
+            // 而 systemPrompt 需要的是不含续写指令的原始上下文。
             val contextMessages = context.messages
-            val baseContext = contextMessages
-                .let { ctx ->
-                    if (continueMode) {
-                        // 续写：末尾附"请继续"提示，让模型接着上一条回复写
-                        ctx + UIMessage.user("（请从上一条回复中断处继续，接着写完，不要重复已有内容）")
-                    } else ctx
-                }
 
             // 工具集：记忆（memory_tool）+ 联网搜索（search_web/scrape_web）+ 技能（use_skill）
             // + MCP 服务器工具（mcp__{服务器}__{工具}），按需注入工具循环
@@ -3417,7 +3411,13 @@ class ChatViewModel(
             val extraPrompt = listOf(memoryPrompt.trim(), chartPrompt, toolPrompt)
                 .filter { it.isNotBlank() }
                 .joinToString("\n")
-            val baseContext = if (extraPrompt.isNotBlank()) mergeSystemPrompt(contextMessages, extraPrompt) else contextMessages
+            val baseContext = (if (extraPrompt.isNotBlank()) mergeSystemPrompt(contextMessages, extraPrompt) else contextMessages)
+                .let { ctx ->
+                    if (continueMode) {
+                        // 续写：末尾附"请继续"提示，让模型接着上一条回复写
+                        ctx + UIMessage.user("（请从上一条回复中断处继续，接着写完，不要重复已有内容）")
+                    } else ctx
+                }
             uiMessages = baseContext
 
             // 会话消息：非当前会话从 Room 读（它的界面状态不在 _state.messages 里）
