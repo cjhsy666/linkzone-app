@@ -65,6 +65,8 @@ import com.cjhsy.linkzone.data.model.sourceItems
 import com.cjhsy.linkzone.ui.chat.md.MarkdownContent
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.net.URI
 
@@ -289,15 +291,60 @@ private fun SegmentView(
         "sys.turn" -> {
             val steps = seg.getInt("steps")
             val ms = seg.getInt("ms")
-            val metaParts = buildList {
-                if (ms > 0) add(formatTurnDuration(ms))
-                if (steps > 0) add("$steps 步")
-            }
-            if (metaParts.isNotEmpty()) {
-                Text(
-                    metaParts.joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall, color = muted
-                )
+            var expanded by remember(seg) { mutableStateOf(false) }
+            // 逐步明细：只有多步时才值得展开（单步 = 总时长，没有信息增量）
+            val spans = seg.data["spans"]?.let { el ->
+                runCatching { el.jsonArray }.getOrNull()
+            }.orEmpty()
+            Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable(
+                        enabled = spans.size > 1,
+                        onClick = { expanded = !expanded },
+                    ),
+                ) {
+                    val metaParts = buildList {
+                        if (ms > 0) add(formatTurnDuration(ms))
+                        if (steps > 0) add("$steps 步")
+                    }
+                    if (metaParts.isNotEmpty()) {
+                        Text(
+                            metaParts.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall, color = muted
+                        )
+                    }
+                    if (spans.size > 1) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (expanded) "收起" else "详情",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                if (expanded) {
+                    // 每步一行：「第 N 步 · 3.1s · 2 个工具」
+                    // 用户真正想知道的往往不是总时长，而是「哪一步卡住了」——
+                    // 尤其是某一步工具执行占了 90% 时间的场景。
+                    spans.forEach { el ->
+                        val obj = runCatching { el.jsonObject }.getOrNull() ?: return@forEach
+                        val step = obj["step"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val stepMs = obj["ms"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
+                        val tools = obj["tools"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+                        val line = buildList {
+                            add("第 $step 步")
+                            if (stepMs > 0) add(formatTurnDuration(stepMs))
+                            if (tools > 0) add("$tools 个工具")
+                        }.joinToString(" · ")
+                        Text(
+                            line,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = muted,
+                            modifier = Modifier.padding(start = 8.dp, top = 2.dp),
+                        )
+                    }
+                }
             }
         }
 

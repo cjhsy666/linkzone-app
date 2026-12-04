@@ -3252,8 +3252,16 @@ class ChatViewModel(
                 )
                 // 当前轮结束：若期间有新消息入队，再跑一轮（直到队列清空）
                 if (drainQueue) {
-                    while (pendingDispatchConvs.remove(convId)) {
+                    while (true) {
                         if (!currentCoroutineContext().isActive) break
+                        // 插话队列里可能还有没被引擎取走的消息：用户在最后一步之后
+                        // 才发的（引擎已经跑完最后一步、不再调用 steerProvider）。
+                        // 这些消息**已经落库上屏**，用户看到自己的话却没有回应，
+                        // 比什么都不做更糟。这里把它们取走并再跑一轮——
+                        // 上下文从库里重建，已经包含这条消息，所以不能重复注入。
+                        val leftover = drainSteers(convId)
+                        val queued = pendingDispatchConvs.remove(convId)
+                        if (leftover.isEmpty() && !queued) break
                         runLocalGeneration(convId = convId, botId = botId)
                     }
                 }
@@ -3577,6 +3585,18 @@ class ChatViewModel(
                     }
                     is com.cjhsy.linkzone.ai.exec.ExecutionEvent.Sources -> {
                         event.sources.forEach { sourceMap.putIfAbsent(it.url, it.title) }
+                    }
+                    is com.cjhsy.linkzone.ai.exec.ExecutionEvent.Retrying -> {
+                        // 重试原本是静默的：用户只看到「卡了一阵子突然出字」。
+                        // 用 statusHint 显示，下一个 TextUpdate 会把它顶掉——
+                        // 正是想要的：重试成功后提示自然消失，不留痕。
+                        //
+                        // 原因也要翻译：provider 给的是 "429 Too Many Requests" 这类原始文案。
+                        updateLocalBotBubble(
+                            convId, botMsgId, latestText, latestThinking,
+                            statusHint = "⚠ ${event.reason.toUserMessage(ErrorMessages.CHAT_GENERATE)}，" +
+                                "正在重试（${event.attempt}/${event.maxRetries}）…"
+                        )
                     }
                     is com.cjhsy.linkzone.ai.exec.ExecutionEvent.Failed -> {
                         // 引擎抛出的是 provider/网关的原始英文，必须过一遍翻译
