@@ -77,12 +77,18 @@ class LocalExecutionEngine {
 
         try {
             while (true) {
-                if (++steps > spec.maxToolSteps) {
+                // 先判后增：steps 的语义是「已经发起的模型调用次数」。
+                // 旧写法 `if (++steps > max)` 有两个后果：
+                //   1. max = 32 时实际只允许 31 次（多算了 1 次）；
+                //   2. 撞上限那一刻 steps 已经是 33，落库脚注写「33 步」，
+                //      而提示语写「超过 32」——同一条消息上两个数字自相矛盾。
+                if (steps >= spec.maxToolSteps) {
                     // 不含「已中止」：这条会被调用方渲染成「已终止：<reason>」，
                     // 自己再带一个「已中止」会变成「已终止：…，已中止」。
                     notice = "工具调用步数超过 ${spec.maxToolSteps}"
                     break
                 }
+                steps++
                 val stepStartedAt = host.now()
                 // 首包前失败重试。
                 //
@@ -102,17 +108,24 @@ class LocalExecutionEngine {
                     val snapshot = messages
                     val handler = com.cjhsy.linkzone.ai.ui.StreamChunkHandler(null)
                     try {
-                        host.stream(snapshot, spec.tools).collect { chunk ->
+                        // 空闲看门狗由 host 实现（见 ExecutionHost.streamWithIdleTimeout）：
+                        // llm_client 的 readTimeout 必须为 0（流式响应 token 间隔可能很长），
+                        // 于是 TCP 半开/上游卡死时 collect 会永远挂起，表现是
+                        // 「一直在生成、没有输出、也停不住」。收到任意 chunk 即视为存活，
+                        // 超时文案与 ErrorTranslator 已识别的 "stream idle timeout" 对齐。
+                        host.streamWithIdleTimeout(snapshot, spec.tools, spec.idleTimeoutMs) { chunk ->
                             messages = handler.handle(messages, chunk)
                             val now = host.now()
 
                             val due = chunk is StreamChunk.Finish ||
                                 now - lastEmitAt >= spec.throttleMs
-                            if (!due) return@collect
+                            if (!due) return@streamWithIdleTimeout
 
                             lastEmitAt = now
                             val last = messages.lastOrNull()
-                            if (last == null || last.role != MessageRole.ASSISTANT) return@collect
+                            if (last == null || last.role != MessageRole.ASSISTANT) {
+                                return@streamWithIdleTimeout
+                            }
 
                             val tail = last.toText()
                             latestText = if (spec.continueFromText.isNotEmpty()) {
@@ -232,7 +245,11 @@ class LocalExecutionEngine {
 
         val sources = sourceMap.map { (url, title) -> ExecutionEvent.SourceRef(url, title) }
         if (sources.isNotEmpty()) sink(ExecutionEvent.Sources(sources))
-        sink(ExecutionEvent.Finished(notice = notice))
+        // 中断标记只读一次：事件和返回值必须说同一件事。
+        // 之前 host.isInterrupted() 恒为 false（调用方没接线），
+        // 结果字段与 Finished(interrupted) 都是假话，UI 只能自己再记一份。
+        val interrupted = host.isInterrupted()
+        sink(ExecutionEvent.Finished(notice = notice, interrupted = interrupted))
 
         val thinkingMs = if (thinkingStartedAt > 0L) {
             (thinkingEndedAt.takeIf { it > 0L } ?: host.now()) - thinkingStartedAt
@@ -253,7 +270,7 @@ class LocalExecutionEngine {
             imageUrls = imageUrls.toList(),
             sources = sources,
             thinkingMs = thinkingMs,
-            interrupted = host.isInterrupted(),
+            interrupted = interrupted,
             notice = notice,
             steps = steps,
             usage = totalUsage,

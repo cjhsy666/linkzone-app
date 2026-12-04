@@ -306,7 +306,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 .build()
         )
 
-        Log.i(TAG, "streamText: ${json.encodeToString(requestBody)}")
+        if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "streamText: ${json.encodeToString(requestBody)}")
 
         val responseId = UUID.randomUUID().toString()
         val decoder = GoogleStreamDecoder(responseId, params.model.modelId)
@@ -326,7 +326,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 type: String?,
                 data: String
             ) {
-                Log.i(TAG, "onEvent: $data")
+                if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "onEvent: $data")
 
                 try {
                     val result = decoder.accept(SseEvent(id = id, event = type, data = data))
@@ -346,7 +346,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 var exception = t
 
                 t?.printStackTrace()
-                println("[onFailure] 发生错误: ${t?.message}")
+                Log.w(TAG, "onFailure: ${t?.message}", t)
 
                 try {
                     if (t == null && response != null) {
@@ -373,7 +373,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             }
 
             override fun onClosed(eventSource: EventSource) {
-                println("[onClosed] 连接已关闭")
+                Log.d(TAG, "[onClosed] 连接已关闭")
                 sendChunks(decoder.onClosed())
                 close()
             }
@@ -383,7 +383,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 .newEventSource(request, listener)
 
         awaitClose {
-            println("[awaitClose] 关闭eventSource")
+            Log.d(TAG, "[awaitClose] 关闭 eventSource")
             eventSource.cancel()
         }
         // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
@@ -722,16 +722,45 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
     private fun buildContents(messages: List<UIMessage>): JsonArray {
         return buildJsonArray {
-            messages
-                .filter { it.role != MessageRole.SYSTEM && it.isValidToUpload() }
-                .forEach { message ->
-                    if (message.role == MessageRole.ASSISTANT) {
-                        addModelMessage(message)
-                    } else {
-                        addUserMessage(message)
-                    }
+            // 首条 system 已由 systemInstruction 下发，这里跳过；
+            // 其余 system（压缩检查点）降级为 user，不能整条丢掉。
+            val firstSystemIndex = messages.indexOfFirst { it.role == MessageRole.SYSTEM }
+            messages.forEachIndexed { index, message ->
+                if (!message.isValidToUpload()) return@forEachIndexed
+                if (index == firstSystemIndex) return@forEachIndexed
+                when (message.role) {
+                    MessageRole.ASSISTANT -> addModelMessage(message)
+                    MessageRole.SYSTEM -> addUserMessage(message.copy(role = MessageRole.USER))
+                    else -> addUserMessage(message)
                 }
+            }
+        }.let { mergeAdjacentSameRole(it) }
+    }
+
+    /**
+     * 合并相邻同角色消息。
+     *
+     * Gemini 对连续两个 user / model 消息虽然有时容忍，但并行工具调用与
+     * 时间提醒拼接后容易出现连续 user；合并 parts 比让它 400 更稳。
+     */
+    private fun mergeAdjacentSameRole(messages: JsonArray): JsonArray {
+        val out = mutableListOf<JsonObject>()
+        for (element in messages) {
+            val current = element.jsonObject
+            val previous = out.lastOrNull()
+            val role = current["role"]?.jsonPrimitive?.contentOrNull
+            val prevRole = previous?.get("role")?.jsonPrimitive?.contentOrNull
+            if (previous != null && role != null && role == prevRole) {
+                val merged = JsonArray(
+                    (previous["parts"]?.jsonArray ?: JsonArray(emptyList())).toList() +
+                        (current["parts"]?.jsonArray ?: JsonArray(emptyList())).toList()
+                )
+                out[out.lastIndex] = JsonObject(previous + mapOf("parts" to merged))
+            } else {
+                out.add(current)
+            }
         }
+        return JsonArray(out)
     }
 
     private fun JsonArrayBuilder.addModelMessage(message: UIMessage) {

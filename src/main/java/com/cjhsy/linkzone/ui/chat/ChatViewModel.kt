@@ -105,6 +105,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import android.content.Context
 import com.cjhsy.linkzone.ai.util.encodeBase64
 import com.cjhsy.linkzone.ai.util.registerLocalImage
@@ -3003,6 +3004,56 @@ class ChatViewModel(
         withTimeoutOrNull(1500) { job.join() }
     }
 
+    /**
+     * 生成本身的串行锁。
+     *
+     * 为什么需要：旧实现靠 `generatingJob?.isActive` 判断「是否在生成」，
+     * 但调度（maybeDispatchLocal / continueGeneration / regenerate）都跑在
+     * Main.immediate 上，而 `runLocalGeneration` 结束到 Job 变 inactive 之间
+     * 存在窗口——「上一轮的排队循环」与「新一轮点击」可以同时进入，
+     * 两个 runLocalGeneration 并行改写同一份 generating 状态、抢同一个
+     * interruptedByUser，收尾会互相覆盖。用 Mutex 把「真正执行」串起来，
+     * 比修每一个调用点更可靠。
+     */
+    private val generationLock = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * 所有本地生成的唯一入口。
+     *
+     * @param alreadyQueued true = 由内部排队循环调用（不再设 generatingJob 之外的语义）
+     */
+    private fun startGeneration(
+        botId: String,
+        continueMode: Boolean = false,
+        overrideModelId: String? = null,
+        trimTrailingAssistant: Boolean = false,
+        versionAnchorId: String? = null,
+        versionIdx: Int = 0,
+        versionAnchorTs: Long = 0L,
+        drainQueue: Boolean = true,
+    ) {
+        generatingJob = viewModelScope.launch {
+            generationLock.withLock {
+                runLocalGeneration(
+                    botId = botId,
+                    overrideModelId = overrideModelId,
+                    trimTrailingAssistant = trimTrailingAssistant,
+                    versionAnchorId = versionAnchorId,
+                    versionIdx = versionIdx,
+                    versionAnchorTs = versionAnchorTs,
+                    continueMode = continueMode,
+                )
+                // 当前轮结束：若期间有新消息入队，再跑一轮（直到队列清空）
+                if (drainQueue) {
+                    while (pendingDispatch) {
+                        pendingDispatch = false
+                        runLocalGeneration(botId)
+                    }
+                }
+            }
+        }
+    }
+
     /** 用户消息已入会话后触发本地生成；同一会话正在生成时排队，结束后续跑 */
     private fun maybeDispatchLocal() {
         if (!isLocalConv()) return
@@ -3011,14 +3062,7 @@ class ChatViewModel(
             pendingDispatch = true
             return
         }
-        generatingJob = viewModelScope.launch {
-            runLocalGeneration(botId)
-            // 当前轮结束：若期间有新消息入队，再跑一轮（直到队列清空）
-            while (pendingDispatch) {
-                pendingDispatch = false
-                runLocalGeneration(botId)
-            }
-        }
+        startGeneration(botId)
     }
 
     /**
@@ -3067,117 +3111,11 @@ class ChatViewModel(
         // 前台服务保活：退到后台/锁屏时生成不被系统杀死
         com.cjhsy.linkzone.service.ChatGenerationForegroundService.acquire(appContext, convId)
 
-        // 在插入占位气泡前组装上下文（此时消息流末尾是刚发送的用户消息）。
-        // 上下文组装含 PDF/文档解析与图片压缩编码（CPU+IO 密集），必须离开主线程，
-        // 否则带图/带文件生成时界面冻结数秒，系统可能弹 ANR 被当成"闪退"
-        val context = withContext(Dispatchers.IO) {
-            buildLocalContext(agent, model, trimTrailingAssistant || continueMode)
-        }
-            .let { ctx ->
-                if (continueMode) {
-                    // 续写：末尾附"请继续"提示，让模型接着上一条回复写
-                    ctx + UIMessage.user("（请从上一条回复中断处继续，接着写完，不要重复已有内容）")
-                } else ctx
-            }
-
-        // 工具集：记忆（memory_tool）+ 联网搜索（search_web/scrape_web）+ 技能（use_skill）
-        // + MCP 服务器工具（mcp__{服务器}__{工具}），按需注入工具循环
-        val memoryAgentId = if (agent.useGlobalMemory) {
-            LlmRepository.MEMORY_GLOBAL_ID
-        } else {
-            agent.id
-        }
-        val memories = if (agent.enableMemory) {
-            llmRepository.getMemoriesOfAgent(memoryAgentId)
-        } else {
-            emptyList()
-        }
-        val searchOptions = if (agent.enableWebSearch) llmRepository.getSelectedSearchOptions() else null
-        val tools = buildLocalTools(agent, model, searchOptions, memoryAgentId)
-        // 记忆与工具索引拼进系统提示（顺序对齐 RikkaHub：记忆块在前、工具索引在后）
-        val memoryPrompt = if (agent.enableMemory) buildMemoryPrompt(memories) else ""
-        val toolPrompt = tools.joinToString("\n") { it.systemPrompt(model, context) }.trim()
-        // ```chart 围栏图表：模型无法凭训练数据得知该约定，需注入简短语法说明
-        val chartPrompt = """
-            # Chart rendering
-            To present data as a chart (numeric comparison, trend, distribution), output a ```chart fenced code block containing a JSON object:
-            {"style":"bar","title":"Title","x_axis":{"title":"X","data":["A","B"]},"y_axis":{"title":"Y"},"series":[{"name":"S1","values":[10,20]}]}
-            style: bar | line | scatter. For scatter use "points":[{"x":1,"y":2}] instead of "values". Multiple series compare side by side.
-            Do NOT use charts for ordinary prose; skip the fence when a chart adds nothing.
-        """.trimIndent()
-        val extraPrompt = listOf(memoryPrompt.trim(), chartPrompt, toolPrompt)
-            .filter { it.isNotBlank() }
-            .joinToString("\n")
-        val baseContext = if (extraPrompt.isNotBlank()) mergeSystemPrompt(context, extraPrompt) else context
-
-        // 占位气泡：首个 delta 到达前显示 …
-        // 换模型重答的回复带模型名署名，便于区分同问多答；
-        // 版本化生成（重生成/多模型重答）携带 sys.ver 段并锚定时间戳
-        val senderName = agent.name.ifBlank { "AI" } +
-            if (overrideModelId != null) " · " + model.displayName.ifBlank { model.modelId } else ""
-        // 续写模式：复用最后一条 bot 消息（清除中断标记），不新建占位气泡；
-        // 起始文本取已有正文，流式在其后追加
-        val continueFromMsg = if (continueMode) {
-            _state.value.messages.lastOrNull { !it.isSelf && it.senderId == botId }
-        } else null
-        val botMsgId: String
-        if (continueFromMsg != null) {
-            botMsgId = continueFromMsg.id
-            // 清掉中断标记段，保持纯正文继续追加
-            val cleared = continueFromMsg.copy(
-                segments = continueFromMsg.segments?.filter { it.type != "sys.stop" }
-            )
-            // 快照留存：切走会话后收尾仍能拿到时间戳/版本段
-            pendingBotPlaceholders[botMsgId] = cleared
-            _state.value = _state.value.copy(
-                messages = _state.value.messages.map { m ->
-                    if (m.id == botMsgId) cleared else m
-                }
-            )
-        } else {
-            botMsgId = "bot-local-msg-" + UUID.randomUUID()
-            val placeholderSegs = buildList {
-                if (versionAnchorId != null) {
-                    // 版本化生成：继承锚点**当前选中版本**的分支约束（嵌套分支）+ sys.ver 段，
-                    // 新版本属于锚点新分支，旧尾巴已钉到旧版本
-                    _state.value.messages.toMessageNodes()
-                        .firstOrNull { it.anchorId == versionAnchorId }
-                        ?.selected?.branchConstraints()
-                        ?.forEach { add(branchSegment(it.first, it.second)) }
-                    add(versionSegment(versionAnchorId, versionIdx, versionIdx, System.currentTimeMillis() * 1000))
-                } else {
-                    // 普通追加：挂到当前可见分支（切上游版本时新尾巴随分支切换）
-                    addAll(activeBranchConstraints())
-                }
-                add(Segments.markdown("…"))
-            }
-            val placeholder = MessageItem(
-                id = botMsgId,
-                convId = convId,
-                senderId = botId,
-                senderName = senderName,
-                segments = placeholderSegs,
-                content = "…",
-                isSelf = false,
-                timestamp = if (versionAnchorId != null) versionAnchorTs + versionIdx
-                else System.currentTimeMillis() * 1000
-            )
-            // 快照留存：切走会话后收尾仍能拿到时间戳/版本段
-            pendingBotPlaceholders[botMsgId] = placeholder
-            appendMessage(placeholder)
-        }
-
-        // 生成循环交给引擎：它只发事件、返回结果，不碰 UI 状态。
-        // 这样同一份逻辑能被前台会话、后台会话、子代理复用（互不覆盖）。
-        val engine = com.cjhsy.linkzone.ai.exec.LocalExecutionEngine()
-
-        // 这些变量在收尾（finally）里要用，所以声明在 try 之外，
-        // 由引擎的事件回调与返回值填充。
-        var uiMessages: List<UIMessage> = baseContext
-        var latestText: String = continueFromMsg?.content ?: ""
-        var latestThinking: String = ""
-        val generatedImageUrls = mutableListOf<String>()
-        val sourceMap = LinkedHashMap<String, String>()
+        // 收尾（finally）要用到的状态：必须在 try 之外声明，否则异常路径里取不到。
+        var botMsgId = ""
+        var uiMessages: List<UIMessage> = emptyList()
+        var latestText = ""
+        var latestThinking = ""
         var thinkingMs = 0L
         // 中止原因：由 Finished(notice) 或引擎返回值填充。
         // 之前完全没有接住它（sink 的 else -> Unit 把事件吞了），
@@ -3185,48 +3123,172 @@ class ChatViewModel(
         var abortNotice: String? = null
         // 本轮步数（模型调用次数），由引擎返回值填充，用于气泡脚注「用时 · 步数」
         var turnSteps = 0
+        val generatedImageUrls = mutableListOf<String>()
+        val sourceMap = LinkedHashMap<String, String>()
 
-        val host = com.cjhsy.linkzone.ai.exec.ViewModelExecutionHost(
-            streamFn = { messages, toolList ->
-                providerManager.getProviderByType(setting).streamText(
-                    providerSetting = setting,
-                    messages = messages,
-                    params = TextGenerationParams(
-                        model = model,
-                        temperature = agent.temperature,
-                        topP = agent.topP,
-                        maxTokens = agent.maxTokens,
-                        tools = toolList,
-                        reasoningLevel = agent.reasoningLevel,
-                        customHeaders = setting.customHeaders + agent.customHeaders,
-                        customBody = agent.customBodies,
-                    )
-                )
-            },
-            executeFn = { calls -> executeToolCalls(tools, calls) },
-            usageFn = { u ->
-                runCatching {
-                    usageStats.record(
-                        modelId = model.modelId,
-                        promptTokens = u.promptTokens,
-                        completionTokens = u.completionTokens,
-                        durationMs = u.durationMs,
-                    )
-                }
-            },
-        )
-
-        val spec = com.cjhsy.linkzone.ai.exec.ExecutionSpec(
-            convId = convId,
-            botMessageId = botMsgId,
-            messages = baseContext,
-            tools = tools,
-            maxToolSteps = agent.maxToolSteps.takeIf { it > 0 }?.coerceAtMost(200)
-                ?: MAX_TOOL_STEPS,
-            continueFromText = continueFromMsg?.content.orEmpty(),
-        )
-
+        // 从这里开始的一切都可能抛异常：文档解析、图片 base64、MCP 拉工具、
+        // Room 查询、Provider 构造。旧实现的 try/finally 只包住了 engine.run，
+        // 前面任何一步失败都会：
+        //   1. 异常冲出无 handler 的 viewModelScope.launch → 进程崩溃；
+        //   2. generating 永久 true、前台服务计数不归零 → UI 卡在「生成中」。
+        // 因此「已占用资源之后的所有逻辑」必须整体纳入 try。
         try {
+            val senderName = agent.name.ifBlank { "AI" } +
+                if (overrideModelId != null) " · " + model.displayName.ifBlank { model.modelId } else ""
+
+            // 在插入占位气泡前组装上下文（此时消息流末尾是刚发送的用户消息）。
+            // 上下文组装含 PDF/文档解析与图片压缩编码（CPU+IO 密集），必须离开主线程，
+            // 否则带图/带文件生成时界面冻结数秒，系统可能弹 ANR 被当成"闪退"
+            //
+            // 注意这里**不能**把 continueMode 也当成 trimTrailingAssistant：
+            // 续写的语义是「接着上一条助手回复写」，那条回复必须在上下文里，
+            // 否则模型只看到 [system, 用户问题, "请继续"]，根本不知道续写什么
+            // （表现为重复开头或另起一段）。旧实现把两者合并成一个参数，
+            // 等于续写功能从来没真正生效过。
+            val context = withContext(Dispatchers.IO) {
+                buildLocalContext(agent, model, trimTrailingAssistant)
+            }
+                .let { ctx ->
+                    if (continueMode) {
+                        // 续写：末尾附"请继续"提示，让模型接着上一条回复写
+                        ctx + UIMessage.user("（请从上一条回复中断处继续，接着写完，不要重复已有内容）")
+                    } else ctx
+                }
+
+            // 工具集：记忆（memory_tool）+ 联网搜索（search_web/scrape_web）+ 技能（use_skill）
+            // + MCP 服务器工具（mcp__{服务器}__{工具}），按需注入工具循环
+            val memoryAgentId = if (agent.useGlobalMemory) {
+                LlmRepository.MEMORY_GLOBAL_ID
+            } else {
+                agent.id
+            }
+            val memories = if (agent.enableMemory) {
+                llmRepository.getMemoriesOfAgent(memoryAgentId)
+            } else {
+                emptyList()
+            }
+            val searchOptions = if (agent.enableWebSearch) llmRepository.getSelectedSearchOptions() else null
+            val tools = buildLocalTools(agent, model, searchOptions, memoryAgentId)
+            // 记忆与工具索引拼进系统提示（顺序对齐 RikkaHub：记忆块在前、工具索引在后）
+            val memoryPrompt = if (agent.enableMemory) buildMemoryPrompt(memories) else ""
+            val toolPrompt = tools.joinToString("\n") { it.systemPrompt(model, context) }.trim()
+            // ```chart 围栏图表：模型无法凭训练数据得知该约定，需注入简短语法说明
+            val chartPrompt = """
+                # Chart rendering
+                To present data as a chart (numeric comparison, trend, distribution), output a ```chart fenced code block containing a JSON object:
+                {"style":"bar","title":"Title","x_axis":{"title":"X","data":["A","B"]},"y_axis":{"title":"Y"},"series":[{"name":"S1","values":[10,20]}]}
+                style: bar | line | scatter. For scatter use "points":[{"x":1,"y":2}] instead of "values". Multiple series compare side by side.
+                Do NOT use charts for ordinary prose; skip the fence when a chart adds nothing.
+            """.trimIndent()
+            val extraPrompt = listOf(memoryPrompt.trim(), chartPrompt, toolPrompt)
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+            val baseContext = if (extraPrompt.isNotBlank()) mergeSystemPrompt(context, extraPrompt) else context
+            uiMessages = baseContext
+
+            // 占位气泡：首个 delta 到达前显示 ……
+            // 换模型重答的回复带模型名署名，便于区分同问多答；
+            // 版本化生成（重生成/多模型重答）携带 sys.ver 段并锚定时间戳
+            // 续写模式：复用最后一条 bot 消息（清除中断标记），不新建占位气泡；
+            // 起始文本取已有正文，流式在其后追加
+            val continueFromMsg = if (continueMode) {
+                _state.value.messages.lastOrNull { !it.isSelf && it.senderId == botId }
+            } else null
+            latestText = continueFromMsg?.content ?: ""
+            if (continueFromMsg != null) {
+                botMsgId = continueFromMsg.id
+                // 清掉中断标记段，保持纯正文继续追加
+                val cleared = continueFromMsg.copy(
+                    segments = continueFromMsg.segments?.filter { it.type != "sys.stop" }
+                )
+                // 快照留存：切走会话后收尾仍能拿到时间戳/版本段
+                pendingBotPlaceholders[botMsgId] = cleared
+                _state.value = _state.value.copy(
+                    messages = _state.value.messages.map { m ->
+                        if (m.id == botMsgId) cleared else m
+                    }
+                )
+            } else {
+                botMsgId = "bot-local-msg-" + UUID.randomUUID()
+                val placeholderSegs = buildList {
+                    if (versionAnchorId != null) {
+                        // 版本化生成：继承锚点**当前选中版本**的分支约束（嵌套分支）+ sys.ver 段，
+                        // 新版本属于锚点新分支，旧尾巴已钉到旧版本
+                        _state.value.messages.toMessageNodes()
+                            .firstOrNull { it.anchorId == versionAnchorId }
+                            ?.selected?.branchConstraints()
+                            ?.forEach { add(branchSegment(it.first, it.second)) }
+                        add(versionSegment(versionAnchorId, versionIdx, versionIdx, System.currentTimeMillis() * 1000))
+                    } else {
+                        // 普通追加：挂到当前可见分支（切上游版本时新尾巴随分支切换）
+                        addAll(activeBranchConstraints())
+                    }
+                    add(Segments.markdown("…"))
+                }
+                val placeholder = MessageItem(
+                    id = botMsgId,
+                    convId = convId,
+                    senderId = botId,
+                    senderName = senderName,
+                    segments = placeholderSegs,
+                    content = "…",
+                    isSelf = false,
+                    timestamp = if (versionAnchorId != null) versionAnchorTs + versionIdx
+                    else System.currentTimeMillis() * 1000
+                )
+                // 快照留存：切走会话后收尾仍能拿到时间戳/版本段
+                pendingBotPlaceholders[botMsgId] = placeholder
+                appendMessage(placeholder)
+            }
+
+            // 生成循环交给引擎：它只发事件、返回结果，不碰 UI 状态。
+            // 这样同一份逻辑能被前台会话、后台会话、子代理复用（互不覆盖）。
+            val engine = com.cjhsy.linkzone.ai.exec.LocalExecutionEngine()
+
+            val host = com.cjhsy.linkzone.ai.exec.ViewModelExecutionHost(
+                streamFn = { messages, toolList ->
+                    providerManager.getProviderByType(setting).streamText(
+                        providerSetting = setting,
+                        messages = messages,
+                        params = TextGenerationParams(
+                            model = model,
+                            temperature = agent.temperature,
+                            topP = agent.topP,
+                            maxTokens = agent.maxTokens,
+                            tools = toolList,
+                            reasoningLevel = agent.reasoningLevel,
+                            customHeaders = setting.customHeaders + agent.customHeaders,
+                            customBody = agent.customBodies,
+                        )
+                    )
+                },
+                executeFn = { calls -> executeToolCalls(tools, calls) },
+                usageFn = { u ->
+                    runCatching {
+                        usageStats.record(
+                            modelId = model.modelId,
+                            promptTokens = u.promptTokens,
+                            completionTokens = u.completionTokens,
+                            durationMs = u.durationMs,
+                        )
+                    }
+                },
+                // 中断标记必须接线：否则 ExecutionResult.interrupted 与
+                // Finished(interrupted) 恒为 false，任何人读它都会被骗。
+                interruptedFn = { interruptedByUser },
+            )
+
+            val spec = com.cjhsy.linkzone.ai.exec.ExecutionSpec(
+                convId = convId,
+                botMessageId = botMsgId,
+                modelId = model.modelId,
+                messages = baseContext,
+                tools = tools,
+                maxToolSteps = agent.maxToolSteps.takeIf { it > 0 }?.coerceAtMost(200)
+                    ?: MAX_TOOL_STEPS,
+                continueFromText = continueFromMsg?.content.orEmpty(),
+            )
+
             val result = engine.run(spec, host) { event ->
                 when (event) {
                     is com.cjhsy.linkzone.ai.exec.ExecutionEvent.TextUpdate -> {
@@ -3307,7 +3369,7 @@ class ChatViewModel(
                         .orEmpty()
                     // 思考耗时由引擎算好（thinkingMs 在外层声明）
                     finalizeLocalBotMessage(
-                        convId, botId, agent, model, botMsgId, senderName,
+                        convId, botId, agent, model, botMsgId, senderNameFor(agent, model, overrideModelId),
                         latestText, latestThinking, generatedImageUrls, executedToolParts,
                         thinkingMs = thinkingMs,
                         sources = sourceMap.map { (url, title) -> ChatSource(title = title, url = url) },
@@ -3339,17 +3401,16 @@ class ChatViewModel(
         }
     }
 
+    /** 回复署名：换模型重答时附带模型名，便于区分同问多答 */
+    private fun senderNameFor(agent: LlmAgent, model: Model, overrideModelId: String?): String =
+        agent.name.ifBlank { "AI" } +
+            if (overrideModelId != null) " · " + model.displayName.ifBlank { model.modelId } else ""
+
+
     /** 点击「继续生成」：在现有回复基础上续写（Deepseek 式） */
     fun continueGeneration() {
         if (!isLocalConv() || generatingJob?.isActive == true) return
-        val botId = _state.value.currentBotId
-        generatingJob = viewModelScope.launch {
-            runLocalGeneration(botId, continueMode = true)
-            while (pendingDispatch) {
-                pendingDispatch = false
-                runLocalGeneration(botId)
-            }
-        }
+        startGeneration(_state.value.currentBotId, continueMode = true)
     }
 
     /** 生成结束：无内容移除占位，有内容刷新气泡并落库（本地 Room / 云端 upsert） */
@@ -3490,45 +3551,53 @@ class ChatViewModel(
                 // 消息自身时间戳沿用锚点聚集值，仅用于版本排序/分页
                 System.currentTimeMillis() * 1000
             )
-            // 首答完成：AI 生成会话标题（失败回退首条消息）+ 回复建议
+            // 首答完成：AI 生成会话标题（失败回退首条消息）+ 回复建议。
+            // 放到独立的 launch 里：这两件事都要再发一次模型请求，
+            // 在收尾的 NonCancellable 里等它们会把「生成结束」推迟几十秒
+            // （前台服务通知与 generating 复位都卡在后面）。
             if (finalText.isNotBlank()) {
-                // 已切走时当前消息流不是本会话，用户首条消息从本地库取
-                val userText = if (_state.value.currentConvId == convId) {
+                val userTextNow = if (_state.value.currentConvId == convId) {
                     _state.value.messages.firstOrNull { it.isSelf }?.content.orEmpty()
-                } else {
-                    localStore.loadAllMessages(convId).firstOrNull { it.isSelf }?.content.orEmpty()
-                }
-                maybeGenerateLlmTitle(
-                    convId = convId,
-                    agent = agent,
-                    userText = userText,
-                    aiText = finalText
-                )
-                // 回复建议只对当前正在看的会话生成，避免切走后覆盖新会话的建议
-                if (_state.value.currentConvId == convId) {
-                    maybeGenerateSuggestions(agent, model, finalText)
+                } else null
+                viewModelScope.launch {
+                    val userText = userTextNow
+                        ?: localStore.loadAllMessages(convId).firstOrNull { it.isSelf }?.content.orEmpty()
+                    maybeGenerateLlmTitle(
+                        convId = convId,
+                        agent = agent,
+                        userText = userText,
+                        aiText = finalText
+                    )
+                    // 回复建议只对当前正在看的会话生成，避免切走后覆盖新会话的建议
+                    if (_state.value.currentConvId == convId) {
+                        maybeGenerateSuggestions(agent, model, finalText)
+                    }
                 }
             }
             return
         }
-        chatRepository.upsertMessage(
-            convId,
-            UpsertMsgRequest(
-                id = UUID.randomUUID().toString(),
-                segments = json.encodeToJsonElement(ListSerializer(MessageSegment.serializer()), segments),
-                content = finalText,
-                senderId = botId,
-                senderName = senderName,
-                isSelf = false,
-                timestamp = System.currentTimeMillis() * 1000
-            )
-        ).onSuccess { saved ->
-            // 服务端正式消息（其他设备可经增量同步拿到）替换本地占位；
-            // 已切到别的会话时不再改当前消息流
-            if (_state.value.currentConvId == convId) {
-                _state.value = _state.value.copy(
-                    messages = _state.value.messages.map { if (it.id == botMsgId) saved else it }
-                )
+        // 云端 upsert 是网络请求（readTimeout 30s）。收尾跑在 NonCancellable 里，
+        // 在这里 await 它会让停止按钮/前台服务释放一起被拖住 → 用户看到
+        // 「模型早就答完了，界面还在转圈」。UI 已经用本地占位消息渲染完毕，
+        // 服务端回包只用于把占位替换成正式 id，异步做即可。
+        val payload = UpsertMsgRequest(
+            id = UUID.randomUUID().toString(),
+            segments = json.encodeToJsonElement(ListSerializer(MessageSegment.serializer()), segments),
+            content = finalText,
+            senderId = botId,
+            senderName = senderName,
+            isSelf = false,
+            timestamp = System.currentTimeMillis() * 1000
+        )
+        viewModelScope.launch {
+            chatRepository.upsertMessage(convId, payload).onSuccess { saved ->
+                // 服务端正式消息（其他设备可经增量同步拿到）替换本地占位；
+                // 已切到别的会话时不再改当前消息流
+                if (_state.value.currentConvId == convId) {
+                    _state.value = _state.value.copy(
+                        messages = _state.value.messages.map { if (it.id == botMsgId) saved else it }
+                    )
+                }
             }
         }
     }
@@ -4235,7 +4304,14 @@ class ChatViewModel(
             if (e is CancellationException) throw e
             listOf(UIMessagePart.Text(errorJson(e.toUserMessage("工具调用失败"))))
         }
-        call.copy(output = output, approvalState = approvalState)
+        // 空输出必须补占位：`isExecuted` 的定义是 output.isNotEmpty()，
+        // 工具成功但确实没有返回值时（清理类、通知类 MCP 工具）会被判成
+        // 「未执行」，下一轮又被捞出来重复执行，且 tool_call / tool_result
+        // 的配对会被拆散（上游直接 400）。
+        val nonEmptyOutput = output.ifEmpty {
+            listOf(UIMessagePart.Text("{\"success\":true,\"output\":\"\"}"))
+        }
+        call.copy(output = nonEmptyOutput, approvalState = approvalState)
     }
 
     private fun errorJson(message: String): String =
@@ -4402,8 +4478,17 @@ class ChatViewModel(
         return agent.regexes.fold(text) { acc, r ->
             if (!r.enabled || r.visualOnly != visual || scope !in r.affectingScope) return@fold acc
             if (r.findRegex.isBlank()) return@fold acc
-            runCatching { acc.replace(Regex(r.findRegex), r.replaceString) }.getOrElse { acc }
+            // 编译缓存：这段对每条历史消息的每个 Text part 都要跑一次，
+            // 每次 new Regex(pattern) 是纯浪费（长会话里上千次编译）。
+            val pattern = compiledRegexCache.getOrPut(r.findRegex) { Regex(r.findRegex) }
+            runCatching { acc.replace(pattern, r.replaceString) }.getOrElse { acc }
         }
+    }
+
+    /** 智能体正则的编译缓存（按 pattern 字符串复用 Regex 实例，上限 64 条） */
+    private val compiledRegexCache = object : LinkedHashMap<String, Regex>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Regex>?): Boolean =
+            size > 64
     }
 
     /** prompt 变量替换（对齐 RikkaHub PlaceholderTransformer）：
@@ -5061,15 +5146,13 @@ class ChatViewModel(
                 return@launch
             }
             val newIdx = node.versions.size
-            generatingJob = viewModelScope.launch {
-                runLocalGeneration(
-                    botId = _state.value.currentBotId,
-                    trimTrailingAssistant = true,
-                    versionAnchorId = node.anchorId,
-                    versionIdx = newIdx,
-                    versionAnchorTs = node.anchorTs
-                )
-            }
+            startGeneration(
+                botId = _state.value.currentBotId,
+                trimTrailingAssistant = true,
+                versionAnchorId = node.anchorId,
+                versionIdx = newIdx,
+                versionAnchorTs = node.anchorTs,
+            )
         }
     }
 
@@ -5202,16 +5285,14 @@ class ChatViewModel(
                 .lastOrNull { !it.isSelf } ?: return@launch
             // 旧尾巴钉到旧版本分支，新版本从空白尾巴重新长
             pinTailToVersion(node.anchorId, node.selectedIndex)
-            generatingJob = viewModelScope.launch {
-                runLocalGeneration(
-                    botId = _state.value.currentBotId,
-                    overrideModelId = modelRef,
-                    trimTrailingAssistant = true,
-                    versionAnchorId = node.anchorId,
-                    versionIdx = node.versions.size,
-                    versionAnchorTs = node.anchorTs
-                )
-            }
+            startGeneration(
+                botId = _state.value.currentBotId,
+                overrideModelId = modelRef,
+                trimTrailingAssistant = true,
+                versionAnchorId = node.anchorId,
+                versionIdx = node.versions.size,
+                versionAnchorTs = node.anchorTs,
+            )
         }
     }
 

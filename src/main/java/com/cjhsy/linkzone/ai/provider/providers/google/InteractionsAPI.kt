@@ -109,7 +109,7 @@ internal class InteractionsAPI(
         val requestBody = buildRequestBody(messages, params, stream = true)
         val request = buildRequest(providerSetting, params, requestBody)
 
-        Log.i(TAG, "streamText: ${json.encodeToString(requestBody)}")
+        if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "streamText: ${json.encodeToString(requestBody)}")
 
         val decoder = InteractionsStreamDecoder(fallbackModel = params.model.modelId)
 

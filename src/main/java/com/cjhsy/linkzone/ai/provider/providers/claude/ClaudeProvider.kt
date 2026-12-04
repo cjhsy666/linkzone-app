@@ -310,7 +310,9 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             .configureSessionHeaders(providerSetting.baseUrl, params.sessionId)
             .build()
 
-        Log.i(TAG, "generateText: ${json.encodeToString(requestBody)}")
+        // 请求体含完整用户对话与图片 base64：只在手动开启 DEBUG 时打印，
+        // 否则任何 logcat 抓取都能拿到用户隐私（且序列化本身有成本）。
+        if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "generateText: ${json.encodeToString(requestBody)}")
 
         val response = client.newCall(request).await()
         if (!response.isSuccessful) {
@@ -361,10 +363,10 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             .configureSessionHeaders(providerSetting.baseUrl, params.sessionId)
             .build()
 
-        Log.i(TAG, "streamText: ${json.encodeToString(requestBody)}")
+        if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "streamText: ${json.encodeToString(requestBody)}")
 
-        requestBody["messages"]!!.jsonArray.forEach {
-            Log.i(TAG, "streamText: $it")
+        if (Log.isLoggable(TAG, Log.DEBUG)) {
+            requestBody["messages"]?.jsonArray?.forEach { Log.d(TAG, "streamText: $it") }
         }
 
         val decoder = ClaudeStreamDecoder()
@@ -556,18 +558,52 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         promptCaching: Boolean,
         promptCacheTtl: ClaudePromptCacheTtl
     ) = buildJsonArray {
-        messages
-            .filter { it.isValidToUpload() && it.role != MessageRole.SYSTEM }
-            .forEach { message ->
-                if (message.role == MessageRole.ASSISTANT) {
-                    addAssistantMessage(message)
-                } else {
-                    addUserMessage(message)
-                }
+        // 首条 system 走请求体的 "system" 参数，不再重复进 messages；
+        // 其余 system（上下文压缩的检查点就是这种）必须保留，降级为 user 下发。
+        // 旧实现用 `it.role != MessageRole.SYSTEM` 一刀切，压缩后模型直接失忆。
+        val firstSystemIndex = messages.indexOfFirst { it.role == MessageRole.SYSTEM }
+        messages.forEachIndexed { index, message ->
+            if (!message.isValidToUpload()) return@forEachIndexed
+            if (index == firstSystemIndex) return@forEachIndexed
+            when (message.role) {
+                MessageRole.ASSISTANT -> addAssistantMessage(message)
+                MessageRole.SYSTEM -> addUserMessage(message.copy(role = MessageRole.USER))
+                else -> addUserMessage(message)
             }
-    }.let { messagesArray ->
-        if (!promptCaching) return@let messagesArray
-        insertMessagesCacheControl(messagesArray, promptCacheTtl)
+        }
+    }
+        .let { mergeAdjacentSameRole(it) }
+        .let { messagesArray ->
+            if (!promptCaching) return@let messagesArray
+            insertMessagesCacheControl(messagesArray, promptCacheTtl)
+        }
+
+    /**
+     * 合并相邻同角色消息。
+     *
+     * Anthropic 要求 user / assistant 交替；历史里如果出现两条连续的 user
+     * （比如「用户消息 + 时间提醒」「用户消息 + 降级的 system 摘要」），
+     * 直接发会 400：`messages: roles must alternate`。
+     * 合并 content block 而不是丢弃，语义不损失。
+     */
+    private fun mergeAdjacentSameRole(messages: JsonArray): JsonArray {
+        val out = mutableListOf<JsonObject>()
+        for (element in messages) {
+            val current = element.jsonObject
+            val previous = out.lastOrNull()
+            val role = current["role"]?.jsonPrimitive?.contentOrNull
+            val prevRole = previous?.get("role")?.jsonPrimitive?.contentOrNull
+            if (previous != null && role != null && role == prevRole) {
+                val merged = JsonArray(
+                    (previous["content"]?.jsonArray ?: JsonArray(emptyList())).toList() +
+                        (current["content"]?.jsonArray ?: JsonArray(emptyList())).toList()
+                )
+                out[out.lastIndex] = JsonObject(previous + mapOf("content" to merged))
+            } else {
+                out.add(current)
+            }
+        }
+        return JsonArray(out)
     }
 
     /**

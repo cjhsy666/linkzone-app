@@ -57,6 +57,8 @@ import java.time.ZoneId
 class StreamChunkHandler(private val model: Model? = null) {
     // Map 的值是对应 part 在当前助手消息 parts 列表中的下标。
     private val textPartIndexes = mutableMapOf<String, Int>()
+    /** TextDelta 的累积缓冲：避免每个 delta 都复制整段文本（O(n²)） */
+    private val textBuffers = mutableMapOf<String, StringBuilder>()
     private val reasoningPartIndexes = mutableMapOf<String, Int>()
     private val imagePartIndexes = mutableMapOf<String, Int>()
     private val serverToolInputBuffers = mutableMapOf<String, StringBuilder>()
@@ -84,6 +86,7 @@ class StreamChunkHandler(private val model: Model? = null) {
                 if (chunk.id in textPartIndexes) this
                 else copy(parts = parts + UIMessagePart.Text("", chunk.metadata)).also {
                     textPartIndexes[chunk.id] = parts.size
+                    textBuffers.remove(chunk.id)
                 }
             }
             is StreamChunk.TextDelta -> {
@@ -92,21 +95,30 @@ class StreamChunkHandler(private val model: Model? = null) {
                 if (index == null || parts.getOrNull(index) !is UIMessagePart.Text) {
                     copy(parts = parts + UIMessagePart.Text(chunk.text, chunk.metadata)).also {
                         textPartIndexes[chunk.id] = parts.size
+                        // 首个 delta 就是 part 的初始内容，buffer 必须从它开始，
+                        // 否则后续 delta 会覆盖掉这一段的累积结果
+                        textBuffers[chunk.id] = StringBuilder(chunk.text)
                     }
                 } else {
+                    // 用 StringBuilder 累积：一次长回复有上千个 delta，
+                    // `text + chunk.text` 每步复制全文 → O(n²)，主线程会直接卡死。
+                    // buffer 与 parts 里的 String 保持同步（buffer 是唯一真源）。
+                    val buffer = textBuffers.getOrPut(chunk.id) { StringBuilder() }
+                    buffer.append(chunk.text)
                     copy(parts = parts.toMutableList().apply {
                         val text = get(index) as UIMessagePart.Text
-                        set(
-                            index, text.copy(
-                                text = text.text + chunk.text,
-                                metadata = chunk.metadata ?: text.metadata,
-                            )
-                        )
+                        set(index, text.copy(
+                            text = buffer.toString(),
+                            metadata = chunk.metadata ?: text.metadata,
+                        ))
                     })
                 }
             }
 
-            is StreamChunk.TextEnd -> this.also { textPartIndexes.remove(chunk.id) }
+            is StreamChunk.TextEnd -> this.also {
+                textPartIndexes.remove(chunk.id)
+                textBuffers.remove(chunk.id)
+            }
             is StreamChunk.ReasoningStart -> {
                 if (chunk.id in reasoningPartIndexes) this
                 else copy(parts = parts + UIMessagePart.Reasoning(
@@ -166,7 +178,11 @@ class StreamChunkHandler(private val model: Model? = null) {
                 // 工具调用可以并行生成，通过 toolCallId 而不是 part 位置识别目标。
                 if (part is UIMessagePart.Tool && part.toolCallId == chunk.id) {
                     part.copy(
-                        toolName = part.toolName + chunk.toolNameDelta,
+                        // ToolCallStart 已经给过完整名字；后续 delta 若再带 name
+                        // 就是重复（旧写法会拼成 "get_weatherget_weather"）。
+                        // 只有名字仍为空时才接受增量（Start 没带名字的 provider）。
+                        toolName = if (part.toolName.isBlank()) part.toolName + chunk.toolNameDelta
+                        else part.toolName,
                         input = part.input + chunk.inputDelta,
                         metadata = chunk.metadata ?: part.metadata,
                     )
@@ -295,6 +311,7 @@ class StreamChunkHandler(private val model: Model? = null) {
             ).finishReasoning().also {
                 // Finish 同时结束尚未显式结束的 reasoning，并释放本次响应流的索引状态。
                 textPartIndexes.clear()
+                textBuffers.clear()
                 reasoningPartIndexes.clear()
                 imagePartIndexes.clear()
                 serverToolInputBuffers.clear()

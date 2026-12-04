@@ -5,6 +5,8 @@ import com.cjhsy.linkzone.ai.ui.StreamChunk
 import com.cjhsy.linkzone.ai.ui.UIMessage
 import com.cjhsy.linkzone.ai.ui.UIMessagePart
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
  * 一次执行的全部**可变输入**，以数据形式传入。
@@ -44,6 +46,15 @@ data class ExecutionSpec(
     /** 正文/思考的 UI 刷新节流阈值（毫秒） */
     val throttleMs: Long = 40L,
     /**
+     * 流式空闲超时（毫秒）：超过这么久没收到任何 chunk 就判定连接已死。
+     *
+     * 为什么需要它：`llm_client` 的 `readTimeout` 必须是 0——正常流式响应里
+     * 两次 token 之间的间隔不可预测。代价是 TCP 半开或上游卡死时 `collect`
+     * 会永远挂起，表现为「一直在生成、没有输出、点停止也没反应」。
+     * 这是在不牺牲长间隔容忍度的前提下唯一能自救的办法。
+     */
+    val idleTimeoutMs: Long = 180_000L,
+    /**
      * 续写模式的已有正文。
      *
      * 续写时 handler 每轮从基底重新开始，新输出只含增量尾部，
@@ -69,6 +80,46 @@ interface ExecutionHost {
         messages: List<UIMessage>,
         tools: List<Tool>,
     ): Flow<StreamChunk>
+
+    /**
+     * 带空闲超时地消费一次流。
+     *
+     * 默认实现放在接口里而不是引擎里，是为了让单测可以用假 host 直接覆盖
+     * 「不超时」的朴素路径，同时保证两家实现（前台会话 / 子代理）行为一致。
+     *
+     * @throws java.io.IOException 超过 [idleTimeoutMs] 没有任何 chunk
+     */
+    suspend fun streamWithIdleTimeout(
+        messages: List<UIMessage>,
+        tools: List<Tool>,
+        idleTimeoutMs: Long,
+        onChunk: suspend (StreamChunk) -> Unit,
+    ) {
+        kotlinx.coroutines.coroutineScope {
+            var lastChunkAt = System.currentTimeMillis()
+            val watchdog = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                // 分片睡眠：直接 delay(idleTimeoutMs) 会让「取消」最多晚一整个超时周期
+                val slice = (idleTimeoutMs / 4).coerceIn(100L, 5_000L)
+                while (isActive) {
+                    kotlinx.coroutines.delay(slice)
+                    val idle = System.currentTimeMillis() - lastChunkAt
+                    if (idle >= idleTimeoutMs) {
+                        throw java.io.IOException(
+                            "stream idle timeout: no data received within ${idleTimeoutMs / 1000}s"
+                        )
+                    }
+                }
+            }
+            try {
+                stream(messages, tools).collect { chunk ->
+                    lastChunkAt = System.currentTimeMillis()
+                    onChunk(chunk)
+                }
+            } finally {
+                watchdog.cancel()
+            }
+        }
+    }
 
     /**
      * 执行一批工具调用。实现方负责审批、超时、错误包装。
