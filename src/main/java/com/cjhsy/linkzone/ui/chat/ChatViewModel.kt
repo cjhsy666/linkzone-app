@@ -154,6 +154,19 @@ data class ToolApprovalRequest(
 /** 乐观（未确认）消息 ID 前缀，确认后由服务端同 id 正式消息替换 */
 const val LOCAL_PREFIX = "local-"
 
+/**
+ * 消息全序比较器（与 Room 的 `ORDER BY timestamp ASC, id ASC` 严格一致）。
+ *
+ * 内存合并（翻页拼接、appendMessage、乐观气泡替换）必须与数据库用同一个
+ * 顺序，否则会出现「翻页后消息顺序跳变」或「同一条消息短暂重复」。
+ *
+ * 为什么 tie-break 用 id：同一毫秒插入的两条消息 timestamp 相同，
+ * 只按时间戳排序在 Kotlin 里是稳定排序（保持插入序），但数据库返回的
+ * 是 id 序——两边不一致就会错位。统一成 id 后两边可互换。
+ */
+val MESSAGE_ORDER: Comparator<com.cjhsy.linkzone.data.model.MessageItem> =
+    compareBy({ it.timestamp }, { it.id })
+
 /** 本地智能体单次回复的最大工具调用轮数（防失控循环） */
 private const val MAX_TOOL_STEPS = 32
 
@@ -1427,7 +1440,7 @@ class ChatViewModel(
                         )
                     }
                     .onSuccess {
-                        markRunning(convId = convId, running = true)
+                        markRunning(convId = convId, running = true, source = RuntimeSource.HARNESS_FOREGROUND)
                     }
                 return@launch
             }
@@ -1440,7 +1453,7 @@ class ChatViewModel(
                 )
             } else {
                 // 已受理：服务端开始跑本轮（抽屉据此显示「运行中」）
-                markRunning(convId = convId, running = true)
+                markRunning(convId = convId, running = true, source = RuntimeSource.HARNESS_FOREGROUND)
             }
         }
         return true
@@ -1493,15 +1506,19 @@ class ChatViewModel(
      */
     private val backgroundStreams = mutableMapOf<String, kotlinx.coroutines.Job>()
 
-    /** 正在后台跑的服务端会话 id（供抽屉「运行中」筛选） */
-    private val _runningConvIds = MutableStateFlow<Set<String>>(emptySet())
-
-    /** 等待用户确认的会话 id（本地审批 + harness 审批合并） */
-    private val _pendingConvIds = MutableStateFlow<Set<String>>(emptySet())
+    /**
+     * 会话运行态（运行中 / 待确认）的唯一事实源。
+     *
+     * 本地生成、harness 前台流、harness 后台流是三个独立的「持有者」，
+     * 各自用 [RuntimeSource] 标记持有；只有全部释放才会真正变空闲。
+     * 这样 `stopBackgroundStreams()` 只释放 harness 来源，不会误清
+     * 仍在跑的本机会话。
+     */
+    private val runtime = com.cjhsy.linkzone.core.host.ConvRuntimeRegistry()
 
     /** 每个会话的活动状态（抽屉筛选与角标的数据源） */
     val convActivities: StateFlow<Map<String, Set<com.cjhsy.linkzone.core.host.ConvActivity>>> =
-        combine(activeConversations, _runningConvIds, _pendingConvIds) { convs, running, pending ->
+        combine(activeConversations, runtime.runningIds, runtime.pendingIds) { convs, running, pending ->
             com.cjhsy.linkzone.core.host.ConvActivityState.of(convs, running, pending)
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
@@ -1533,7 +1550,7 @@ class ChatViewModel(
                         handleBackgroundHarnessEvent(convId, agentName, ev)
                     } else if (ev is com.cjhsy.linkzone.data.remote.HarnessStreamEvent.Failed) {
                         // 后台流断开：不重连（服务端日志是权威，下次进会话会全量回放）
-                        markRunning(convId, false)
+                        markRunning(convId, false, RuntimeSource.HARNESS_BACKGROUND)
                     }
                 }
             }
@@ -1555,49 +1572,73 @@ class ChatViewModel(
         when (e.kind) {
             com.cjhsy.linkzone.data.remote.HarnessEventKind.ASSISTANT_MESSAGE -> {
                 harnessStore.ingest(convId, agentName, e)
-                markRunning(convId, false)
+                markRunning(convId, false, RuntimeSource.HARNESS_BACKGROUND)
                 localStore.bumpUnread(convId)
             }
             com.cjhsy.linkzone.data.remote.HarnessEventKind.USER_MESSAGE -> {
                 harnessStore.ingest(convId, agentName, e)
             }
             com.cjhsy.linkzone.data.remote.HarnessEventKind.TURN_INTERRUPTED -> {
-                markRunning(convId, false)
+                markRunning(convId, false, RuntimeSource.HARNESS_BACKGROUND)
             }
             com.cjhsy.linkzone.data.remote.HarnessEventKind.APPROVAL_ASKED -> {
-                setPending(convId, true)
+                setPending(convId, true, PendingSource.HARNESS)
                 localStore.bumpUnread(convId)
             }
             com.cjhsy.linkzone.data.remote.HarnessEventKind.APPROVAL_DECIDED -> {
-                setPending(convId, false)
+                setPending(convId, false, PendingSource.HARNESS)
             }
             else -> Unit
         }
     }
 
-    private fun markRunning(convId: String, running: Boolean) {        _runningConvIds.value = if (running) _runningConvIds.value + convId
-        else _runningConvIds.value - convId
+    /**
+     * 运行态来源。同一条会话可能被多个来源同时持有，
+     * 只有全部释放才真正变为空闲（详见 [com.cjhsy.linkzone.core.host.ConvRuntimeRegistry]）。
+     */
+    private object RuntimeSource {
+        /** 本机 / 本地智能体的流式生成 */
+        const val LOCAL = "local"
+
+        /** harness 当前前台流（正在屏幕上跑的那个会话） */
+        const val HARNESS_FOREGROUND = "harness-fg"
+
+        /** harness 后台流（用户切走、轮次仍在服务端跑） */
+        const val HARNESS_BACKGROUND = "harness-bg"
     }
 
-    private fun setPending(convId: String, pending: Boolean) {
-        _pendingConvIds.value = if (pending) _pendingConvIds.value + convId
-        else _pendingConvIds.value - convId
+    /** 本地生成的审批 / 追问挂起 */
+    private object PendingSource {
+        const val LOCAL_ASK = "local-ask"
+        const val HARNESS = "harness"
     }
+
+    private fun markRunning(
+        convId: String,
+        running: Boolean,
+        source: String = RuntimeSource.LOCAL,
+    ) = runtime.markRunning(convId, source, running)
+
+    private fun setPending(
+        convId: String,
+        pending: Boolean,
+        source: String = PendingSource.LOCAL_ASK,
+    ) = runtime.markPending(convId, source, pending)
 
     /**
      * 停掉所有后台流（离开主界面 / 切换宿主时调用）。
      *
      * 服务端轮次不受影响：断开 SSE 只是不再收事件，日志仍在追加。
+     *
+     * 只释放 harness 来源的运行态：本机会话的生成是另一条命，仍在跑，
+     * 无差别清空会让抽屉「运行中」整个消失（旧实现的事故）。
      */
     private fun stopBackgroundStreams() {
         backgroundStreams.values.forEach { it.cancel() }
         backgroundStreams.clear()
-        // 只清 harness 会话的 running 标记：本机会话的还在跑（settleAllGenerations
-        // 会自己 markRunning(convId,false)），这里无差别清空会让抽屉显示错误。
-        val harnessRunning = backgroundStreams.keys
-        _runningConvIds.value = _runningConvIds.value
-            .filterNot { it in harnessRunning || com.cjhsy.linkzone.core.host.HostRef.of(it)?.isServer == true }
-            .toSet()
+        runtime.releaseSource(RuntimeSource.HARNESS_BACKGROUND)
+        runtime.releaseSource(RuntimeSource.HARNESS_FOREGROUND)
+        runtime.releaseSource(PendingSource.HARNESS)
     }
 
 
@@ -1693,7 +1734,7 @@ class ChatViewModel(
                             }
 
                             com.cjhsy.linkzone.data.remote.HarnessEventKind.APPROVAL_ASKED -> {
-                                setPending(convId, true)
+                                setPending(convId, true, PendingSource.HARNESS)
                                 // 审批卡挂在界面上，不进历史。带上 approvalId 供回传。
                                 _state.value = _state.value.copy(
                                     toolApproval = ToolApprovalRequest(
@@ -1706,7 +1747,7 @@ class ChatViewModel(
                             }
 
                             com.cjhsy.linkzone.data.remote.HarnessEventKind.APPROVAL_DECIDED -> {
-                                setPending(convId, false)
+                                setPending(convId, false, PendingSource.HARNESS)
                                 _state.value = _state.value.copy(toolApproval = null)
                             }
 
@@ -1717,7 +1758,7 @@ class ChatViewModel(
                                     e.kind == com.cjhsy.linkzone.data.remote.HarnessEventKind.TURN_INTERRUPTED
                                 ) {
                                     // 本轮结束：清空累积器，移除临时流式气泡
-                                    markRunning(convId, false)
+                                    markRunning(convId, false, RuntimeSource.HARNESS_FOREGROUND)
                                     streamText = StringBuilder()
                                     streamReasoning = StringBuilder()
                                     streamTools = mutableListOf()
@@ -1996,8 +2037,9 @@ class ChatViewModel(
             // 清掉这个 id 的活动标记与它的后台流。
             // 不能用 stopBackgroundStreams()：那会停掉其他会话的流并清空
             // 全部 running 标记（别的会话可能还在跑）。
-            markRunning(convId, false)
-            setPending(convId, false)
+            // 删除会话：释放它的全部运行态持有者（不能只按某个来源释放，
+            // 否则别的来源残留会让已删会话仍出现在「运行中」里）
+            runtime.releaseConv(convId)
             backgroundStreams.remove(convId)?.cancel()
             if (wasCurrent) {
                 // 优先切到同通道里剩下的会话；一个都没有就开一个空的。
@@ -2361,7 +2403,7 @@ class ChatViewModel(
             // distinctBy 保留先出现者——优先采用服务端正式版（含远端 URL）
             val merged = (fetched + _state.value.messages)
                 .distinctBy { cleanId(it.id) }
-                .sortedBy { it.timestamp }
+                .sortedWith(MESSAGE_ORDER)
             _state.value = _state.value.copy(messages = merged)
 
             // 正在看该会话：补拉回来的回复视为已读，清掉红点
@@ -2410,7 +2452,7 @@ class ChatViewModel(
                 if (resp.items.isEmpty() && !resp.hasMore) cloudStore.clearMessages(convId)
                 _state.value = _state.value.copy(
                     loading = false,
-                    messages = resp.items.sortedBy { it.timestamp },
+                    messages = resp.items.sortedWith(MESSAGE_ORDER),
                     hasMore = resp.hasMore
                 )
             }.onFailure {
@@ -2427,7 +2469,7 @@ class ChatViewModel(
     fun loadMore() {
         val s = _state.value
         if (!s.ready || !s.hasMore || s.loading) return
-        val oldest = s.messages.firstOrNull()?.timestamp ?: return
+        val oldest = s.messages.firstOrNull() ?: return
         _state.value = s.copy(loading = true)
         viewModelScope.launch {
             if (isLocalConvId(s.currentConvId)) {
@@ -2436,11 +2478,11 @@ class ChatViewModel(
                     _state.value = _state.value.copy(loading = false)
                     return@launch
                 }
-                val merged = (items + _state.value.messages).sortedBy { it.timestamp }
+                val merged = (items + _state.value.messages).sortedWith(MESSAGE_ORDER)
                 _state.value = _state.value.copy(messages = merged, hasMore = hasMore, loading = false)
                 return@launch
             }
-            val result = chatRepository.loadHistory(s.currentConvId, before = oldest)
+            val result = chatRepository.loadHistory(s.currentConvId, before = oldest.timestamp)
             if (_state.value.currentConvId != s.currentConvId) {
                 // 用户已切走，恢复 loading 防止下次进不来
                 _state.value = _state.value.copy(loading = false)
@@ -2451,11 +2493,11 @@ class ChatViewModel(
                 cloudStore.insertMessages(resp.items)
                 val merged = (resp.items + _state.value.messages)
                     .distinctBy { cleanId(it.id) }
-                    .sortedBy { it.timestamp }
+                    .sortedWith(MESSAGE_ORDER)
                 _state.value = _state.value.copy(messages = merged, hasMore = resp.hasMore, loading = false)
             }.onFailure {
                 // 离线回退：缓存里还有更早的就继续读缓存（QQ 式本地为主）
-                val (items, hasMore) = cloudStore.loadMessagesPage(s.currentConvId, before = oldest)
+                val (items, hasMore) = cloudStore.loadMessagesPage(s.currentConvId, before = oldest.timestamp)
                 if (_state.value.currentConvId != s.currentConvId) {
                     _state.value = _state.value.copy(loading = false)
                     return@launch
@@ -2465,7 +2507,7 @@ class ChatViewModel(
                 } else {
                     val merged = (items + _state.value.messages)
                         .distinctBy { cleanId(it.id) }
-                        .sortedBy { it.timestamp }
+                        .sortedWith(MESSAGE_ORDER)
                     _state.value = _state.value.copy(
                         messages = merged, hasMore = hasMore, loading = false, error = null
                     )
@@ -3586,6 +3628,12 @@ class ChatViewModel(
             .takeIf { _state.value.currentConvId == convId }
             ?.firstOrNull { it.id == botMsgId }
             ?: snapshot
+        // 中止原因：引擎给的是 provider/网关原始英文，落库前必须过一遍翻译。
+        // 旧实现把原文直接写进 sys.abort（"stream timeout: no data received…"），
+        // 用户看到的是一段内部日志。翻译放在这里而不是事件处理处：
+        // 步数超限这类中文 notice 会被 translator 原样放过，两种来源不必分开处理。
+        val abortText = abortNotice?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { it.toUserMessage(it) }.getOrDefault(it) }
         val trimmed = text.trim()
         // 剥离正文中的 <think> 标签（部分模型把思考过程写进正文而非 reasoning 通道）
         val (thinkFromText, cleanText) = extractThinkTags(trimmed)
@@ -3604,7 +3652,7 @@ class ChatViewModel(
         // 有中止原因时必须保留气泡：否则「跑到步数上限但一句正文都没写」
         // 这种情况会把整条消息删掉，连「已终止：工具调用步数超过 32」都看不到——
         // 这正是用户看到「突然停了、什么都没有」的最坏情况。
-        val keepForAbort = !abortNotice.isNullOrBlank()
+        val keepForAbort = !abortText.isNullOrBlank()
         if (finalText.isEmpty() && imageUrls.isEmpty() && toolSegs.isEmpty() &&
             !keepThinkingOnly && !keepForAbort
         ) {
@@ -3640,7 +3688,7 @@ class ChatViewModel(
             }
             // 中止原因（步数超限等）：渲染为「已终止：<原因>」，与用户中断区分开。
             // 两者可以同时存在——用户中断后引擎也会带 interrupted 标记。
-            abortNotice?.takeIf { it.isNotBlank() }?.let { reason ->
+            abortText?.let { reason ->
                 add(Segments.abort(reason))
             }
             // 执行摘要（用时 · 步数）：始终追加。
@@ -4877,7 +4925,7 @@ class ChatViewModel(
                 confirmJobs.remove(clean)?.cancel()
                 _state.value = s.copy(
                     messages = s.messages.map { if (it.id == existingLocal.id) msg else it }
-                        .sortedBy { it.timestamp },
+                        .sortedWith(MESSAGE_ORDER),
                     sending = false,
                     error = null
                 )
@@ -4886,7 +4934,7 @@ class ChatViewModel(
             if (s.messages.any { it.id == msg.id }) return
         }
         _state.value = s.copy(
-            messages = (s.messages + msg).sortedBy { it.timestamp },
+            messages = (s.messages + msg).sortedWith(MESSAGE_ORDER),
             sending = false,
             error = null
         )
