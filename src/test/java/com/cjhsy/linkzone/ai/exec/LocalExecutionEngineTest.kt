@@ -501,13 +501,19 @@ class LocalExecutionEngineTest {
     }
 
     /**
-     * 参数没有变化时不能重复上报。
+     * 空 delta 不能产生额外上报。
      *
-     * 节流已限制到 40ms 一帧，但工具参数生成期正文完全不动，
-     * 每帧都发同一份快照会让 UI 每 40ms 重建一次气泡——长参数时明显掉帧。
+     * # 为什么期望是 2 而不是 1
+     *
+     * 真实序列是：`ToolCallStart`（参数为空）→ `"{}"`（长度 0→2）。
+     * 这是**两次真实变化**，都该上报。随后 5 个空 delta 一次都不该上报——
+     * 如果没去重，总数会变成 7，界面上就是参数「卡住却每 40ms 抖一下」。
+     *
+     * 这条防的正是「把空 delta 当成变化」：参数生成后期常有一大段
+     * 空的 `ToolCallDelta`（provider 在做别的收尾），不去重会让气泡空转。
      */
     @Test
-    fun `tool card is not re-emitted when arguments did not change`() = runBlocking {
+    fun `empty tool deltas do not cause extra emissions`() = runBlocking {
         // 首块有效，随后 5 个空 delta（参数不再变化）
         val host = ToolStreamingHost(listOf("{}", "", "", "", "", ""))
 
@@ -517,9 +523,10 @@ class LocalExecutionEngineTest {
                 event.calls.any { it.status == "streaming" }
             ) streamingEvents++
         }
+        // 2 次真实变化（空 → "{}"）；若有 7 次，说明空 delta 被当真了
         assertEquals(
-            "参数不变时只应上报 1 次（签名去重），实际 $streamingEvents 次",
-            1, streamingEvents,
+            "空 delta 不应产生额外上报（期望 2 次真实变化，实际 $streamingEvents 次）",
+            2, streamingEvents,
         )
     }
 
