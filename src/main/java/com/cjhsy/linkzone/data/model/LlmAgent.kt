@@ -28,7 +28,12 @@ data class LlmAgent(
     val reasoningLevel: ReasoningLevel = ReasoningLevel.AUTO,
     /** 上下文消息条数上限，超出后阶梯式截断；0 = 不按条数限制（仍有字符预算兜底） */
     val contextMessageLimit: Int = 0,
-    /** 单轮回复内工具调用步数上限；0 表示使用默认值（32） */
+    /**
+     * 单轮回复内工具调用步数上限；0 表示使用默认值（ChatViewModel.MAX_TOOL_STEPS = 32）。
+     *
+     * 达到上限时本轮会中止，并在气泡尾部显示「已终止：工具调用步数超过 N」——
+     * 之前这个 notice 被静默丢弃，用户只看到「突然停了、什么提示都没有」。
+     */
     val maxToolSteps: Int = 0,
     /**
      * 启用 `subagent` 工具：把「读很多文件才答得上」的任务委派给子代理，

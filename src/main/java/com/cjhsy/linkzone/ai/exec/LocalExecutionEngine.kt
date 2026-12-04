@@ -78,7 +78,9 @@ class LocalExecutionEngine {
         try {
             while (true) {
                 if (++steps > spec.maxToolSteps) {
-                    notice = "工具调用步数超过 ${spec.maxToolSteps}，已中止"
+                    // 不含「已中止」：这条会被调用方渲染成「已终止：<reason>」，
+                    // 自己再带一个「已中止」会变成「已终止：…，已中止」。
+                    notice = "工具调用步数超过 ${spec.maxToolSteps}"
                     break
                 }
                 val stepStartedAt = host.now()

@@ -3179,6 +3179,12 @@ class ChatViewModel(
         val generatedImageUrls = mutableListOf<String>()
         val sourceMap = LinkedHashMap<String, String>()
         var thinkingMs = 0L
+        // 中止原因：由 Finished(notice) 或引擎返回值填充。
+        // 之前完全没有接住它（sink 的 else -> Unit 把事件吞了），
+        // 于是「步数超限」这类中止在界面上表现为「突然停了、无任何提示」。
+        var abortNotice: String? = null
+        // 本轮步数（模型调用次数），由引擎返回值填充，用于气泡脚注「用时 · 步数」
+        var turnSteps = 0
 
         val host = com.cjhsy.linkzone.ai.exec.ViewModelExecutionHost(
             streamFn = { messages, toolList ->
@@ -3256,6 +3262,10 @@ class ChatViewModel(
                         // 「stream timeout: no data received within 2m0s」这种内部文案。
                         _state.value = _state.value.copy(error = event.message.toUserMessage(ErrorMessages.CHAT_GENERATE))
                     }
+                    is com.cjhsy.linkzone.ai.exec.ExecutionEvent.Finished -> {
+                        // 有 notice 才记。null 是正常完成，不该在气泡尾部留痕。
+                        event.notice?.takeIf { it.isNotBlank() }?.let { abortNotice = it }
+                    }
                     else -> Unit
                 }
             }
@@ -3265,6 +3275,12 @@ class ChatViewModel(
             latestText = result.text
             latestThinking = result.thinking
             thinkingMs = result.thinkingMs
+            // 返回值是权威来源：事件可能因节流漏掉，这里再兜一次。
+            // 不覆盖已有值，避免某个非 null 的 notice 被后到的 null 冲掉。
+            if (abortNotice.isNullOrBlank()) {
+                result.notice?.takeIf { it.isNotBlank() }?.let { abortNotice = it }
+            }
+            turnSteps = result.steps
             sourceMap.clear()
             result.sources.forEach { sourceMap[it.url] = it.title }
             generatedImageUrls.clear()
@@ -3295,7 +3311,11 @@ class ChatViewModel(
                         latestText, latestThinking, generatedImageUrls, executedToolParts,
                         thinkingMs = thinkingMs,
                         sources = sourceMap.map { (url, title) -> ChatSource(title = title, url = url) },
-                        interrupted = wasInterrupted
+                        interrupted = wasInterrupted,
+                        abortNotice = abortNotice,
+                        turnSteps = turnSteps,
+                        turnDurationMs = (System.currentTimeMillis() -
+                            (_state.value.generatingStartedAt.takeIf { it > 0 } ?: System.currentTimeMillis())),
                     )
                 }
                 // 完成提醒：用户可能在锁屏等待，这是唯一能告知结束的方式。
@@ -3350,7 +3370,20 @@ class ChatViewModel(
         /** 联网搜索来源：落库为 sources 段，AI 回复下方显示来源摘要 */
         sources: List<ChatSource> = emptyList(),
         /** 本轮被用户主动中断：气泡尾部追加 sys.stop 段，保留正文并允许续写 */
-        interrupted: Boolean = false
+        interrupted: Boolean = false,
+        /**
+         * 引擎上报的中止原因（步数超限 / 生成失败等）。
+         *
+         * 非空时在气泡尾部追加 sys.abort 段。这原本是被丢掉的：
+         * `Finished(notice)` 落在 sink 的 `else -> Unit` 里，主流程也从不读
+         * `result.notice`，于是「跑到一半停下」在界面上完全没有痕迹——
+         * 用户只能截图问「为什么停了」。
+         */
+        abortNotice: String? = null,
+        /** 本轮工具循环步数（模型调用次数）；0 = 未记录，不显示脚注 */
+        turnSteps: Int = 0,
+        /** 本轮总耗时（毫秒），用于脚注「用时」 */
+        turnDurationMs: Long = 0L,
     ) {
         // 切换会话后占位气泡已不在当前消息流：用切换前保存的快照兜底，
         // 保证旧会话的回复照常落库，也不会写进新会话
@@ -3374,7 +3407,13 @@ class ChatViewModel(
         // 用户中断时即使正文还没开始（只有思考过程），也保留气泡：思考内容可回看，
         // 且下方需要出现「继续生成」按钮；无思考无正文（刚发就停）才移除占位
         val keepThinkingOnly = interrupted && finalThinking.isNotBlank()
-        if (finalText.isEmpty() && imageUrls.isEmpty() && toolSegs.isEmpty() && !keepThinkingOnly) {
+        // 有中止原因时必须保留气泡：否则「跑到步数上限但一句正文都没写」
+        // 这种情况会把整条消息删掉，连「已终止：工具调用步数超过 32」都看不到——
+        // 这正是用户看到「突然停了、什么都没有」的最坏情况。
+        val keepForAbort = !abortNotice.isNullOrBlank()
+        if (finalText.isEmpty() && imageUrls.isEmpty() && toolSegs.isEmpty() &&
+            !keepThinkingOnly && !keepForAbort
+        ) {
             if (_state.value.currentConvId == convId) {
                 _state.value = _state.value.copy(
                     messages = _state.value.messages.filterNot { it.id == botMsgId }
@@ -3404,6 +3443,17 @@ class ChatViewModel(
                         data = mapOf("reason" to JsonPrimitive("user"))
                     )
                 )
+            }
+            // 中止原因（步数超限等）：渲染为「已终止：<原因>」，与用户中断区分开。
+            // 两者可以同时存在——用户中断后引擎也会带 interrupted 标记。
+            abortNotice?.takeIf { it.isNotBlank() }?.let { reason ->
+                add(Segments.abort(reason))
+            }
+            // 执行摘要（用时 · 步数）：始终追加。
+            // 不只在"异常"时加——正常答完也需要，否则无法区分
+            // 「模型认为做完了」和「撞步数上限被掐断」。
+            if (turnSteps > 0) {
+                add(Segments.turnMeta(steps = turnSteps, durationMs = turnDurationMs))
             }
         }
         if (_state.value.currentConvId == convId) {

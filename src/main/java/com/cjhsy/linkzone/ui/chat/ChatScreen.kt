@@ -568,7 +568,13 @@ fun ChatScreen(
                         )
                     }
                 } else null,
-                todoBar = if (state.todos.isNotEmpty()) {
+                // 待办条：全部完成且已停止生成时收起。
+                // 否则任务做完了还挂在输入框上方，用户看不出「这一轮结束了没有」。
+                // dsh-go 的 TodoDockSummary.of(items, running: running) 就是把
+                // 「是否在跑」当参数传进来决定展示方式的。
+                todoBar = if (state.todos.isNotEmpty() &&
+                    (state.generating || state.todos.any { !it.isDone })
+                ) {
                     { TodoProgressBar(todos = state.todos) }
                 } else null,
                 activityBar = if (state.generating) {

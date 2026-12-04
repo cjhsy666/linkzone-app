@@ -259,6 +259,8 @@ data class MessageSegment(
             // 用户中断生成标记：仅驱动「继续生成」按钮，不参与展示文本摘要
             "sys.stop" -> ""
             "sys.abort" -> "[已终止]"
+            // 执行摘要（步数/用时）：由气泡操作行渲染，不进文本摘要
+            "sys.turn" -> ""
             "sys.listen_stop" -> "[已停止]"
             "sys.emotion" -> {
                 val emoji = get("emoji")
@@ -383,9 +385,30 @@ object Segments {
     fun tool(callId: String, name: String, input: String, output: String, ok: Boolean = true) =
         seg("tool", "call_id" to callId, "name" to name, "input" to input, "output" to output, "ok" to ok)
 
+    /**
+     * 本轮执行摘要（仅本地智能体会话持久化）：步数与用时。
+     *
+     * 为什么值得单独存一段：dsh-go 在每轮结束都显示「用时 · 步数」。
+     * 我们之前完全没有——用户看到的只是「突然停了」，要判断这一轮
+     * 是正常答完还是撞了步数上限，只能去翻服务端日志数 [route] 行。
+     *
+     * @param steps 工具循环轮次（模型调用次数）
+     * @param durationMs 本轮总耗时（毫秒）
+     */
+    fun turnMeta(steps: Int, durationMs: Long) =
+        seg("sys.turn", "steps" to steps, "ms" to durationMs)
+
+    /**
+     * 中止原因段：渲染为「已终止：<reason>」。
+     *
+     * 与 [turnMeta] 分工：turnMeta 记录「跑了多久几步」（每轮都有），
+     * 这个只在**非正常结束**时出现（步数超限等）。
+     * 两者语义不同，不能合并——否则正常答完的消息也会挂一个「已终止」。
+     */
+    fun abort(reason: String) = seg("sys.abort", "reason" to reason)
+
     fun mention(userId: String, name: String = "", platform: String = ""): MessageSegment =
         seg("mention", "user_id" to userId, "name" to name, "platform" to platform)
-
     fun mentionByLinkzoneId(linkzoneId: String, name: String = ""): MessageSegment =
         seg("mention", "linkzone_id" to linkzoneId, "name" to name)
 

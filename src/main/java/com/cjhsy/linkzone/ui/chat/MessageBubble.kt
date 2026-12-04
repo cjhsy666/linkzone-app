@@ -113,6 +113,8 @@ private val BARE_MEDIA_TYPES = setOf("image", "flash", "animation", "video", "vo
 private val DOCUMENT_FRIENDLY_TYPES = setOf(
     "text", "markdown", "image", "flash", "animation", "video", "voice", "link",
     "reply", "mention", "mention_all", "sys.abort", "sys.listen_stop", "sys.emotion",
+    // 执行摘要（用时/步数）：属于回答的脚注，必须跟随正文留在文档流里
+    "sys.turn",
     "music", "audio",
     // 联网搜索来源摘要：属于回答内容，必须留在文档流里
     "sources",

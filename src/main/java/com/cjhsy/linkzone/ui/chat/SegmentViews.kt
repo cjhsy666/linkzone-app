@@ -284,6 +284,23 @@ private fun SegmentView(
             style = MaterialTheme.typography.bodySmall, color = muted
         )
 
+        // 本轮执行摘要：让「跑了几步、用了多久」一眼可见。
+        // 没有它的话，判断这一轮是正常答完还是撞了步数上限只能翻日志。
+        "sys.turn" -> {
+            val steps = seg.getInt("steps")
+            val ms = seg.getInt("ms")
+            val metaParts = buildList {
+                if (ms > 0) add(formatTurnDuration(ms))
+                if (steps > 0) add("$steps 步")
+            }
+            if (metaParts.isNotEmpty()) {
+                Text(
+                    metaParts.joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = muted
+                )
+            }
+        }
+
         else -> Text(
             seg.display, style = MaterialTheme.typography.bodyMedium, color = onSurface
         )
@@ -1069,4 +1086,15 @@ private fun rpsEmoji(value: Long): String = when (value) {
 
 private fun rpsLabel(value: Long): String = when (value) {
     1L -> "石头"; 2L -> "剪刀"; else -> "布"
+}
+
+/**
+ * 把毫秒格式化成「12 秒」「1 分 05 秒」「2 分 30 秒」。
+ *
+ * 超过一分钟才显示分钟：短回合写「0 分 12 秒」既啰嗦又占宽度。
+ */
+private fun formatTurnDuration(ms: Long): String {
+    val totalSec = (ms / 1000).toInt()
+    return if (totalSec < 60) "$totalSec 秒"
+    else "%d 分 %02d 秒".format(totalSec / 60, totalSec % 60)
 }

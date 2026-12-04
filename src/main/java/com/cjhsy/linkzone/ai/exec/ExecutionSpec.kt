@@ -33,8 +33,14 @@ data class ExecutionSpec(
     val messages: List<UIMessage>,
     /** 本轮可用的工具 */
     val tools: List<Tool> = emptyList(),
-    /** 工具循环步数上限 */
-    val maxToolSteps: Int = 40,
+    /**
+     * 工具循环步数上限。
+     *
+     * 与 ChatViewModel 的 `MAX_TOOL_STEPS` 保持一致（32）。
+     * 这里曾经是 40，而 ChatViewModel 传 32、LlmAgent 的注释又写「默认 32」，
+     * 三处不一致——排查「跑到一半停了」时得先猜到底是哪个值生效。
+     */
+    val maxToolSteps: Int = 32,
     /** 正文/思考的 UI 刷新节流阈值（毫秒） */
     val throttleMs: Long = 40L,
     /**
