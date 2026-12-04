@@ -147,7 +147,18 @@ class LocalChatStore(
                     createdAt = conv.createdAt,
                 )
                 dao.upsertConversation(entity)
-                dao.insertMessages(conv.messages.map { it.copy(convId = conv.id).toEntity() })
+                // 必须走 seq 分配，不能直接 `toEntity()`：直接写库时 seq 恒为 0，
+                // 同一毫秒的多条消息会退化成 id（随机 UUID）字典序——
+                // 导入的对话里「回答」会排到「提问」前面。
+                //
+                // 导入的 messages 已是时间正序（来源保证），按数组顺序分配
+                // 1..n 即还原真实先后，比任何排序推断都准。
+                var importSeq = 0L
+                dao.insertMessages(
+                    conv.messages.map { m ->
+                        m.copy(convId = conv.id, seq = ++importSeq).toEntity()
+                    }
+                )
                 imported += entity.toConvItem()
             }
         }
