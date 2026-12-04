@@ -133,9 +133,12 @@ class ContextBudgetTest {
 
     @Test
     fun `预算换算按保守系数折算且不低于下限`() {
-        // 128k 窗口 - 输出预留后乘 0.85，再按 2.5 字符/token 折算
-        assertEquals("1000 token → 2500 字符", 2_500, charBudgetFor(1_000))
-        // 极小预算也要留出可用空间，不能是 0 或负数
+        // 折算系数：2.5 字符/token（不是英文惯用的 4，否则预算虚高近一倍）
+        assertEquals("10000 token → 25000 字符", 25_000, charBudgetFor(10_000))
+        assertEquals("20000 token → 50000 字符", 50_000, charBudgetFor(20_000))
+        // 下限：函数里有 coerceAtLeast(4000)，所以 1000 token 的 2500 会被抬到 4000。
+        // 这条断言同时也是「改下限」的哨兵——下限变了这里会失败。
+        assertEquals("小预算抬到 4000 下限", 4_000, charBudgetFor(1_000))
         assertTrue("极小预算要有下限", charBudgetFor(0) >= 4_000)
         assertTrue("负数预算要有下限", charBudgetFor(-100) >= 4_000)
     }
