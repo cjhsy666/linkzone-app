@@ -81,7 +81,7 @@ class LocalExecutionEngineTest {
                 if (script.throwsAfterText) {
                     throw java.io.IOException("connection reset")
                 }
-                emit(StreamChunk.Finish(reason = "stop"))
+                emit(StreamChunk.Finish(finishReason = "stop"))
             }
         }
 
