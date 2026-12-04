@@ -394,9 +394,44 @@ object Segments {
      *
      * @param steps 工具循环轮次（模型调用次数）
      * @param durationMs 本轮总耗时（毫秒）
+     * @param spans 逐步明细；空则不写。depth 展开后可看到每一步各花了多久
      */
-    fun turnMeta(steps: Int, durationMs: Long) =
-        seg("sys.turn", "steps" to steps, "ms" to durationMs)
+    fun turnMeta(
+        steps: Int,
+        durationMs: Long,
+        spans: List<com.cjhsy.linkzone.ai.exec.StepSpan> = emptyList(),
+    ): MessageSegment {
+        val map = linkedMapOf<String, JsonElement>()
+        if (steps != 0) map["steps"] = JsonPrimitive(steps)
+        if (durationMs != 0L) map["ms"] = JsonPrimitive(durationMs)
+        if (spans.isNotEmpty()) {
+            map["spans"] = JsonArray(
+                spans.map { s ->
+                    buildJsonObject {
+                        put("step", JsonPrimitive(s.step))
+                        put("ms", JsonPrimitive(s.durationMs))
+                        if (s.promptTokens != 0L) put("pt", JsonPrimitive(s.promptTokens))
+                        if (s.completionTokens != 0L) put("ct", JsonPrimitive(s.completionTokens))
+                        if (s.toolCalls != 0) put("tools", JsonPrimitive(s.toolCalls))
+                    }
+                }
+            )
+        }
+        return MessageSegment("sys.turn", map)
+    }
+
+    /**
+     * 上下文压缩提示段：渲染为「已压缩 N 条早期消息」。
+     *
+     * 之前压缩是完全静默的：用户只会在「AI 忘了前面说的事」时才发现，
+     * 而那时已经是结果，不是原因。这一段让「压缩发生过、压了多少、
+     * 摘要是什么」都能在气泡上看到。
+     *
+     * @param count 被折叠进摘要的消息条数
+     * @param summary 摘要正文（可展开）；空表示降级为纯截断
+     */
+    fun compact(count: Int, summary: String = ""): MessageSegment =
+        seg("sys.compact", "count" to count, "summary" to summary)
 
     /**
      * 中止原因段：渲染为「已终止：<reason>」。
@@ -406,6 +441,21 @@ object Segments {
      * 两者语义不同，不能合并——否则正常答完的消息也会挂一个「已终止」。
      */
     fun abort(reason: String) = seg("sys.abort", "reason" to reason)
+
+    /**
+     * 「正在生成」标记段：只存在于占位气泡落库的那一版。
+     *
+     * # 为什么要在库里留痕
+     *
+     * 生成过程中没有任何持久状态，进程被杀后「这轮没跑完」这件事彻底消失，
+     * 用户下次打开只看到自己的提问、没有回答，也没有任何解释。
+     *
+     * 占位气泡一落库就打上这个段；正常收尾时最终内容覆盖它。
+     * 若进程死在生成中，这一行会留在库里，由
+     * [com.cjhsy.linkzone.data.repository.LocalChatStore.settleStalePending]
+     * 在下次启动时改写成「已中断」。
+     */
+    fun pending() = MessageSegment("sys.pending")
 
     fun mention(userId: String, name: String = "", platform: String = ""): MessageSegment =
         seg("mention", "user_id" to userId, "name" to name, "platform" to platform)

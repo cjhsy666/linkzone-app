@@ -252,6 +252,49 @@ class LocalChatStore(
 
     suspend fun setRecalled(id: String) = dao.setRecalled(id)
 
+    /**
+     * 清扫上次进程死亡留下的「生成中」标记。
+     *
+     * # 为什么需要
+     *
+     * 生成状态只存在内存（`generationJobs` / `ConvRuntimeRegistry`）。进程被系统
+     * 杀掉后，「A 会话这一轮没跑完」这件事在库里没有任何痕迹：用户下次打开
+     * 只看到自己的提问、下面空着，或者一条带着 `sys.pending` 的半截气泡。
+     *
+     * 做法：占位气泡落库时带 `sys.pending` 段（见 `Segments.pending()`）。
+     * 启动时把所有仍带该段的消息改写成「已中断」，并去掉标记——
+     * 正常收尾的消息最终内容覆盖了占位，不会带这个段，所以不受影响。
+     *
+     * 幂等：改写后段已移除，重复调用不会再改。
+     *
+     * @return 被改写的消息条数（调用方用于日志）
+     */
+    suspend fun settleStalePending(): Int {
+        var fixed = 0
+        val convIds = dao.loadConversationIdsWithPending()
+        for (convId in convIds) {
+            val rows = dao.loadMessagesWithPending(convId)
+            if (rows.isEmpty()) continue
+            db.withTransaction {
+                rows.forEach { row ->
+                    val segs = row.toMessageItem().segments.orEmpty()
+                    if (segs.none { it.type == "sys.pending" }) return@forEach
+                    // 去掉 pending，追加「已中断」。保留已有正文/思考/工具段：
+                    // 半截回答对用户仍有价值（能接着看、能点继续生成）。
+                    val cleaned = segs.filter { it.type != "sys.pending" } + MessageSegment(
+                        type = "sys.abort",
+                        data = mapOf(
+                            "reason" to kotlinx.serialization.json.JsonPrimitive("应用被关闭，本轮生成已中断")
+                        )
+                    )
+                    dao.updateMessageContent(row.id, cleaned.encodeJson(), row.content)
+                    fixed++
+                }
+            }
+        }
+        return fixed
+    }
+
     // ============ 映射 ============
 
     private fun LocalConversationEntity.toConvItem() = ConvItem(

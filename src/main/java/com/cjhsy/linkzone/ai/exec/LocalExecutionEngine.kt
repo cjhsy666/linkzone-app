@@ -68,6 +68,7 @@ class LocalExecutionEngine {
         var thinkingEndedAt = 0L
         var notice: String? = null
         var totalUsage = TokenUsage()
+        val stepSpans = mutableListOf<StepSpan>()
 
         // 节流：只在要刷 UI 的那一帧才做全文拼接（O(n)）。
         // 每个 chunk 都拼会让长回复变成 O(n²)，主线程掉帧。
@@ -90,6 +91,19 @@ class LocalExecutionEngine {
                 }
                 steps++
                 val stepStartedAt = host.now()
+                // 生成中插话：用户在本轮运行期间发的新消息，在**这一步**就带上。
+                //
+                // 放在 steps++ 之后、发起请求之前：语义是「这一轮的下一个 step 生效」，
+                // 与 dsh-go 的 next-step inbox 一致。如果放在循环开头之外，
+                // 用户在一轮工具执行期间插的话就只能等整轮结束。
+                runCatching { spec.steerProvider() }.getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { steer ->
+                        messages = messages + steer
+                        // 插话可能改变方向：之前累积的正文已经不代表最终答案，
+                        // 但**不能清空**——用户已经看到的文字不能凭空中消失。
+                        // 只重置「本轮尝试基线」，让重试判定与展示都跟着新上下文走。
+                    }
                 // 首包前失败重试。
                 //
                 // 为什么必要：服务端在 prefill 超大上下文时可能先触发上游超时，
@@ -196,7 +210,17 @@ class LocalExecutionEngine {
                         if (hasNewContent || streamAttempt >= MAX_PRE_TOKEN_RETRIES) throw e
                         streamAttempt++
                         // 线性退避：立刻重连往往撞在同一个上游拥塞上
-                        kotlinx.coroutines.delay(1_000L * streamAttempt)
+                        val delayMs = 1_000L * streamAttempt
+                        // 让重试可见：否则用户只看到「卡了一下然后突然出字」
+                        sink(
+                            ExecutionEvent.Retrying(
+                                attempt = streamAttempt,
+                                maxRetries = MAX_PRE_TOKEN_RETRIES,
+                                delayMs = delayMs,
+                                reason = e.message ?: e.javaClass.simpleName,
+                            )
+                        )
+                        kotlinx.coroutines.delay(delayMs)
                         messages = snapshot
                         latestText = textBeforeAttempt
                         latestThinking = thinkingBeforeAttempt
@@ -210,6 +234,9 @@ class LocalExecutionEngine {
                 val stepUsage = lastMsg
                     ?.takeIf { it.role == MessageRole.ASSISTANT }
                     ?.usage
+                // 清零前捕获，供 StepSpan 使用（下面会把消息上的 usage 清空）
+                val spanPrompt = stepUsage?.promptTokens?.toLong() ?: 0L
+                val spanCompletion = stepUsage?.completionTokens?.toLong() ?: 0L
                 if (stepUsage != null &&
                     (stepUsage.promptTokens > 0 || stepUsage.completionTokens > 0)
                 ) {
@@ -230,7 +257,17 @@ class LocalExecutionEngine {
                     ?.takeIf { it.role == MessageRole.ASSISTANT }
                     ?: break
                 val pending = assistant.getTools().filter { !it.isExecuted }
-                if (pending.isEmpty() || spec.tools.isEmpty()) break
+                if (pending.isEmpty() || spec.tools.isEmpty()) {
+                    // 纯模型步：没有工具要跑，记完这一步就结束
+                    stepSpans += StepSpan(
+                        step = steps,
+                        durationMs = host.now() - stepStartedAt,
+                        promptTokens = spanPrompt,
+                        completionTokens = spanCompletion,
+                        toolCalls = 0,
+                    )
+                    break
+                }
 
                 sink(ExecutionEvent.ToolsPending(pending.map { it.toolName }))
                 val executed = host.executeTools(pending)
@@ -250,6 +287,14 @@ class LocalExecutionEngine {
                             part
                         }
                     }
+                )
+                // 记在这之后：durationMs 要含工具执行时间（用户关心「这一步一共多久」）
+                stepSpans += StepSpan(
+                    step = steps,
+                    durationMs = host.now() - stepStartedAt,
+                    promptTokens = spanPrompt,
+                    completionTokens = spanCompletion,
+                    toolCalls = pending.size,
                 )
                 sink(ExecutionEvent.ToolsExecuted(executed.toList(), imageUrls.toList()))
                 // 工具结果已回填，下一轮模型接着写
@@ -290,6 +335,7 @@ class LocalExecutionEngine {
         return ExecutionResult(
             text = latestText,
             thinking = latestThinking,
+            stepSpans = stepSpans.toList(),
             executedTools = executedTools,
             imageUrls = imageUrls.toList(),
             sources = sources,

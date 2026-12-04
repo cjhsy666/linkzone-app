@@ -301,6 +301,47 @@ private fun SegmentView(
             }
         }
 
+        /**
+         * 上下文压缩提示：让「AI 为什么忘了前面的事」有据可查。
+         *
+         * 展开显示摘要正文——用户能核对该保留的事实有没有被压掉，
+         * 而不是只能笼统怀疑「它失忆了」。
+         */
+        "sys.compact" -> {
+            val count = seg.getInt("count")
+            val summary = seg.get("summary")
+            var expanded by remember(seg) { mutableStateOf(false) }
+            Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable(
+                        enabled = summary.isNotBlank(),
+                        onClick = { expanded = !expanded },
+                    ),
+                ) {
+                    Text(
+                        if (count > 0) "已压缩 $count 条早期消息" else "已压缩早期消息",
+                        style = MaterialTheme.typography.bodySmall, color = muted
+                    )
+                    if (summary.isNotBlank()) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (expanded) "收起" else "查看摘要",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                if (expanded && summary.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        summary,
+                        style = MaterialTheme.typography.bodySmall, color = muted
+                    )
+                }
+            }
+        }
+
         else -> Text(
             seg.display, style = MaterialTheme.typography.bodyMedium, color = onSurface
         )

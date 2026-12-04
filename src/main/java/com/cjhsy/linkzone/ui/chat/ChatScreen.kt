@@ -2345,15 +2345,21 @@ internal fun ChatInputBar(
 
                 // 最右按钮（微信式）：无内容→麦克风切语音；有内容→发送↑；生成中→■停止；
                 // 语音模式下变为键盘图标切回文字输入
-                val canSend = (input.isNotBlank() || pendingAttachments.isNotEmpty()) && !sending && enabled && !generating
+                //
+                // 生成中若有内容，按钮变回「发送」：此时发送 = 插话（steering），
+                // 引擎会在下一步把这句话带上。没有它，「说一半发现方向错了」只能
+                // 先停止再重发，前面跑完的工具全白费。
+                val canSend = (input.isNotBlank() || pendingAttachments.isNotEmpty()) && !sending
+                val sendingNow = generating && canSend
+                val showStop = generating && !canSend
                 val sendBg by animateColorAsState(
-                    targetValue = if (canSend || generating) MaterialTheme.colorScheme.primary
+                    targetValue = if (canSend || showStop) MaterialTheme.colorScheme.primary
                     else Color.Transparent,
                     animationSpec = tween(180),
                     label = "sendBg"
                 )
                 val sendTint by animateColorAsState(
-                    targetValue = if (canSend || generating) Color.White
+                    targetValue = if (canSend || showStop) Color.White
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                     animationSpec = tween(180),
                     label = "sendTint"
@@ -2366,7 +2372,7 @@ internal fun ChatInputBar(
                         .background(sendBg)
                         .clickable(enabled = !sending) {
                             when {
-                                generating -> onStopGenerate()
+                                showStop -> onStopGenerate()
                                 canSend -> doSend()
                                 else -> voiceMode = !voiceMode
                             }
@@ -2375,7 +2381,7 @@ internal fun ChatInputBar(
                 ) {
                     // 麦克风/↑/■ 状态切换：缩放 + 淡入淡出过渡，避免生硬跳变
                     val sendState = when {
-                        generating -> "stop"
+                        showStop -> "stop"
                         sending -> "sending"
                         canSend -> "send"
                         voiceMode -> "keyboard"

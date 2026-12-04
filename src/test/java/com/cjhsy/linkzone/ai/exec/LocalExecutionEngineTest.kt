@@ -278,4 +278,118 @@ class LocalExecutionEngineTest {
         assertNotNull(result.notice)
         assertFalse(result.interrupted)
     }
+
+    // ---------- steering / 重试可见 / 逐步计时 ----------
+
+    /**
+     * 插话必须进入**正在跑的这一轮**的上下文，而不是等下一轮。
+     *
+     * 断言点放在「工具执行之后那次 stream 调用看到的 messages」上：
+     * 只有真的把插话追加进了 messages，第二轮模型才看得到。
+     */
+    @Test
+    fun `steer text reaches the next step within the same turn`() = runBlocking {
+        var seenInSecondStep: List<String> = emptyList()
+        val scripts = listOf(
+            ScriptedHost.Script(text = "step1", callTool = true),
+            ScriptedHost.Script(text = "step2 done"),
+        )
+        var calls = 0
+        val host = object : ExecutionHost {
+            override suspend fun stream(
+                messages: List<UIMessage>,
+                tools: List<Tool>,
+            ): Flow<StreamChunk> {
+                val idx = calls++
+                if (idx == 1) {
+                    // 第二轮（工具跑完之后）应当能看到插话
+                    seenInSecondStep = messages.map { it.toText() }
+                }
+                val script = scripts[minOf(idx, scripts.lastIndex)]
+                return flow {
+                    if (script.text.isNotEmpty()) {
+                        emit(StreamChunk.TextStart("t"))
+                        emit(StreamChunk.TextDelta("t", script.text))
+                        emit(StreamChunk.TextEnd("t"))
+                    }
+                    if (script.callTool) {
+                        emit(StreamChunk.ToolCallStart("c$idx", "demo_tool"))
+                        emit(StreamChunk.ToolCallDelta("c$idx", inputDelta = "{}"))
+                    }
+                    emit(StreamChunk.Finish(finishReason = "stop"))
+                }
+            }
+
+            override suspend fun executeTools(
+                calls: List<UIMessagePart.Tool>,
+            ): List<UIMessagePart.Tool> =
+                calls.map { it.copy(output = listOf(UIMessagePart.Text("ok"))) }
+        }
+
+        var taken = false
+        val result = LocalExecutionEngine().run(
+            spec(tools = listOf(demoTool())).copy(
+                // 第 1 步取走插话 → 第 2 步的上下文里应能见到它
+                steerProvider = {
+                    if (taken) emptyList() else {
+                        taken = true
+                        listOf(UIMessage.user("改用 Go 写"))
+                    }
+                },
+            ),
+            host,
+        ) {}
+
+        assertTrue(
+            "插话必须出现在第 2 步的上下文里，实际上下文=${seenInSecondStep}",
+            seenInSecondStep.any { it.contains("改用 Go 写") },
+        )
+        assertEquals(2, result.steps)
+    }
+
+    /**
+     * 重试必须发出一条 Retrying 事件：否则用户只看到「卡了一下然后突然出字」。
+     */
+    @Test
+    fun `retry emits a visible event with attempt counters`() = runBlocking {
+        val host = ScriptedHost(
+            listOf(
+                ScriptedHost.Script(throwsBeforeAnyToken = true),
+                ScriptedHost.Script(text = "ok"),
+            ),
+        )
+        val retries = mutableListOf<ExecutionEvent.Retrying>()
+        LocalExecutionEngine().run(spec(), host) { event ->
+            if (event is ExecutionEvent.Retrying) retries += event
+        }
+
+        assertEquals(1, retries.size)
+        assertEquals(1, retries[0].attempt)
+        assertEquals(2, retries[0].maxRetries)
+        assertTrue("退避时长必须为正，否则会立刻撞同一个拥塞", retries[0].delayMs > 0)
+        assertTrue("失败原因要带上，UI 侧才能翻译成用户能读的话", retries[0].reason.isNotBlank())
+    }
+
+    /**
+     * 逐步明细：一步纯文本 + 一步带工具，必须各记一条，且步号连续。
+     */
+    @Test
+    fun `step spans record each step with tool counts`() = runBlocking {
+        val host = ScriptedHost(
+            listOf(
+                ScriptedHost.Script(text = "a", callTool = true),
+                ScriptedHost.Script(text = "b"),
+            ),
+        )
+        val result = LocalExecutionEngine().run(
+            spec(tools = listOf(demoTool())),
+            host,
+        ) {}
+
+        assertEquals(2, result.stepSpans.size)
+        assertEquals(listOf(1, 2), result.stepSpans.map { it.step })
+        assertEquals("第 1 步调了一次工具", 1, result.stepSpans[0].toolCalls)
+        assertEquals("第 2 步是纯模型步", 0, result.stepSpans[1].toolCalls)
+        assertTrue("耗时必须 >= 0", result.stepSpans.all { it.durationMs >= 0 })
+    }
 }

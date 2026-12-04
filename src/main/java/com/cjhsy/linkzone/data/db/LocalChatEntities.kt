@@ -198,4 +198,24 @@ interface LocalChatDao {
 
     @Query("UPDATE llm_local_message SET recalled = 1 WHERE id = :id")
     suspend fun setRecalled(id: String)
+
+    // ---------- 陈旧 pending 清扫（进程被杀后恢复） ----------
+
+    /**
+     * 找带「生成中」标记的会话。
+     *
+     * 用 LIKE 扫 segmentsJson：标记段是 JSON 里的 `"type":"sys.pending"`。
+     * 只在启动时调一次，全表扫一遍在这个数据量下是可接受的（见搜索接口的说明）。
+     */
+    @Query(
+        "SELECT DISTINCT convId FROM llm_local_message " +
+            "WHERE segmentsJson LIKE '%\"sys.pending\"%'"
+    )
+    suspend fun loadConversationIdsWithPending(): List<String>
+
+    @Query(
+        "SELECT * FROM llm_local_message WHERE convId = :convId " +
+            "AND segmentsJson LIKE '%\"sys.pending\"%'"
+    )
+    suspend fun loadMessagesWithPending(convId: String): List<LocalMessageEntity>
 }

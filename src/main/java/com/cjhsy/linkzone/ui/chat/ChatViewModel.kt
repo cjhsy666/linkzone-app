@@ -764,6 +764,37 @@ class ChatViewModel(
     private val pendingDispatchConvs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /**
+     * 生成中插话队列（per 会话）：用户在本轮运行期间又发了消息时，
+     * 消息本身照常落库/上屏，同时把这条「纠正文」塞进这里，
+     * 引擎在**下一个 step 开头**取走并追加进上下文。
+     *
+     * # 为什么需要
+     *
+     * 模型跑工具调用的那几十秒里，用户常常发现方向错了（「别用 Python，改用 Go」）。
+     * 没有这个队列，这句话只能等整轮结束作为新一轮发出，前面跑的工具全白费。
+     *
+     * # 为什么用队列而不是单个变量
+     *
+     * 一步之内用户可能连发两条（「等等」+「改用 Go」）。单变量会丢掉第一条。
+     * 引擎每步 `remove` 一次取走全部，顺序即发送顺序。
+     */
+    private val steerQueues =
+        java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentLinkedQueue<String>>()
+
+    private fun steerQueueFor(convId: String) =
+        steerQueues.getOrPut(convId) { java.util.concurrent.ConcurrentLinkedQueue() }
+
+    /** 取走某会话当前累积的全部插话（引擎每步调用一次） */
+    private fun drainSteers(convId: String): List<String> {
+        val q = steerQueues[convId] ?: return emptyList()
+        val out = mutableListOf<String>()
+        while (true) {
+            out += q.poll() ?: break
+        }
+        return out
+    }
+
+    /**
      * 本地会话自动标题跟踪：在集合中 = 标题仍是自动命名（首条消息截断），
      * AI 标题生成后仍可覆盖；用户手动重命名即移除锁定，AI 不再改标题。
      */
@@ -1165,6 +1196,12 @@ class ChatViewModel(
      */
     private suspend fun bootstrapGuestConversations() {
         _state.value = _state.value.copy(loading = true, error = null)
+        // 进程上次死在生成中：库里留着的 sys.pending 占位气泡要改写成「已中断」。
+        // 必须在加载消息之前做，否则用户先看到一条永远转圈的气泡。
+        runCatching {
+            val n = localStore.settleStalePending()
+            if (n > 0) android.util.Log.d("LZC-recover", "settled $n stale pending bubble(s)")
+        }
         if (_state.value.currentConvId.isBlank()) {
             val latest = localStore.getConversations()
                 .maxByOrNull { com.cjhsy.linkzone.core.time.toEpochMillis(it.lastTime) }
@@ -1208,6 +1245,11 @@ class ChatViewModel(
      */
     private suspend fun bootstrapConversations() {
         _state.value = _state.value.copy(loading = true, error = null)
+        // 同 bootstrapGuestConversations：进程死在生成中时，库里的占位气泡要改写成「已中断」
+        runCatching {
+            val n = localStore.settleStalePending()
+            if (n > 0) android.util.Log.d("LZC-recover", "settled $n stale pending bubble(s)")
+        }
         // 冷启动先显缓存：会话列表立即有内容，离线也能打开主会话看到消息
         if (serverConvs.value.isEmpty()) {
             serverConvs.value = sortConvs(cloudStore.getConversations())
@@ -2589,7 +2631,8 @@ class ChatViewModel(
                     localStore.touch(s.currentConvId, preview, msg.timestamp)
                 }
                 if (replySeg != null) _state.value = _state.value.copy(replyTo = null)
-                maybeDispatchLocal()
+                // 生成中发消息 = 插话：引擎下一步就带上这句，不再是「等这轮跑完」
+                maybeDispatchLocal(justSentText = trimmed)
                 return
             }
 
@@ -3032,7 +3075,7 @@ class ChatViewModel(
             if (replySeg != null) {
                 _state.value = _state.value.copy(replyTo = null)
             }
-            maybeDispatchLocal()
+            maybeDispatchLocal(justSentText = preview)
             return true
         }
 
@@ -3157,8 +3200,18 @@ class ChatViewModel(
     /**
      * 所有本地生成的唯一入口。
      *
-     * 同一会话已在生成时：消息入队（[pendingDispatchConvs]），本轮结束后再跑，
-     * 不打断正在流式的回答。不同会话互不影响，可以并行。
+     * 同一会话已在生成时：**先尝试插话**（steer），插不进去才排队。
+     *
+     * # 为什么默认是插话而不是排队
+     *
+     * 「生成中又发一条」的意图几乎都是纠正方向（「等等，改成用 Go 写」），
+     * 而不是「等我这条答完再问下一个」。排队意味着这句纠正要等几十秒的工具
+     * 循环跑完才生效——那时方向早就跑偏了。
+     *
+     * 插话消息本身已经落库上屏（在发送入口处完成），所以不需要再走一轮生成；
+     * 引擎会在下一步把它追加进上下文，模型随即调整。
+     *
+     * 只有插话队列不可用（本轮已进入收尾）时才退回排队。
      */
     private fun startGeneration(
         convId: String,
@@ -3170,9 +3223,16 @@ class ChatViewModel(
         versionIdx: Int = 0,
         versionAnchorTs: Long = 0L,
         drainQueue: Boolean = true,
+        /** 本次要作为插话注入的文本；null = 普通新一轮 */
+        steerText: String? = null,
     ) {
-        if (convId.isBlank() || isGenerating(convId)) {
-            if (convId.isNotBlank()) pendingDispatchConvs.add(convId)
+        if (convId.isBlank()) return
+        if (isGenerating(convId)) {
+            if (steerText.isNullOrBlank()) {
+                pendingDispatchConvs.add(convId)
+            } else {
+                steerQueueFor(convId).add(steerText)
+            }
             return
         }
         // 先建 Job 再挂到 map：协程体可能极快跑完（模型配置缺失直接 return），
@@ -3204,6 +3264,7 @@ class ChatViewModel(
                 }
                 pendingDispatchConvs.remove(convId)
                 interruptedConvs.remove(convId)
+                steerQueues.remove(convId)
                 markRunning(convId, false)
             }
         }
@@ -3217,10 +3278,21 @@ class ChatViewModel(
         }
     }
 
-    /** 用户消息已入会话后触发本地生成；同一会话正在生成时排队，结束后续跑 */
-    private fun maybeDispatchLocal() {
+    /**
+     * 用户消息已入会话后触发本地生成；同一会话正在生成时**作为插话注入**
+     * （不是排队等本轮结束，见 [startGeneration] 的说明）。
+     *
+     * @param justSentText 刚发出的用户文本。生成中时作为插话来喂给引擎；
+     *   非生成中时忽略（走正常新一轮，上下文从库里读，已含这条）。
+     */
+    private fun maybeDispatchLocal(justSentText: String? = null) {
         if (!isLocalConv()) return
-        startGeneration(_state.value.currentConvId, _state.value.currentBotId)
+        val convId = _state.value.currentConvId
+        startGeneration(
+            convId = convId,
+            botId = _state.value.currentBotId,
+            steerText = justSentText?.trim()?.takeIf { it.isNotBlank() && isGenerating(convId) },
+        )
     }
 
     /**
@@ -3288,6 +3360,10 @@ class ChatViewModel(
         var abortNotice: String? = null
         // 本轮步数（模型调用次数），由引擎返回值填充，用于气泡脚注「用时 · 步数」
         var turnSteps = 0
+        // 逐步明细（第 N 步耗时/token/工具数），落进 sys.turn 段的 spans 字段
+        var resultStepSpans: List<com.cjhsy.linkzone.ai.exec.StepSpan> = emptyList()
+        // 本轮发生的上下文压缩（非空时写进气泡的 sys.compact 段）
+        var compactInfo: CompactOutcome? = null
         val generatedImageUrls = mutableListOf<String>()
         val sourceMap = LinkedHashMap<String, String>()
 
@@ -3300,6 +3376,12 @@ class ChatViewModel(
             val context = withContext(Dispatchers.IO) {
                 buildLocalContext(convId, agent, model, trimTrailingAssistant)
             }
+            // 压缩事实要带到气泡上：否则用户只在「AI 忘了前面的事」时才发现
+            compactInfo = context.compact
+            // 后续逻辑都按「消息列表」用（systemPrompt / mergeSystemPrompt / spec.messages），
+            // 这里把 ContextBuild 拆开，避免每条使用点都解包。
+            val contextMessages = context.messages
+            val baseContext = contextMessages
                 .let { ctx ->
                     if (continueMode) {
                         // 续写：末尾附"请继续"提示，让模型接着上一条回复写
@@ -3323,7 +3405,7 @@ class ChatViewModel(
             val tools = buildLocalTools(convId, agent, model, searchOptions, memoryAgentId)
             // 记忆与工具索引拼进系统提示（顺序对齐 RikkaHub：记忆块在前、工具索引在后）
             val memoryPrompt = if (agent.enableMemory) buildMemoryPrompt(memories) else ""
-            val toolPrompt = tools.joinToString("\n") { it.systemPrompt(model, context) }.trim()
+            val toolPrompt = tools.joinToString("\n") { it.systemPrompt(model, contextMessages) }.trim()
             // ```chart 围栏图表：模型无法凭训练数据得知该约定，需注入简短语法说明
             val chartPrompt = """
                 # Chart rendering
@@ -3335,7 +3417,7 @@ class ChatViewModel(
             val extraPrompt = listOf(memoryPrompt.trim(), chartPrompt, toolPrompt)
                 .filter { it.isNotBlank() }
                 .joinToString("\n")
-            val baseContext = if (extraPrompt.isNotBlank()) mergeSystemPrompt(context, extraPrompt) else context
+            val baseContext = if (extraPrompt.isNotBlank()) mergeSystemPrompt(contextMessages, extraPrompt) else contextMessages
             uiMessages = baseContext
 
             // 会话消息：非当前会话从 Room 读（它的界面状态不在 _state.messages 里）
@@ -3388,6 +3470,10 @@ class ChatViewModel(
                     }
                     add(Segments.markdown("…"))
                 }
+                // 落库时的段：带 sys.pending 标记。进程若死在生成中，
+                // 这一行会留在库里，由启动时的 settleStalePending 改成「已中断」。
+                // 正常收尾会整条覆盖（见 finalizeLocalBotMessage），标记自然消失。
+                val persistedSegs = placeholderSegs + Segments.pending()
                 val placeholder = MessageItem(
                     id = botMsgId,
                     convId = convId,
@@ -3404,8 +3490,13 @@ class ChatViewModel(
                 // 按会话存一份：切回仍在生成的会话时用它重建气泡
                 generatingBubbles[convId] = placeholder
                 if (isCurrent()) appendMessage(placeholder)
-                // 非当前会话：占位不落库（收尾时直接写最终消息），
-                // 但要把 snapshot 留在 pendingBotPlaceholders 里给 finalize 用
+                // 落库占位（带 pending 标记）：这是「进程被杀后能知道这轮没跑完」
+                // 的唯一凭据。非当前会话也要写——它同样可能在后台被杀。
+                runCatching {
+                    if (localStore.getConversation(convId) != null) {
+                        localStore.insertMessage(placeholder.copy(segments = persistedSegs))
+                    }
+                }
             }
 
             // 生成循环交给引擎：它只发事件、返回结果，不碰 UI 状态。
@@ -3452,6 +3543,12 @@ class ChatViewModel(
                 maxToolSteps = agent.maxToolSteps.takeIf { it > 0 }?.coerceAtMost(200)
                     ?: MAX_TOOL_STEPS,
                 continueFromText = continueFromMsg?.content.orEmpty(),
+                // 插话取件口：引擎每步开头调用一次，取走本轮运行期间用户新发的消息
+                steerProvider = {
+                    drainSteers(convId).map { text ->
+                        UIMessage.user(text)
+                    }
+                },
             )
 
             val result = engine.run(spec, host) { event ->
@@ -3505,6 +3602,7 @@ class ChatViewModel(
                 result.notice?.takeIf { it.isNotBlank() }?.let { abortNotice = it }
             }
             turnSteps = result.steps
+            resultStepSpans = result.stepSpans
             sourceMap.clear()
             result.sources.forEach { sourceMap[it.url] = it.title }
             generatedImageUrls.clear()
@@ -3537,6 +3635,8 @@ class ChatViewModel(
                         abortNotice = abortNotice,
                         turnSteps = turnSteps,
                         turnDurationMs = System.currentTimeMillis() - startedAt,
+                        stepSpans = resultStepSpans,
+                        compactInfo = compactInfo,
                     )
                 }
                 // 完成提醒：用户可能在锁屏等待。只有当前不在该会话时才值得提醒
@@ -3614,6 +3714,10 @@ class ChatViewModel(
         turnSteps: Int = 0,
         /** 本轮总耗时（毫秒），用于脚注「用时」 */
         turnDurationMs: Long = 0L,
+        /** 逐步明细（展开脚本流可看到每步耗时） */
+        stepSpans: List<com.cjhsy.linkzone.ai.exec.StepSpan> = emptyList(),
+        /** 本轮发生过的上下文压缩（非空时追加 sys.compact 段） */
+        compactInfo: CompactOutcome? = null,
     ) {
         // 切换会话后占位气泡已不在当前消息流：用切换前保存的快照兜底，
         // 保证旧会话的回复照常落库，也不会写进新会话
@@ -3655,6 +3759,9 @@ class ChatViewModel(
                     messages = _state.value.messages.filterNot { it.id == botMsgId }
                 )
             }
+            // 占位已落库（带 pending 标记）：删气泡必须连带删库，
+            // 否则留下一条永远停在「生成中」的孤儿消息，下次启动被误判为中断。
+            runCatching { localStore.deleteMessages(listOf(botMsgId)) }
             return
         }
         // 版本化生成的消息：保留占位气泡携带的版本/分支元数据段（sys.ver / sys.br）
@@ -3685,11 +3792,25 @@ class ChatViewModel(
             abortText?.let { reason ->
                 add(Segments.abort(reason))
             }
+            // 上下文压缩：先于执行摘要出现——它改变的是「这一轮看到了什么」，
+            // 解释了后续为什么可能「不记得」更早的内容。
+            // 降级（summary 为空）也要写，并明确标出是硬截断。
+            compactInfo?.let { c ->
+                add(
+                    Segments.compact(
+                        count = c.count,
+                        summary = if (c.degraded) "" else c.summary,
+                    )
+                )
+                if (c.degraded) {
+                    add(Segments.abort("上下文压缩失败，已直接截断早期消息"))
+                }
+            }
             // 执行摘要（用时 · 步数）：始终追加。
             // 不只在"异常"时加——正常答完也需要，否则无法区分
             // 「模型认为做完了」和「撞步数上限被掐断」。
             if (turnSteps > 0) {
-                add(Segments.turnMeta(steps = turnSteps, durationMs = turnDurationMs))
+                add(Segments.turnMeta(steps = turnSteps, durationMs = turnDurationMs, spans = stepSpans))
             }
         }
         if (_state.value.currentConvId == convId) {
@@ -4119,7 +4240,7 @@ class ChatViewModel(
         agent: LlmAgent,
         model: Model,
         trimTrailingAssistant: Boolean = false
-    ): List<UIMessage> {
+    ): ContextBuild {
         // 会话消息按 convId 取：本函数可能为**非当前**会话组装上下文（并行生成）
         val convMessages: List<MessageItem> = if (_state.value.currentConvId == convId) {
             _state.value.messages
@@ -4167,11 +4288,18 @@ class ChatViewModel(
         //（RikkaHub CompressPrompt 思路：把将被截断的旧消息总结为检查点，保留近期消息）
         val manual = manualCheckpoint
             ?.takeIf { it.first == convKey && history.size > manualCheckpointCovered }
+        // 压缩元信息：本轮若发生压缩，要带到气泡的 sys.compact 段上。
+        // 只在压缩真的发生（count > 0）时才有值，且只作用于本会话的这一轮。
+        val compactOutcome: CompactOutcome? = when {
+            manual != null -> null  // 手动压缩已在 compressContextNow 里提示过，不重复
+            agent.enableContextCompression && agent.contextMessageLimit > 0 &&
+                history.size > agent.contextMessageLimit ->
+                compressContext(history, agent.contextMessageLimit, agent, model)
+            else -> null
+        }
         val compressed = when {
             manual != null -> listOf(manual.second) + history.drop(manualCheckpointCovered)
-            agent.enableContextCompression && agent.contextMessageLimit > 0 &&
-                history.size > agent.contextMessageLimit
-            -> compressContext(history, agent.contextMessageLimit, agent, model)
+            compactOutcome != null -> compactOutcome.messages
             else -> history.limitContext(agent.contextMessageLimit)
         }
         messages += compressed
@@ -4208,20 +4336,35 @@ class ChatViewModel(
             "budget=${charBudgetFor(model.resolveInputTokenBudget())} " +
             "window=${model.resolveContextWindow()} model=${model.modelId} " +
             "toolOutputs=${result.sumOf { m -> m.parts.filterIsInstance<UIMessagePart.Tool>().size }}")
-        return result
+        return ContextBuild(messages = result, compact = compactOutcome?.takeIf { it.count > 0 })
     }
+
+    /**
+     * 一次上下文构建的产物。
+     *
+     * 除了消息本身，还带上「这一轮发生了压缩吗」——
+     * 压缩的提示要写进气泡的 `sys.compact` 段，而消息列表里没有位置放这件事
+     * （检查点 SYSTEM 消息不进 UI）。
+     */
+    private data class ContextBuild(
+        val messages: List<UIMessage>,
+        val compact: CompactOutcome? = null,
+    )
 
     /**
      * 上下文压缩：把超过 [limit] 的旧消息用 LLM 总结为一条检查点 SYSTEM 消息，
      * 保留近期 [limit] 条。总结失败时退化为纯截断（limitContext）。
+     *
+     * 返回值带上「压了多少条 / 摘要是什么 / 是否降级」——UI 需要把它写进
+     * `sys.compact` 段，否则压缩对用户完全不可见（只在「AI 忘了前面的事」时才被察觉）。
      */
     private suspend fun compressContext(
         history: List<UIMessage>,
         limit: Int,
         agent: LlmAgent,
         model: Model
-    ): List<UIMessage> {
-        if (history.size <= limit) return history
+    ): CompactOutcome {
+        if (history.size <= limit) return CompactOutcome(history, 0)
         val dropCount = history.size - limit
         val toSummarize = history.take(dropCount)
         val summary = runCatching {
@@ -4261,12 +4404,36 @@ class ChatViewModel(
                 .trim()
         }.getOrNull().orEmpty()
 
-        if (summary.isBlank()) return history.limitContext(limit)
+        if (summary.isBlank()) {
+            // 降级：摘要调用失败（网络/模型/超时）。仍然截断以保住上下文窗口，
+            // 但必须让用户知道「这次是硬截断，不是总结」——两者的信息损失差别很大。
+            return CompactOutcome(
+                messages = history.limitContext(limit),
+                count = dropCount,
+                summary = "",
+                degraded = true,
+            )
+        }
         val checkpoint = UIMessage.system(
             "<context_summary>\n$summary\n</context_summary>"
         ).copy(isContextCheckpoint = true)
-        return listOf(checkpoint) + history.drop(dropCount)
+        return CompactOutcome(
+            messages = listOf(checkpoint) + history.drop(dropCount),
+            count = dropCount,
+            summary = summary,
+        )
     }
+
+    /** 一次压缩的结果：消息列表 + 供 UI 展示的元信息。 */
+    private data class CompactOutcome(
+        val messages: List<UIMessage>,
+        /** 被折叠的消息条数；0 = 没有压缩 */
+        val count: Int,
+        /** 摘要正文；空 = 降级为纯截断 */
+        val summary: String = "",
+        /** 摘要失败、退化为硬截断 */
+        val degraded: Boolean = false,
+    )
 
     // ---- 手动压缩（扩展面板入口） ----
     /** 手动压缩检查点（内存态）：convId to checkpoint；进程重启后丢失，自动压缩兜底 */
@@ -4308,6 +4475,7 @@ class ChatViewModel(
             }
             val before = history.size
             val checkpoint = compressContext(history, keep, agent, model)
+                .messages
                 .firstOrNull { it.isContextCheckpoint }
             if (checkpoint == null) {
                 _state.value = _state.value.copy(error = "压缩失败（模型未返回摘要），可稍后重试")

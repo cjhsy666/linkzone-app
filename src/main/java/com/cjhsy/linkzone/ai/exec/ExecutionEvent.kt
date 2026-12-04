@@ -68,6 +68,27 @@ sealed interface ExecutionEvent {
         val durationMs: Long,
     ) : ExecutionEvent
 
+    /**
+     * 首包前失败，正在重试。
+     *
+     * # 为什么值得单独一个事件
+     *
+     * 重试原本是静默的：用户在界面上只看到「卡了一阵子突然出字」，
+     * 不知道中间失败过，也没法判断是不是该手动停下。
+     * dsh-go 有 `llm/retry` 事件专门表达这件事，这里对齐。
+     *
+     * @param attempt 第几次重试（从 1 开始）
+     * @param maxRetries 最多重试次数
+     * @param delayMs 本次退避等待时长
+     * @param reason 失败原因（provider 原始文案，UI 侧负责翻译）
+     */
+    data class Retrying(
+        val attempt: Int,
+        val maxRetries: Int,
+        val delayMs: Long,
+        val reason: String,
+    ) : ExecutionEvent
+
     /** 正常结束。 */
     data class Finished(
         /**
@@ -85,6 +106,23 @@ sealed interface ExecutionEvent {
     /** 搜索来源的轻量表示（避免把 UIMessageAnnotation 泄漏到 UI 层）。 */
     data class SourceRef(val url: String, val title: String)
 }
+
+/**
+ * 一步的执行明细。
+ *
+ * [durationMs] 含该步的模型流式时间 + 工具执行时间；两者分开记没有意义——
+ * 用户关心的是「这一步一共花了多久」，而不是「模型想了几秒、工具跑了几秒」。
+ */
+data class StepSpan(
+    /** 第几步（从 1 开始，与 [ExecutionResult.steps] 同口径） */
+    val step: Int,
+    /** 该步总耗时（毫秒） */
+    val durationMs: Long,
+    val promptTokens: Long,
+    val completionTokens: Long,
+    /** 该步触发了几个工具调用（0 = 纯模型步） */
+    val toolCalls: Int,
+)
 
 /**
  * 事件收集器的极简封装。
@@ -106,6 +144,16 @@ data class ExecutionResult(
     val text: String,
     /** 最终思考过程 */
     val thinking: String,
+    /**
+     * 逐步骤耗时明细（一步 = 一次模型调用 + 它触发的工具执行）。
+     *
+     * # 为什么放在结果里而不是发事件
+     *
+     * 它只用于事后回看（会话详情页展开「第 1 步 3.1s …」），
+     * 流式过程中没有任何 UI 需要它。发事件只会让 sink 多一个分支，
+     * 还得在 UI 侧维护一个临时累加器。放结果里，调用方一次拿到全部。
+     */
+    val stepSpans: List<StepSpan> = emptyList(),
     /** 已执行的工具调用（按执行顺序） */
     val executedTools: List<UIMessagePart.Tool>,
     /** 生成的图片 url */
