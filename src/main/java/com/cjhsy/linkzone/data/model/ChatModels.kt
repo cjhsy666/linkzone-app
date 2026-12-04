@@ -393,9 +393,27 @@ object Segments {
     /**
      * 工具调用段（仅本地智能体会话持久化）：记录一次已执行的工具调用。
      * ok=false 时字段被 seg() 省略（读取侧 getBool 默认 false，语义一致）。
+     *
+     * @param status 流式期间的状态（`streaming` / `running`）；已落库的终态为 null。
+     *   只在生成中的临时气泡里带，收尾落库时不写——终态用 [ok] 表达就够了，
+     *   多存一个字段会让「成功但 status 残留 running」这类不一致有机会发生。
      */
-    fun tool(callId: String, name: String, input: String, output: String, ok: Boolean = true) =
-        seg("tool", "call_id" to callId, "name" to name, "input" to input, "output" to output, "ok" to ok)
+    fun tool(
+        callId: String,
+        name: String,
+        input: String,
+        output: String,
+        ok: Boolean = true,
+        status: String? = null,
+    ) = seg(
+        "tool",
+        "call_id" to callId,
+        "name" to name,
+        "input" to input,
+        "output" to output,
+        "ok" to ok,
+        "status" to status,
+    )
 
     /**
      * 本轮执行摘要（仅本地智能体会话持久化）：步数与用时。

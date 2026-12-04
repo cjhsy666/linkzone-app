@@ -75,6 +75,14 @@ class LocalExecutionEngine {
         var lastEmitAt = 0L
         var lastEmittedText = ""
         var lastEmittedThinking = ""
+        /**
+         * 上一次已上报的「工具参数快照」签名。
+         *
+         * 参数是逐 token 增长的，每个 chunk 都发事件会让 UI 每帧重建整个气泡。
+         * 用长度 + 名字拼成签名，只有实际变化时才发——长参数生成期间大约
+         * 每收到一个 token 变一次，正好是用户希望看到「在长」的粒度。
+         */
+        var lastToolSignature = ""
 
         try {
             while (true) {
@@ -94,6 +102,9 @@ class LocalExecutionEngine {
                 // 首 token 延迟：本步第一次出现内容（正文或思考）的时刻。
                 // 0 = 还没出字。重试不重置——用户等的是第一次，重试是额外成本。
                 var firstTokenAt = 0L
+                // 新一步的工具签名要与上一步隔离：否则上一步的签名残留会让
+                // 本步同名同长度参数的卡片被认为「没变化」而不上报。
+                lastToolSignature = ""
                 // 生成中插话：用户在本轮运行期间发的新消息，在**这一步**就带上。
                 //
                 // 放在 steps++ 之后、发起请求之前：语义是「这一轮的下一个 step 生效」，
@@ -175,6 +186,35 @@ class LocalExecutionEngine {
                                 .forEach { c ->
                                     if (c.url.isNotBlank()) sourceMap.putIfAbsent(c.url, c.title)
                                 }
+
+                            // 工具参数流式可见：模型正在凑参数时就把卡片推出去。
+                            //
+                            // 位置在节流窗口**内**（上面 `due` 已放行），这正是想要的粒度：
+                            // 40ms 一帧足够让参数「长」得连续，又不会每个 token 都重建气泡。
+                            // 参数生成期常常长时间没有正文变化，若只在正文变化时上报，
+                            // 整段都会是空白 —— 那正是本功能要消除的体验。
+                            // 再用 lastToolSignature 去重，重复帧不产生额外重组。
+                            val streamingTools = last.getTools().filter { !it.isExecuted }
+                            if (streamingTools.isNotEmpty()) {
+                                val signature = streamingTools.joinToString("|") {
+                                    "${it.toolCallId}:${it.toolName}:${it.input.length}"
+                                }
+                                if (signature != lastToolSignature) {
+                                    lastToolSignature = signature
+                                    sink(
+                                        ExecutionEvent.ToolsStreaming(
+                                            streamingTools.map { t ->
+                                                ToolPreview(
+                                                    callId = t.toolCallId,
+                                                    name = t.toolName,
+                                                    input = t.input,
+                                                    status = "streaming",
+                                                )
+                                            }
+                                        )
+                                    )
+                                }
+                            }
 
                             // 思考计时：首个思考片段开始，正文出现即结束
                             if (latestThinking.isNotBlank() && thinkingStartedAt == 0L) {
@@ -288,7 +328,22 @@ class LocalExecutionEngine {
                     break
                 }
 
+                // 派发：先把状态推到「已发出、等结果」。
+                // 用户看到卡片从「生成参数中」变成「执行中」，能区分
+                // 「模型还在想」和「工具在跑」——两者都可能很慢，但含义完全不同。
                 sink(ExecutionEvent.ToolsPending(pending.map { it.toolName }))
+                sink(
+                    ExecutionEvent.ToolsStreaming(
+                        pending.map { t ->
+                            ToolPreview(
+                                callId = t.toolCallId,
+                                name = t.toolName,
+                                input = t.input,
+                                status = "running",
+                            )
+                        }
+                    )
+                )
                 val executed = host.executeTools(pending)
 
                 // 收集工具产出的图片

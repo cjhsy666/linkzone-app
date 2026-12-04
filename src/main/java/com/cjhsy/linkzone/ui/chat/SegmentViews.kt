@@ -40,6 +40,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -412,14 +413,33 @@ private fun SegmentView(
 
 /**
  * 工具调用折叠卡片（本地智能体消息）：
- * 一行摘要 = 图标 + 工具名 + 成功/失败，点击展开查看输入/输出（等宽字体）。
+ * 一行摘要 = 图标 + 工具名 + 状态，点击展开查看输入/输出（等宽字体）。
  * 刻意保持轻量：浅色底、无阴影、无边框，与思考过程面板的视觉层级一致。
+ *
+ * 状态有四档，对应工具调用的真实生命周期：
+ *  - `streaming`   参数仍在生成（卡片常驻展开，否则用户看不到它在长）
+ *  - `running`     已派发、等结果
+ *  - `interrupted` 生成被中断，参数不完整、工具没执行
+ *  - 空 / `ok`    终态，由 [ok] 字段区分成败
  */
 @Composable
 private fun ToolBlock(seg: MessageSegment, onSurface: Color) {
     val name = seg.get("name").ifBlank { "工具调用" }
     val ok = seg.getBool("ok")
-    var expanded by remember { mutableStateOf(false) }
+    val status = seg.get("status")
+    // 参数生成中默认展开：这一阶段卡片的价值全在「能看见参数在变」，
+    // 收起来等于什么都没显示。终态则回到折叠，避免历史消息被撑得很长。
+    //
+    // 用 `remember` 无 key 而不是 `remember(seg)`：seg 每帧都是新对象
+    // （参数在长），带 key 会把用户手动折叠的动作每帧重置回展开。
+    // 首帧按当时的状态定初值，之后交给用户控制。
+    val streaming = status == "streaming"
+    val running = status == "running"
+    val settled = !streaming && !running
+    var expanded by remember { mutableStateOf(streaming) }
+    // 从流式进入终态时自动收起一次，否则刚跑完的长卡片会一直占着屏幕。
+    // 只跟随状态变化，不覆盖用户此后的手动操作。
+    LaunchedEffect(settled) { if (settled) expanded = false }
     val muted = onSurface.copy(alpha = 0.6f)
     Column(
         modifier = Modifier
@@ -444,24 +464,46 @@ private fun ToolBlock(seg: MessageSegment, onSurface: Color) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                if (ok) "成功" else "失败",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-            )
+            when {
+                streaming -> Text(
+                    "生成参数中",
+                    style = MaterialTheme.typography.labelSmall, color = muted
+                )
+                running -> Text(
+                    "执行中",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                status == "interrupted" -> Text(
+                    "已中断",
+                    style = MaterialTheme.typography.labelSmall, color = muted
+                )
+                else -> Text(
+                    if (ok) "成功" else "失败",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (ok) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.error
+                )
+            }
             Spacer(Modifier.width(2.dp))
-            Icon(
-                if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
-                contentDescription = if (expanded) "收起" else "展开",
-                tint = muted, modifier = Modifier.size(16.dp)
-            )
+            // 参数生成中不显示展开箭头：此时强制展开，箭头会让人以为可以点收起
+            if (settled) {
+                Icon(
+                    if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
+                    contentDescription = if (expanded) "收起" else "展开",
+                    tint = muted, modifier = Modifier.size(16.dp)
+                )
+            }
         }
         if (expanded) {
             val input = seg.get("input")
             val output = seg.get("output")
             if (input.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
-                Text("输入", style = MaterialTheme.typography.labelSmall, color = muted)
+                Text(
+                    if (streaming) "参数（生成中）" else "输入",
+                    style = MaterialTheme.typography.labelSmall, color = muted
+                )
                 Spacer(Modifier.height(2.dp))
                 Text(
                     input,

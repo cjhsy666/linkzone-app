@@ -50,6 +50,27 @@ sealed interface ExecutionEvent {
     /** 联网搜索来源（按 url 去重后累积）。 */
     data class Sources(val sources: List<SourceRef>) : ExecutionEvent
 
+    /**
+     * 工具调用的**中间态**：参数正在流式生成，或已派发等待结果。
+     *
+     * # 为什么需要它
+     *
+     * 模型生成工具参数是逐 token 的：写一个 2KB 的 `write_file` 可能要十几秒。
+     * 这期间界面上原本什么都没有——用户只看到界面在转圈，不知道模型在凑什么。
+     * 等参数生成完、工具执行完，才一次性冒出完整结果。
+     *
+     * dsh-go 用 `ToolStatus.streaming` 表达同一件事（参数仍在流式），
+     * 卡片随参数增长实时变长，用户能看见「它在写」，也能提前发现写错了。
+     *
+     * # 为什么和 [ToolsPending] 并存
+     *
+     * [ToolsPending] 只说「要调哪些工具」，是个瞬时提示（一行字）；
+     * 这个是**可渲染的卡片内容**（名字 + 已收到的参数片段），
+     * 会被 UI 转成 tool 段显示。两者粒度不同，合并会让「只要一行提示」
+     * 的场景被迫传完整参数。
+     */
+    data class ToolsStreaming(val calls: List<ToolPreview>) : ExecutionEvent
+
     /** 即将调用工具（UI 显示「⚙ 正在调用 xxx」）。 */
     data class ToolsPending(val toolNames: List<String>) : ExecutionEvent
 
@@ -136,6 +157,30 @@ data class StepSpan(
      * 重试时取**首次尝试**的值：用户等的是第一次，重试是额外成本。
      */
     val ttftMs: Long = 0L,
+)
+
+/**
+ * 一次工具调用的可渲染快照（见 [ExecutionEvent.ToolsStreaming]）。
+ *
+ * [input] 是**可能不完整的**原始 JSON：模型逐字符生成，中途截断在任意位置。
+ * UI 按等宽字体原样显示，不做解析——半截 JSON 解析必然失败，
+ * 退化成「解析失败」反而比原文更难懂（dsh-go 也是直接显示 raw）。
+ */
+data class ToolPreview(
+    val callId: String,
+    /** 工具名；流式早期可能为空（部分 provider 先给 id 后给 name） */
+    val name: String,
+    /** 截至当前已收到的参数原文（可能不完整） */
+    val input: String,
+    /**
+     * 展示状态：
+     * - `streaming` 参数仍在生成
+     * - `running` 已派发，等结果
+     * - `ok` / `failed` 已有结果
+     */
+    val status: String,
+    /** 结果摘要（截断，仅用于流式期间的卡片预览；最终落库走完整 tool 段） */
+    val outputPreview: String = "",
 )
 
 /**

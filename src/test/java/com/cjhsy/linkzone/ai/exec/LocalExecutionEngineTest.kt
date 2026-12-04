@@ -453,4 +453,105 @@ class LocalExecutionEngineTest {
             listOf("zzz", "aaa"), sorted.map { it.id },
         )
     }
+
+    /**
+     * 工具参数流式可见：模型逐块吐参数时，卡片必须跟着长。
+     *
+     * # 这条防的是什么
+     *
+     * 之前参数只在工具执行完后才变成 tool 段——用户在模型凑 2KB 参数的
+     * 那十几秒里什么都看不到。dsh-go 有 `ToolStatus.streaming` 专门表达它。
+     *
+     * 断言三件事：
+     *  1. 至少上报过一次 `streaming` 状态的卡片
+     *  2. 参数是**增量**的（后一次比前一次长），而不是只在最后给一次全文
+     *  3. 派发后状态变为 `running`（用户能区分「模型在想」和「工具在跑」）
+     */
+    @Test
+    fun `tool arguments stream into visible cards while generating`() = runBlocking {
+        val deltas = listOf("{\"path\":", "\"a.txt\",", "\"content\":\"hi\"}")
+        val host = ToolStreamingHost(deltas)
+
+        val streamingInputs = mutableListOf<String>()
+        val statuses = mutableSetOf<String>()
+        LocalExecutionEngine().run(spec(tools = listOf(demoTool())), host) { event ->
+            if (event is ExecutionEvent.ToolsStreaming) {
+                event.calls.forEach {
+                    statuses += it.status
+                    if (it.status == "streaming") streamingInputs += it.input
+                }
+            }
+        }
+
+        assertTrue("必须出现 streaming 状态的卡片", "streaming" in statuses)
+        assertTrue(
+            "参数生成期必须至少有 2 次增量上报（否则等于没有流式），实际=$streamingInputs",
+            streamingInputs.size >= 2,
+        )
+        val lengths = streamingInputs.map { it.length }
+        assertTrue(
+            "参数长度必须单调递增，实际=$lengths",
+            lengths.zipWithNext().all { (a, b) -> b > a },
+        )
+        assertTrue("最终参数必须包含全部片段", streamingInputs.last().contains("hi"))
+        assertTrue(
+            "工具派发后必须出现 running 状态，否则用户分不清「模型在想」和「工具在跑」",
+            "running" in statuses,
+        )
+    }
+
+    /**
+     * 参数没有变化时不能重复上报。
+     *
+     * 节流已限制到 40ms 一帧，但工具参数生成期正文完全不动，
+     * 每帧都发同一份快照会让 UI 每 40ms 重建一次气泡——长参数时明显掉帧。
+     */
+    @Test
+    fun `tool card is not re-emitted when arguments did not change`() = runBlocking {
+        // 首块有效，随后 5 个空 delta（参数不再变化）
+        val host = ToolStreamingHost(listOf("{}", "", "", "", "", ""))
+
+        var streamingEvents = 0
+        LocalExecutionEngine().run(spec(tools = listOf(demoTool())), host) { event ->
+            if (event is ExecutionEvent.ToolsStreaming &&
+                event.calls.any { it.status == "streaming" }
+            ) streamingEvents++
+        }
+        assertEquals(
+            "参数不变时只应上报 1 次（签名去重），实际 $streamingEvents 次",
+            1, streamingEvents,
+        )
+    }
+
+    /**
+     * 假 host：第一轮逐块吐工具参数，第二轮吐纯文本收尾。
+     *
+     * 用 `streamCalls` 而不是看消息内容来区分轮次——后者依赖
+     * 「助手消息已存在」这种间接信号，参数一多就容易写错。
+     */
+    private class ToolStreamingHost(private val deltas: List<String>) : ExecutionHost {
+        private var streamCalls = 0
+
+        override suspend fun stream(
+            messages: List<UIMessage>,
+            tools: List<Tool>,
+        ): Flow<StreamChunk> {
+            val round = streamCalls++
+            return flow {
+                if (round == 0) {
+                    emit(StreamChunk.ToolCallStart("c1", "demo_tool"))
+                    deltas.forEach { d -> emit(StreamChunk.ToolCallDelta("c1", inputDelta = d)) }
+                    emit(StreamChunk.Finish(finishReason = "tool_calls"))
+                } else {
+                    emit(StreamChunk.TextStart("t"))
+                    emit(StreamChunk.TextDelta("t", "done"))
+                }
+            }
+        }
+
+        override suspend fun executeTools(
+            calls: List<UIMessagePart.Tool>,
+        ): List<UIMessagePart.Tool> =
+            calls.map { it.copy(output = listOf(UIMessagePart.Text("ok"))) }
+    }
 }

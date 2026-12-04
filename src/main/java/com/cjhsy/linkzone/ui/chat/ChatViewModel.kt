@@ -175,6 +175,15 @@ private const val MAX_TOOL_STEPS = 32
 private const val TOOL_OUTPUT_MAX = 2000
 private const val TOOL_INPUT_MAX = 1000
 
+/**
+ * 流式期间工具参数的最大显示长度。
+ *
+ * 比落库的 [TOOL_INPUT_MAX] 小得多：参数在生成中会不断被替换，
+ * 每帧都组装一份 1KB 的字符串并参与 Compose diff，长参数时开销可观。
+ * 512 字足够看出「它在写哪个文件、命令前缀是什么」，超出部分等终态再给全。
+ */
+private const val TOOL_STREAM_INPUT_MAX = 512
+
 /** 导入聊天记录时每批落库的会话数：限制峰值内存，避免大导出文件 OOM */
 private const val IMPORT_BATCH_SIZE = 20
 
@@ -3375,6 +3384,13 @@ class ChatViewModel(
         var compactInfo: CompactOutcome? = null
         val generatedImageUrls = mutableListOf<String>()
         val sourceMap = LinkedHashMap<String, String>()
+        /**
+         * 流式中的工具卡（按 callId 保序累积）。
+         *
+         * LinkedHashMap：既要按 id 覆盖（同一调用参数在长），又要保持首次出现的顺序
+         * （并行工具调用的先后是模型决定的，不该被 map 重排）。
+         */
+        val liveToolCards = LinkedHashMap<String, MessageSegment>()
 
         try {
             // 在插入占位气泡前组装上下文（此时消息流末尾是刚发送的用户消息）。
@@ -3587,16 +3603,47 @@ class ChatViewModel(
                         latestThinking = event.thinking
                         updateLocalBotBubble(convId, botMsgId, latestText, latestThinking)
                     }
-                    is com.cjhsy.linkzone.ai.exec.ExecutionEvent.ToolsPending -> {
+                    is com.cjhsy.linkzone.ai.exec.ExecutionEvent.ToolsStreaming -> {
+                        // 参数在长 / 工具在跑：更新对应卡片并刷新气泡。
+                        // 不再同时显示 statusHint——卡片本身已经表达了状态，
+                        // 两处并存会让「⚙ 正在调用」和卡片重复说同一件事。
+                        event.calls.forEach { t ->
+                            liveToolCards[t.callId] = Segments.tool(
+                                callId = t.callId,
+                                name = t.name.ifBlank { "工具" },
+                                input = previewText(t.input, TOOL_STREAM_INPUT_MAX),
+                                output = t.outputPreview,
+                                ok = t.status != "failed",
+                                status = t.status,
+                            )
+                        }
                         updateLocalBotBubble(
                             convId, botMsgId, latestText, latestThinking,
-                            statusHint = "⚙ 正在调用 ${event.toolNames.joinToString("、")} …"
+                            toolSegs = liveToolCards.values.toList(),
                         )
+                    }
+                    is com.cjhsy.linkzone.ai.exec.ExecutionEvent.ToolsPending -> {
+                        // 即时提示只在还没有可视卡片时兜底（例如 provider 不逐块给参数，
+                        // 于是 ToolsStreaming 从未触发）。有卡片时由卡片表达进度。
+                        if (liveToolCards.isEmpty()) {
+                            updateLocalBotBubble(
+                                convId, botMsgId, latestText, latestThinking,
+                                statusHint = "⚙ 正在调用 ${event.toolNames.joinToString("、")} …"
+                            )
+                        }
                     }
                     is com.cjhsy.linkzone.ai.exec.ExecutionEvent.ToolsExecuted -> {
                         generatedImageUrls.clear()
                         generatedImageUrls.addAll(event.imageUrls)
-                        updateLocalBotBubble(convId, botMsgId, latestText, latestThinking)
+                        // 已执行完的卡转为终态：ok 由输出判定，status 清掉
+                        // （终态不该再显示「执行中」）
+                        event.calls.forEach { c ->
+                            liveToolCards[c.toolCallId] = c.toToolSegment()
+                        }
+                        updateLocalBotBubble(
+                            convId, botMsgId, latestText, latestThinking,
+                            toolSegs = liveToolCards.values.toList(),
+                        )
                     }
                     is com.cjhsy.linkzone.ai.exec.ExecutionEvent.Sources -> {
                         event.sources.forEach { sourceMap.putIfAbsent(it.url, it.title) }
@@ -3672,6 +3719,7 @@ class ChatViewModel(
                         turnDurationMs = System.currentTimeMillis() - startedAt,
                         stepSpans = resultStepSpans,
                         compactInfo = compactInfo,
+                        liveToolSegs = liveToolCards.values.toList(),
                     )
                 }
                 // 完成提醒：用户可能在锁屏等待。只有当前不在该会话时才值得提醒
@@ -3753,6 +3801,14 @@ class ChatViewModel(
         stepSpans: List<com.cjhsy.linkzone.ai.exec.StepSpan> = emptyList(),
         /** 本轮发生过的上下文压缩（非空时追加 sys.compact 段） */
         compactInfo: CompactOutcome? = null,
+        /**
+         * 流式期间累积的工具卡。
+         *
+         * 只在 [toolParts] 为空时兜底使用：正常结束时有执行完的工具，
+         * 以引擎返回值（[toolParts]）为权威；中断/失败时无执行完的工具，
+         * 但参数可能已生成大半，用这里的卡片保留可见性。
+         */
+        liveToolSegs: List<MessageSegment> = emptyList(),
     ) {
         // 切换会话后占位气泡已不在当前消息流：用切换前保存的快照兜底，
         // 保证旧会话的回复照常落库，也不会写进新会话
@@ -3776,6 +3832,25 @@ class ChatViewModel(
         val placeholderSegs = placeholderItem?.segments
         val toolSegs = if (toolParts.isNotEmpty()) {
             toolParts.map { it.toToolSegment() }
+        } else if (liveToolSegs.isNotEmpty()) {
+            // 中断/失败时没有执行完的工具（`isExecuted == false` 已被过滤掉），
+            // 但参数可能已经生成了大半。直接丢掉会让用户看着「明明写了命令，
+            // 一停就没了」。这里用流式期间累积的卡片兜底。
+            //
+            // 状态改成 `interrupted` 而不是 `failed`：工具根本没跑过，
+            // 说「失败」是在陈述一件没发生的事。`interrupted` 渲染为「已中断」。
+            //
+            // 这是**唯一**会带 status 落库的路径，且只有这一个值：
+            // 其它状态（streaming/running）都是过程态，落库后重启会永久停在
+            // 「生成参数中」——所以正常的 toToolSegment 从不写 status。
+            liveToolSegs.map { seg ->
+                MessageSegment(
+                    type = seg.type,
+                    data = seg.data + (
+                        "status" to kotlinx.serialization.json.JsonPrimitive("interrupted")
+                        ),
+                )
+            }
         } else {
             placeholderSegs?.filter { it.type == "tool" }.orEmpty()
         }
@@ -3945,6 +4020,19 @@ class ChatViewModel(
         thinking: String = "",
         /** 非空时在正文尾部追加工具执行状态行（不覆盖正文），流式恢复后自动消失 */
         statusHint: String? = null,
+        /**
+         * 流式中的工具卡（参数正在生成 / 已在执行）。
+         *
+         * # 为什么每次全量传入
+         *
+         * 工具卡是**累积**的：一轮可能有多个工具调用，先出来的卡片不能因为
+         * 后一个变化而消失。让调用方维护完整列表并整份传入，比在这里增量合并
+         * 简单得多——增量合并要处理「同 id 更新 / 新增 / 顺序」三件事，
+         * 而这里只有 3~5 个元素，全量重建的开销可以忽略。
+         *
+         * 收尾时由 finalizeLocalBotMessage 用完整 tool 段覆盖，不依赖这里。
+         */
+        toolSegs: List<MessageSegment> = emptyList(),
     ) {
         // 已切到别的会话：气泡不在当前消息流，跳过界面刷新避免串进新会话，
         // 但要把最新进度记进 generatingBubbles——用户切回来时立刻能看到当前位置。
@@ -3967,6 +4055,9 @@ class ChatViewModel(
                             it.type == VERSION_SEG || it.type == BRANCH_SEG
                         }.orEmpty())
                         if (mergedThinking.isNotBlank()) add(Segments.thinking(mergedThinking))
+                        // 工具卡排在思考之后、正文之前：与模型产出的顺序一致
+                        // （先想 → 再调工具 → 再写答案）
+                        addAll(toolSegs)
                         if (md.isNotBlank()) add(Segments.markdown(md))
                         if (!statusHint.isNullOrBlank()) add(Segments.markdown(statusHint))
                     }
@@ -4723,6 +4814,17 @@ class ChatViewModel(
             kotlinx.serialization.json.JsonObject.serializer(),
             buildJsonObject { put("error", message) }
         )
+
+    /**
+     * 截断用于实时预览的文本。
+     *
+     * 与落库的截断分开：这里要保留「末尾」而不是「开头」的截断标记，
+     * 因为流式参数的关键信息往往在后面（例如 `{"path":"a/b","content":"..."}`
+     * 里真正在长的是 content）。但为了不让卡片高度跳动，仍只显示开头一段
+     * 并给出省略号——用户要的是「它在动」，不是「完整内容」。
+     */
+    private fun previewText(raw: String, max: Int): String =
+        if (raw.length <= max) raw else raw.take(max) + "…"
 
     /**
      * 已执行工具 part → tool 消息段（落库用）：
