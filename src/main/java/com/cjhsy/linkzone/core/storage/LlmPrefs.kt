@@ -119,5 +119,14 @@ class LlmPrefs(context: Context, @PublishedApi internal val json: Json) {
 
         /** 历史保留工具调用：开启时历史消息中的工具调用/结果回传给 AI（关闭省 token，但 AI 看不到历史工具结果） */
         const val KEY_HISTORY_KEEP_TOOLS = "llm_history_keep_tools"
+
+        /** 性能：减少动画（开启后降低动画频率，低端机更流畅） */
+        const val KEY_REDUCE_MOTION = "llm_reduce_motion"
+
+        /** 回复偏好：思考过程默认展开（关闭时思考块默认折叠） */
+        const val KEY_THINKING_EXPANDED = "llm_thinking_expanded"
+
+        /** 回复偏好：回复语言（空=跟随模型/用户语言，其他值为指定语言标签） */
+        const val KEY_REPLY_LANGUAGE = "llm_reply_language"
     }
 }

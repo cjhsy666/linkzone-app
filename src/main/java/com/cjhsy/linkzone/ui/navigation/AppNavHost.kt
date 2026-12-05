@@ -56,6 +56,12 @@ object Routes {
     const val VOICE = "voice"
     /** 通知：回合完成提醒 */
     const val NOTIFICATION_PREFS = "notification_prefs"
+    /** 性能：动画与渲染节流 */
+    const val PERFORMANCE = "performance"
+    /** 回复偏好：思考展示与回复语言 */
+    const val REPLY_PREFS = "reply_prefs"
+    /** 隐私：数据导出与清除 */
+    const val PRIVACY = "privacy"
     const val LLM_HUB = "llm_hub"
     const val LLM_PROVIDERS = "llm_providers"
     const val LLM_AGENTS = "llm_agents"
@@ -220,6 +226,9 @@ fun AppNavHost(
                 onAppearance = { navController.navigate(Routes.APPEARANCE) },
                 onVoice = { navController.navigate(Routes.VOICE) },
                 onNotificationPrefs = { navController.navigate(Routes.NOTIFICATION_PREFS) },
+                onPerformance = { navController.navigate(Routes.PERFORMANCE) },
+                onReplyPrefs = { navController.navigate(Routes.REPLY_PREFS) },
+                onPrivacy = { navController.navigate(Routes.PRIVACY) },
                 onSearchSettings = { navController.navigate(Routes.SETTINGS_SEARCH) },
             )
         }
@@ -248,6 +257,22 @@ fun AppNavHost(
 
         composable(Routes.NOTIFICATION_PREFS) {
             com.cjhsy.linkzone.ui.settings.NotificationPrefsScreen(
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(Routes.PERFORMANCE) {
+            com.cjhsy.linkzone.ui.settings.PerformanceScreen(
+                onBack = { navController.popBackStack() }
+            )
+        }
+        composable(Routes.REPLY_PREFS) {
+            com.cjhsy.linkzone.ui.settings.ReplyPrefsScreen(
+                onBack = { navController.popBackStack() }
+            )
+        }
+        composable(Routes.PRIVACY) {
+            com.cjhsy.linkzone.ui.settings.PrivacyScreen(
                 onBack = { navController.popBackStack() }
             )
         }

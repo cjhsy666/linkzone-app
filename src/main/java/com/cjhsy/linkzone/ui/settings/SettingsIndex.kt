@@ -3,16 +3,19 @@ package com.cjhsy.linkzone.ui.settings
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Api
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -173,6 +176,24 @@ enum class SettingsSpot(
         icon = Icons.Filled.Notifications,
         keywords = listOf("notification", "提醒", "通知", "完成", "声音"),
     ),
+    PERFORMANCE(
+        id = "performance",
+        title = "性能",
+        subtitle = "动画与渲染节流，低端机更流畅",
+        group = SettingsGroupKind.Appearance,
+        destination = SettingsDestination.Route(Targets.PERFORMANCE),
+        icon = Icons.Filled.Speed,
+        keywords = listOf("performance", "性能", "动画", "流畅", "卡顿", "节流"),
+    ),
+    REPLY_PREFERENCES(
+        id = "reply_preferences",
+        title = "回复偏好",
+        subtitle = "思考过程展示与回复语言",
+        group = SettingsGroupKind.Appearance,
+        destination = SettingsDestination.Route(Targets.REPLY_PREFS),
+        icon = Icons.Filled.Chat,
+        keywords = listOf("reply", "回复", "思考", "thinking", "语言", "偏好"),
+    ),
 
     // ---------- 连接 ----------
     ACCOUNT(
@@ -203,6 +224,15 @@ enum class SettingsSpot(
         destination = SettingsDestination.Route(Targets.STATS),
         icon = Icons.Filled.BarChart,
         keywords = listOf("usage", "token", "用量", "统计", "花费"),
+    ),
+    PRIVACY(
+        id = "privacy",
+        title = "隐私",
+        subtitle = "本地数据导出与清除",
+        group = SettingsGroupKind.Data,
+        destination = SettingsDestination.Route(Targets.PRIVACY),
+        icon = Icons.Filled.Lock,
+        keywords = listOf("privacy", "隐私", "数据", "导出", "清除", "删除"),
     ),
 
     // ---------- 关于 ----------
@@ -262,6 +292,12 @@ object Targets {
     const val APPEARANCE = "appearance"
     const val VOICE = "voice"
     const val NOTIFICATION_PREFS = "notification_prefs"
+    /** 性能：动画与渲染节流 */
+    const val PERFORMANCE = "performance"
+    /** 回复偏好：思考展示与回复语言 */
+    const val REPLY_PREFS = "reply_prefs"
+    /** 隐私：数据导出与清除 */
+    const val PRIVACY = "privacy"
 }
 
 /**

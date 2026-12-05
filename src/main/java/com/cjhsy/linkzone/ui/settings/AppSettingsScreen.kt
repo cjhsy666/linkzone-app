@@ -78,6 +78,12 @@ fun AppSettingsScreen(
     onVoice: () -> Unit,
     /** 通知：回复完成提醒 */
     onNotificationPrefs: () -> Unit,
+    /** 性能：动画与渲染节流 */
+    onPerformance: () -> Unit,
+    /** 回复偏好：思考展示与回复语言 */
+    onReplyPrefs: () -> Unit,
+    /** 隐私：数据导出与清除 */
+    onPrivacy: () -> Unit,
     /** 设置搜索：跨页面查找设置项 */
     onSearchSettings: () -> Unit,
     /** 是否已登录：游客态隐藏账号相关入口（点了会 401） */
@@ -139,7 +145,6 @@ fun AppSettingsScreen(
             SettingsGroup(title = "本机") {
                 SettingsSpotRow(SettingsSpot.LOCAL_SETTINGS, onLocalSettings)
                 SettingsSpotRow(SettingsSpot.AI_HUB, onAiHub)
-                SettingsSpotRow(SettingsSpot.USAGE_STATS, onStats)
             }
         }
 
@@ -149,6 +154,16 @@ fun AppSettingsScreen(
                 SettingsSpotRow(SettingsSpot.APPEARANCE, onAppearance)
                 SettingsSpotRow(SettingsSpot.VOICE_SETTINGS, onVoice)
                 SettingsSpotRow(SettingsSpot.NOTIFICATION_SETTINGS, onNotificationPrefs)
+                SettingsSpotRow(SettingsSpot.PERFORMANCE, onPerformance)
+                SettingsSpotRow(SettingsSpot.REPLY_PREFERENCES, onReplyPrefs)
+            }
+        }
+
+        // ---------- 数据 ----------
+        item {
+            SettingsGroup(title = "数据") {
+                SettingsSpotRow(SettingsSpot.USAGE_STATS, onStats)
+                SettingsSpotRow(SettingsSpot.PRIVACY, onPrivacy)
             }
         }
 
