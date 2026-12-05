@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -37,13 +38,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import com.cjhsy.linkzone.data.model.MessageItem
 import com.cjhsy.linkzone.data.model.MessageSegment
 
@@ -95,19 +101,12 @@ internal fun SessionDetailPage(
     val thinkingBlocks = remember(messages) {
         messages.sumOf { m -> m.segments.orEmpty().count { it.type == "thinking" } }
     }
-    // 改动文件：成功的编辑类调用按路径去重。
-    //
-    // 与 dsh-go 的 sessionChangesOf（turn_summary.dart:282）同算法：
-    // 只看工具名与入参路径，不看工具输出。
-    // 失败的调用不算——它没改到文件。
-    val changedFiles = remember(turns) {
-        turns.asSequence()
-            .flatMap { it.steps.asSequence() }
-            .filter { it.kind == Step.Kind.Tool && it.ok && it.path != null }
-            .mapNotNull { it.path }
-            .distinct()
-            .count()
-    }
+    // 改动文件：成功的编辑类调用按路径去重，保留路径与改动预览（供下方区块展开）
+    val changedFileList = remember(turns) { collectChangedFiles(turns) }
+    // token 用量：sys.turn 段 spans[].pt / ct 聚合（本地智能体才有；云端会话为 0，不显示）
+    val tokens = remember(messages) { summarizeTokens(messages) }
+    // 后台任务：从 workspace_shell(background) / job_output / job_kill 段聚合
+    val jobs = remember(messages) { collectJobs(messages) }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -168,7 +167,7 @@ internal fun SessionDetailPage(
                     StatsCard(
                         duration = formatDuration(turns.sumOf { it.durationMs }),
                         steps = totalSteps.toString(),
-                        files = changedFiles.toString(),
+                        files = changedFileList.size.toString(),
                     )
                 }
 
@@ -191,10 +190,10 @@ internal fun SessionDetailPage(
 
                 // ---------- 上下文（这一轮实际喂给模型的东西有多少） ----------
                 //
-                // 只报可数的量，不报 token：模型配置里没有上下文窗口长度字段，
-                // 硬算一个百分比等于编造。消息条数、工具调用数、思考块数这些
-                // 都是本地能精确统计的，也正好是用户「这次怎么这么慢/贵」的
-                // 三个直接来源。
+                // 消息条数 / 工具调用数 / 思考块数是本地精确统计的；
+                // token 用量来自 sys.turn 段 spans 里模型返回的实际 usage
+                // （本地智能体才有；云端会话没这段，为 0 时不显示）。
+                // 不报窗口百分比——模型配置里没有窗口长度字段，硬算等于编造。
                 item(key = "context") {
                     Column {
                         Spacer(Modifier.height(20.dp))
@@ -209,6 +208,14 @@ internal fun SessionDetailPage(
                         DetailRow("工具调用", "$toolCalls 次")
                         Spacer(Modifier.height(8.dp))
                         DetailRow("思考块", "$thinkingBlocks 段")
+                        if (tokens.stepsWithUsage > 0) {
+                            Spacer(Modifier.height(8.dp))
+                            DetailRow(
+                                "Token 用量",
+                                "输入 ${formatCount(tokens.promptTokens)} · 输出 ${formatCount(tokens.completionTokens)}",
+                                hint = "合计 ${formatCount(tokens.promptTokens + tokens.completionTokens)} · ${tokens.stepsWithUsage} 步有记录",
+                            )
+                        }
                         if (contextLimit > 0) {
                             Spacer(Modifier.height(8.dp))
                             DetailRow(
@@ -221,6 +228,16 @@ internal fun SessionDetailPage(
                             DetailRow("压缩", "已把早期消息总结为检查点")
                         }
                     }
+                }
+
+                // ---------- 改动文件（仅当有成功的编辑类工具调用） ----------
+                if (changedFileList.isNotEmpty()) {
+                    item(key = "changes") { ChangedFilesBlock(changedFileList) }
+                }
+
+                // ---------- 后台任务（仅当本会话发起过 background job） ----------
+                if (jobs.isNotEmpty()) {
+                    item(key = "jobs") { JobsBlock(jobs) }
                 }
 
                 if (turns.isEmpty()) {
@@ -267,9 +284,48 @@ private data class Step(
     val ok: Boolean,
     /** 该次调用的目标文件路径（仅编辑类工具，已归一化）；null = 不涉及文件 */
     val path: String? = null,
+    /** 编辑类工具入参里的 old_text / new_text（仅 edit 工具，从 input 解析）；用于改动预览 */
+    val oldText: String? = null,
+    val newText: String? = null,
 ) {
     enum class Kind { Thinking, Tool }
 }
+
+/** 一次编辑调用落到的文件及其改动预览（按路径去重后保留首次） */
+private data class ChangedFile(
+    val path: String,
+    val toolName: String,
+    /** old_text 预览：取前几行，用于折叠态展示 */
+    val oldPreview: String,
+    /** new_text 预览：取前几行 */
+    val newPreview: String,
+    val oldFull: String,
+    val newFull: String,
+    /** 发生在哪一轮（0-based），-1 = 未知 */
+    val turnIndex: Int,
+)
+
+/** 从消息段汇总的 token 用量（sys.turn 段 spans[].pt / ct） */
+private data class TokenSummary(
+    val promptTokens: Long,
+    val completionTokens: Long,
+    /** 有 usage 记录的步数（用于判断数据是否可信） */
+    val stepsWithUsage: Int,
+)
+
+/** 后台任务记录（从 workspace_shell background / job_output / job_kill 段聚合） */
+private data class JobRecord(
+    val jobId: String,
+    val command: String,
+    /** running / completed / failed / killed / unknown */
+    val status: String,
+    /** 发生在哪一轮（0-based） */
+    val turnIndex: Int,
+    /** 最终输出摘要（job_output 返回的 stdout 片段，可空） */
+    val outputPreview: String? = null,
+    /** 错误信息（可空） */
+    val error: String? = null,
+)
 
 
 /**
@@ -375,6 +431,31 @@ private fun pathOfInput(rawInput: String): String? {
     return p.replace("//", "/").ifBlank { null }
 }
 
+/**
+ * 从编辑类工具入参里取 old_text / new_text。
+ *
+ * edit_file 用 old_text / new_text；write_file 只有 content（视为全新增，old 为 null）。
+ * 入参可能因截断不是合法 JSON，解析失败返回 (null, null)。
+ */
+private fun editTextsOf(rawInput: String): Pair<String?, String?> {
+    val obj = runCatching {
+        kotlinx.serialization.json.Json.parseToJsonElement(rawInput).jsonObject
+    }.getOrNull() ?: return null to null
+    val old = obj["old_text"]?.jsonPrimitive?.contentOrNull
+    val new = obj["new_text"]?.jsonPrimitive?.contentOrNull
+        ?: obj["content"]?.jsonPrimitive?.contentOrNull
+    return old to new
+}
+
+/** 预览取前 [lines] 行，超出用省略号提示 */
+private fun previewLines(text: String?, lines: Int = 6): String {
+    if (text.isNullOrBlank()) return ""
+    val all = text.lineSequence().toList()
+    return if (all.size <= lines) text else {
+        all.take(lines).joinToString("\n") + "\n…（共 ${all.size} 行）"
+    }
+}
+
 /** 从一条助手消息里抽出可展示的步骤（思考 / 工具） */
 private fun toSteps(m: MessageItem): List<Step> = buildList {
     m.segments.orEmpty().forEach { seg ->
@@ -395,9 +476,10 @@ private fun toSteps(m: MessageItem): List<Step> = buildList {
             }
             "tool" -> {
                 val name = seg.get("name").ifBlank { "工具" }
+                val rawInput = seg.get("input")
                 // detail 用压平后的文本；path 必须用原始入参解析，
                 // 压平会破坏 JSON 结构（引号内的换行被替换掉）。
-                val flatInput = seg.get("input").replace('\n', ' ').trim()
+                val flatInput = rawInput.replace('\n', ' ').trim()
                 // 被拒绝/被中断的调用没跑过：ok 为 false 会渲染成红色错误图标，
                 // 但这不是「执行失败」。详情页用中性标签区分，和气泡卡片保持一致。
                 val toolStatus = seg.get("status")
@@ -406,6 +488,8 @@ private fun toSteps(m: MessageItem): List<Step> = buildList {
                     "interrupted" -> "$name（已中断）"
                     else -> name
                 }
+                val isEdit = isEditToolName(name)
+                val editTexts = if (isEdit) editTextsOf(rawInput) else null to null
                 add(
                     Step(
                         kind = Step.Kind.Tool,
@@ -413,12 +497,140 @@ private fun toSteps(m: MessageItem): List<Step> = buildList {
                         detail = flatInput.take(120),
                         durationMs = 0L,
                         ok = seg.getBool("ok"),
-                        path = if (isEditToolName(name)) pathOfInput(seg.get("input")) else null,
+                        path = if (isEdit) pathOfInput(rawInput) else null,
+                        oldText = editTexts.first,
+                        newText = editTexts.second,
                     )
                 )
             }
         }
     }
+}
+
+// ============ 汇总：token / 改动文件 / 后台任务 ============
+
+/** 宽松解析 JSON 对象；失败返回空对象（工具入参/输出可能被截断） */
+private fun parseObj(raw: String): JsonObject =
+    runCatching { kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject }
+        .getOrNull() ?: JsonObject(emptyMap())
+
+/**
+ * 汇总本会话的 token 用量。
+ *
+ * 数据源：本地智能体每轮结束写一个 `sys.turn` 段，其 `spans` 数组里
+ * 每步带 `pt`（prompt tokens）/ `ct`（completion tokens）——这是模型
+ * 实际返回的 usage，不是估算。云端会话没有这个段，结果为 0，界面不显示。
+ */
+private fun summarizeTokens(messages: List<MessageItem>): TokenSummary {
+    var prompt = 0L
+    var completion = 0L
+    var steps = 0
+    for (m in messages) {
+        for (seg in m.segments.orEmpty()) {
+            if (seg.type != "sys.turn") continue
+            val spans = seg.data["spans"] as? JsonArray ?: continue
+            for (s in spans) {
+                val obj = s as? JsonObject ?: continue
+                val pt = obj["pt"]?.jsonPrimitive?.longOrNull ?: 0L
+                val ct = obj["ct"]?.jsonPrimitive?.longOrNull ?: 0L
+                if (pt != 0L || ct != 0L) {
+                    prompt += pt
+                    completion += ct
+                    steps++
+                }
+            }
+        }
+    }
+    return TokenSummary(prompt, completion, steps)
+}
+
+/**
+ * 收集改动文件清单：成功的编辑类调用，按路径去重（保留首个有改动内容的）。
+ *
+ * 与统计卡的 `changedFiles` 计数同口径，但这里保留路径与 old/new 预览，
+ * 供「改动文件」区块展开渲染。
+ */
+private fun collectChangedFiles(turns: List<Turn>): List<ChangedFile> {
+    val seen = HashSet<String>()
+    val out = mutableListOf<ChangedFile>()
+    for (turn in turns) {
+        for (step in turn.steps) {
+            if (step.kind != Step.Kind.Tool || !step.ok) continue
+            val path = step.path ?: continue
+            if (path in seen) continue
+            if (step.oldText == null && step.newText == null) continue
+            seen += path
+            out += ChangedFile(
+                path = path,
+                toolName = step.label,
+                oldPreview = previewLines(step.oldText),
+                newPreview = previewLines(step.newText),
+                oldFull = step.oldText.orEmpty(),
+                newFull = step.newText.orEmpty(),
+                turnIndex = turn.index,
+            )
+        }
+    }
+    return out
+}
+
+/**
+ * 收集本会话的后台任务记录。
+ *
+ * 从 tool 段聚合：`workspace_shell`(background=true) 发起 → 记一条 running；
+ * 后续 `job_output` / `job_list` 更新状态与输出；`job_kill` 标记 killed。
+ * 历史数据来自消息段（进程内 JobRegistry 重启即丢且不按会话隔离，不能依赖）。
+ */
+private fun collectJobs(messages: List<MessageItem>): List<JobRecord> {
+    val records = LinkedHashMap<String, JobRecord>()
+    var turnIndex = -1
+    for (m in messages) {
+        if (m.recalled) continue
+        if (m.isSelf) { turnIndex++; continue }
+        if (turnIndex < 0) continue
+        for (seg in m.segments.orEmpty()) {
+            if (seg.type != "tool") continue
+            val name = seg.get("name")
+            val input = parseObj(seg.get("input"))
+            val output = parseObj(seg.get("output"))
+            when (name) {
+                "workspace_shell" -> {
+                    if (input["background"]?.jsonPrimitive?.booleanOrNull != true) continue
+                    val jobId = output["job_id"]?.jsonPrimitive?.contentOrNull ?: continue
+                    val command = output["command"]?.jsonPrimitive?.contentOrNull
+                        ?: input["command"]?.jsonPrimitive?.contentOrNull ?: "—"
+                    records.putIfAbsent(jobId, JobRecord(jobId, command, "running", turnIndex))
+                }
+                "job_output" -> {
+                    val jobId = input["job_id"]?.jsonPrimitive?.contentOrNull ?: continue
+                    val rec = records[jobId] ?: continue
+                    records[jobId] = rec.copy(
+                        status = output["status"]?.jsonPrimitive?.contentOrNull ?: rec.status,
+                        outputPreview = output["stdout"]?.jsonPrimitive?.contentOrNull
+                            ?.let { previewLines(it, 4) } ?: rec.outputPreview,
+                        error = output["error"]?.jsonPrimitive?.contentOrNull ?: rec.error,
+                    )
+                }
+                "job_list" -> {
+                    // job_list 是全局列表，只更新本会话已记录的 job 状态
+                    val arr = output["jobs"] as? JsonArray ?: continue
+                    for (el in arr) {
+                        val obj = el as? JsonObject ?: continue
+                        val jobId = obj["job_id"]?.jsonPrimitive?.contentOrNull ?: continue
+                        val rec = records[jobId] ?: continue
+                        records[jobId] = rec.copy(
+                            status = obj["status"]?.jsonPrimitive?.contentOrNull ?: rec.status,
+                        )
+                    }
+                }
+                "job_kill" -> {
+                    val jobId = input["job_id"]?.jsonPrimitive?.contentOrNull ?: continue
+                    records[jobId] = records[jobId]?.copy(status = "killed") ?: continue
+                }
+            }
+        }
+    }
+    return records.values.toList()
 }
 
 // ============ 组件 ============
@@ -660,6 +872,220 @@ private fun DetailRow(
     }
 }
 
+// ============ 改动文件区块 ============
+
+@Composable
+private fun ChangedFilesBlock(files: List<ChangedFile>) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
+            .padding(14.dp),
+    ) {
+        Text(
+            text = "改动文件",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(10.dp))
+        files.forEachIndexed { i, f ->
+            if (i > 0) {
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+            ChangedFileRow(f)
+        }
+    }
+}
+
+@Composable
+private fun ChangedFileRow(file: ChangedFile) {
+    var expanded by remember(file.path) { mutableStateOf(false) }
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                Icons.Filled.Edit,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = MaterialTheme.colorScheme.secondary,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                file.path,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                "第 ${file.turnIndex + 1} 轮",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            )
+            IconButton(
+                onClick = { expanded = !expanded },
+                modifier = Modifier.size(24.dp),
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.KeyboardArrowUp
+                    else Icons.Filled.KeyboardArrowDown,
+                    contentDescription = if (expanded) "收起" else "展开",
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (expanded) {
+            Spacer(Modifier.height(6.dp))
+            val hasOld = file.oldFull.isNotBlank()
+            val hasNew = file.newFull.isNotBlank()
+            if (hasOld) {
+                DiffPreview("删除", previewLines(file.oldFull, 40), MaterialTheme.colorScheme.error)
+            }
+            if (hasOld && hasNew) Spacer(Modifier.height(4.dp))
+            if (hasNew) {
+                DiffPreview("新增", previewLines(file.newFull, 40), MaterialTheme.colorScheme.primary)
+            }
+            if (!hasOld && !hasNew) {
+                Text(
+                    file.toolName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiffPreview(label: String, text: String, tint: Color) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+            .padding(8.dp),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+// ============ 后台任务区块 ============
+
+@Composable
+private fun JobsBlock(jobs: List<JobRecord>) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
+            .padding(14.dp),
+    ) {
+        Text(
+            text = "后台任务",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(10.dp))
+        jobs.forEachIndexed { i, j ->
+            if (i > 0) {
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+            JobRow(j)
+        }
+    }
+}
+
+@Composable
+private fun JobRow(job: JobRecord) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                job.jobId,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                jobStatusLabel(job.status),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = jobStatusColor(job.status),
+            )
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            job.command,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            "第 ${job.turnIndex + 1} 轮发起",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+        )
+        when {
+            job.error != null -> {
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "错误：${job.error}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            job.outputPreview != null -> {
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    job.outputPreview,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+private fun jobStatusLabel(status: String): String = when (status) {
+    "running" -> "运行中"
+    "completed" -> "已完成"
+    "failed" -> "失败"
+    "killed" -> "已中止"
+    else -> "未知"
+}
+
+@Composable
+private fun jobStatusColor(status: String): Color = when (status) {
+    "running" -> MaterialTheme.colorScheme.primary
+    "completed" -> MaterialTheme.colorScheme.secondary
+    "failed" -> MaterialTheme.colorScheme.error
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
 /** 毫秒 → 「2.6 秒」/「1 分 06 秒」。小于 100ms 显示 <0.1 秒（与 dsh-go 一致） */
 private fun formatDuration(ms: Long): String {
     if (ms <= 0) return "—"
@@ -673,3 +1099,6 @@ private fun formatDuration(ms: Long): String {
     val s = totalSec % 60
     return "$m 分 ${s.toString().padStart(2, '0')} 秒"
 }
+
+/** 大数字加千分位：12345 → 12,345。Locale.US 避免中文环境下分隔符变异 */
+private fun formatCount(n: Long): String = String.format(java.util.Locale.US, "%,d", n)
