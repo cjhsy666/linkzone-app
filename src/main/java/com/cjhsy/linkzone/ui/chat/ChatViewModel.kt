@@ -1541,6 +1541,21 @@ class ChatViewModel(
     private val generatingBubbles = java.util.concurrent.ConcurrentHashMap<String, MessageItem>()
 
     /**
+     * 仍在流式生成的消息 id。
+     *
+     * 流式快照会节流落库（见 [persistStreamingSnapshot]）；收尾时从这里移除，
+     * 避免一个延迟的落库任务把最终内容覆盖回半截快照。置为并发集合是因为
+     * 收尾在 NonCancellable 里、落库在 viewModelScope 里，两边会并发访问。
+     */
+    private val streamingMsgIds: MutableSet<String> =
+        java.util.Collections.newSetFromMap(
+            java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        )
+
+    /** 每条消息上次流式快照落库的时间（毫秒），用于节流 */
+    private val lastStreamPersistAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
      * 切回仍在生成的会话时，把后台生成中的占位气泡补回消息流。
      *
      * 后台生成时 `appendMessage(placeholder)` 被 isCurrent 守卫跳过（那时用户
@@ -3572,6 +3587,8 @@ class ChatViewModel(
                 pendingBotPlaceholders[botMsgId] = placeholder
                 // 按会话存一份：切回仍在生成的会话时用它重建气泡
                 generatingBubbles[convId] = placeholder
+                // 开始接受流式快照落库（进程被杀后至少保留最近一次内容）
+                streamingMsgIds.add(botMsgId)
                 // 落库占位（带 pending 标记）：这是「进程被杀后能知道这轮没跑完」
                 // 的唯一凭据。非当前会话也要写——它同样可能在后台被杀。
                 //
@@ -3893,6 +3910,9 @@ class ChatViewModel(
         // 切换会话后占位气泡已不在当前消息流：用切换前保存的快照兜底，
         // 保证旧会话的回复照常落库，也不会写进新会话
         val snapshot = pendingBotPlaceholders.remove(botMsgId)
+        // 收尾开始：立即停止接受流式快照，否则延迟的节流落库会覆盖最终内容
+        streamingMsgIds.remove(botMsgId)
+        lastStreamPersistAt.remove(botMsgId)
         val placeholderItem = _state.value.messages
             .takeIf { _state.value.currentConvId == convId }
             ?.firstOrNull { it.id == botMsgId }
@@ -4114,18 +4134,24 @@ class ChatViewModel(
          */
         toolSegs: List<MessageSegment> = emptyList(),
     ) {
-        // 已切到别的会话：气泡不在当前消息流，跳过界面刷新避免串进新会话，
-        // 但要把最新进度记进 generatingBubbles——用户切回来时立刻能看到当前位置。
-        if (_state.value.currentConvId != convId) {
-            val progress = listOf(text, statusHint).filterNotNull()
-                .filter { it.isNotBlank() }.joinToString(" ")
-            val base = generatingBubbles[convId] ?: pendingBotPlaceholders[msgId]
-            if (base != null) generatingBubbles[convId] = base.copy(content = progress)
-            return
-        }
         val (thinkFromText, clean) = extractThinkTags(text)
         val mergedThinking = (thinking + thinkFromText).trim()
         val md = clean.ifBlank { if (statusHint != null) "" else "…" }
+        // 已切到别的会话：气泡不在当前消息流，跳过界面刷新避免串进新会话，
+        // 但必须把最新进度「连同 segments」记进 generatingBubbles——
+        // 切回来时 restoreGeneratingBubble 是按 segments 渲染的，只更新 content
+        // 会让用户看到一条只有「…」的气泡（正文明明已经生成过）。
+        if (_state.value.currentConvId != convId) {
+            val base = generatingBubbles[convId] ?: pendingBotPlaceholders[msgId] ?: return
+            val segments = buildStreamingSegments(base.segments, mergedThinking, toolSegs, md)
+            generatingBubbles[convId] = base.copy(
+                segments = segments,
+                content = listOf(md, statusHint).filterNotNull()
+                    .filter { it.isNotBlank() }.joinToString(" "),
+            )
+            persistStreamingSnapshot(convId, msgId, segments, md)
+            return
+        }
         // 内容没变就什么都不做。
         //
         // 事件层已经按 40~140ms 节流，但节流是按时间放行的，不保证内容真的变了：
@@ -4133,31 +4159,89 @@ class ChatViewModel(
         // 都会让下游 `remember(messages)` 失效、`toMessageNodes()` 重跑、
         // Markdown 重新解析——纯属白烧主线程。
         val target = _state.value.messages.firstOrNull { it.id == msgId } ?: return
+        // 思考内容也要参与「是否变化」：只更新 thinking 时 md 不变，
+        // 旧判断会直接 return，导致思考块在流式期间一直停在上一次内容。
+        val sameThinking = target.segments
+            ?.firstOrNull { it.type == "thinking" }?.get("content").orEmpty() == mergedThinking
         val alreadySame = target.content == md &&
+            sameThinking &&
             target.segments?.any { it.type == "markdown" && it.get("content") == md } == true &&
             target.segments?.filter { it.type == "tool" }.orEmpty() == toolSegs
         if (alreadySame) return
+        val segments = buildStreamingSegments(target.segments, mergedThinking, toolSegs, md, statusHint)
         _state.value = _state.value.copy(
             // 只替换目标那条，其余保持原引用——`.map` 出来的新列表元素虽然相等，
             // 但下游 LazyColumn 的条目会认为自己变了。
             messages = _state.value.messages.map { m ->
                 if (m.id == msgId) {
-                    val segments = buildList {
-                        // 保留版本/分支元数据段（sys.ver / sys.br），流式刷新不丢失
-                        addAll(m.segments?.filter {
-                            it.type == VERSION_SEG || it.type == BRANCH_SEG
-                        }.orEmpty())
-                        if (mergedThinking.isNotBlank()) add(Segments.thinking(mergedThinking))
-                        // 工具卡排在思考之后、正文之前：与模型产出的顺序一致
-                        // （先想 → 再调工具 → 再写答案）
-                        addAll(toolSegs)
-                        if (md.isNotBlank()) add(Segments.markdown(md))
-                        if (!statusHint.isNullOrBlank()) add(Segments.markdown(statusHint))
-                    }
-                    m.copy(segments = segments, content = (listOf(md, statusHint).filterNotNull().filter { it.isNotBlank() }.joinToString(" ")))
+                    m.copy(
+                        segments = segments,
+                        content = listOf(md, statusHint).filterNotNull()
+                            .filter { it.isNotBlank() }.joinToString(" "),
+                    )
                 } else m
             }
         )
+        // 节流落库：进程被杀时库里至少留着最近一次快照（带 sys.pending），
+        // 重启后 settleStalePending 会显示「已中断 + 半截正文」，而不是空「…」。
+        persistStreamingSnapshot(
+            convId,
+            msgId,
+            buildStreamingSegments(target.segments, mergedThinking, toolSegs, md),
+            md,
+        )
+    }
+
+    /**
+     * 流式气泡的段结构：保留版本/分支元数据段，思考 → 工具 → 正文。
+     * 当前会话与「已切走」两条刷新路径共用，保证切回来看到的内容一致。
+     */
+    private fun buildStreamingSegments(
+        baseSegs: List<MessageSegment>?,
+        thinking: String,
+        toolSegs: List<MessageSegment>,
+        markdown: String,
+        statusHint: String? = null,
+    ): List<MessageSegment> = buildList {
+        // 保留版本/分支元数据段（sys.ver / sys.br），流式刷新不丢失
+        addAll(baseSegs?.filter {
+            it.type == VERSION_SEG || it.type == BRANCH_SEG
+        }.orEmpty())
+        if (thinking.isNotBlank()) add(Segments.thinking(thinking))
+        // 工具卡排在思考之后、正文之前：与模型产出的顺序一致（先想 → 再调工具 → 再写答案）
+        addAll(toolSegs)
+        if (markdown.isNotBlank()) add(Segments.markdown(markdown))
+        if (!statusHint.isNullOrBlank()) add(Segments.markdown(statusHint))
+    }
+
+    /**
+     * 流式快照节流落库（约 1 秒一次）。
+     *
+     * # 为什么不等收尾再落
+     *
+     * 生成中只更新内存，进程被系统杀掉后库里只剩占位「…」——用户回来看到的
+     * 是「已终止：应用被关闭」，正文全部消失。节流落库把损失压到最多 1 秒。
+     *
+     * 只在 [streamingMsgIds] 仍包含该消息时写：收尾会先把 id 移除再写最终内容，
+     * 因此延迟的落库任务不会覆盖最终结果。
+     */
+    private fun persistStreamingSnapshot(
+        convId: String,
+        msgId: String,
+        segments: List<MessageSegment>,
+        content: String,
+    ) {
+        if (content.isBlank() || !isLocalConvId(convId)) return
+        val now = System.currentTimeMillis()
+        if (now - (lastStreamPersistAt[msgId] ?: 0L) < 1_000L) return
+        lastStreamPersistAt[msgId] = now
+        viewModelScope.launch {
+            runCatching {
+                if (!streamingMsgIds.contains(msgId)) return@runCatching
+                // 保留 pending 标记：进程真死时 settleStalePending 靠它识别这一轮没跑完
+                localStore.updateMessageContent(msgId, segments + Segments.pending(), content)
+            }
+        }
     }
 
     /**
