@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import com.cjhsy.linkzone.MainActivity
 import com.cjhsy.linkzone.R
 import java.util.concurrent.atomic.AtomicInteger
@@ -24,6 +25,15 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class ChatGenerationForegroundService : Service() {
 
+    /**
+     * 生成期间持有的 partial wakelock。
+     *
+     * 前台服务只能降低进程被杀的概率，锁屏后 CPU 仍会休眠，导致流式连接
+     * 暂停、首 token 迟迟不到；部分 ROM 还会在休眠后回收进程。持有它就
+     * 能让 CPU 保持运行，直到本轮生成结束（[ACTION_RELEASE]）。
+     */
+    private var wakeLock: PowerManager.WakeLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -35,16 +45,45 @@ class ChatGenerationForegroundService : Service() {
         when (intent?.action) {
             ACTION_ACQUIRE -> {
                 val convId = intent.getStringExtra(EXTRA_CONV_ID).orEmpty()
+                acquireWakeLock()
                 // startForeground 在后台启动窗口/权限拒绝等场景会抛异常，
                 // 生成保活失败绝不能让聊天闪退（协程仍在进程内运行）
                 runCatching { startForegroundCompat(buildNotification(convId)) }
             }
             ACTION_RELEASE -> {
+                releaseWakeLock()
                 stopForegroundCompat()
                 stopSelf()
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        super.onDestroy()
+    }
+
+    /** 持有 partial wakelock；10 分钟上限兜底，避免异常路径下永久占用 */
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "linkzone:chat-generation"
+            ).apply {
+                setReferenceCounted(false)
+                acquire(10 * 60 * 1000L)
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        wakeLock = null
     }
 
     private fun startForegroundCompat(notification: Notification) {

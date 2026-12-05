@@ -3541,6 +3541,8 @@ class ChatViewModel(
                 // 快照留存：切走会话后收尾仍能拿到时间戳/版本段
                 pendingBotPlaceholders[botMsgId] = cleared
                 generatingBubbles[convId] = cleared
+                // 续写同样接受流式快照落库（消息 id 复用，进程被杀后保留续写内容）
+                streamingMsgIds.add(botMsgId)
                 if (isCurrent()) {
                     _state.value = _state.value.copy(
                         messages = _state.value.messages.map { m ->
@@ -3600,16 +3602,23 @@ class ChatViewModel(
                         placeholder.copy(segments = persistedSegs, seq = seq)
                     } else null
                 }.getOrNull()
+                if (isCurrent()) {
+                    // 占位必须真正进入消息流：只做 map 对「还不存在的消息」是空操作，
+                    // 后续所有流式刷新都会因为找不到 msgId 被丢弃，最终整条回复不显示。
+                    val shown = persisted ?: placeholder
+                    _state.value = _state.value.copy(
+                        messages = if (_state.value.messages.any { it.id == botMsgId }) {
+                            _state.value.messages.map {
+                                if (it.id == botMsgId) it.copy(seq = shown.seq) else it
+                            }
+                        } else {
+                            _state.value.messages + shown
+                        }
+                    )
+                }
                 if (persisted != null) {
                     pendingBotPlaceholders[botMsgId] = persisted
                     generatingBubbles[convId] = persisted
-                    if (isCurrent()) {
-                        _state.value = _state.value.copy(
-                            messages = _state.value.messages.map {
-                                if (it.id == botMsgId) it.copy(seq = persisted.seq) else it
-                            }
-                        )
-                    }
                 }
             }
 
@@ -4162,7 +4171,7 @@ class ChatViewModel(
         // 思考内容也要参与「是否变化」：只更新 thinking 时 md 不变，
         // 旧判断会直接 return，导致思考块在流式期间一直停在上一次内容。
         val sameThinking = target.segments
-            ?.firstOrNull { it.type == "thinking" }?.get("content").orEmpty() == mergedThinking
+            ?.firstOrNull { it.type == "thinking" }?.get("text").orEmpty() == mergedThinking
         val alreadySame = target.content == md &&
             sameThinking &&
             target.segments?.any { it.type == "markdown" && it.get("content") == md } == true &&

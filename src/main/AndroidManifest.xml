@@ -20,6 +20,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 生成期间持有 partial wakelock：锁屏后 CPU 不休眠，流式响应才能继续收 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- 本地工具：通讯录 / 短信 / 通话记录读取（用户显式开启对应工具时才动态申请） -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
