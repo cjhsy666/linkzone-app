@@ -92,10 +92,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -190,7 +188,9 @@ fun MessageItemView(
     // 长按弹出完整操作菜单；「自由复制」进入内联选择模式，点空白退出恢复原样
     var menuOpen by remember { mutableStateOf(false) }
     var freeCopy by remember { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
+    // 复制反馈分两处（对齐 dsh-go）：操作行让图标原地变 ✓，菜单点完会关闭，
+    // 所以额外弹一条「已复制」——否则用户不知道成没成。
+    val copyWithToast = rememberCopyAction(toast = true)
 
     // 段提取统一走 MessageNodes 扩展（thinking→思考面板；sys.ver/sys.br→过滤；其余→正文）
     val thinkingText = remember(message.id, message.segments) { message.thinkingText() }
@@ -481,7 +481,7 @@ fun MessageItemView(
                     versionIndex = versionIndex,
                     onSelectVersion = onSelectVersion,
                     timestamp = message.displayTimestamp(),
-                    onCopy = { clipboard.setText(AnnotatedString(copyableTextProvider())) },
+                    copyText = copyableTextProvider,
                     onEdit = onEdit,
                     onModify = onModify,
                     onRegenerate = onRegenerate
@@ -509,7 +509,7 @@ fun MessageItemView(
                         timestamp = message.displayTimestamp(),
                         speakKey = message.id,
                         speakTextProvider = copyableTextProvider,
-                        onCopy = { clipboard.setText(AnnotatedString(copyableTextProvider())) },
+                        copyText = copyableTextProvider,
                         onEdit = onModify,
                         onRegenerate = onRegenerate
                     )
@@ -542,7 +542,7 @@ fun MessageItemView(
                                 MessageMenuAction(
                                     icon = Icons.Filled.ContentCopy,
                                     label = "复制",
-                                ) { clipboard.setText(AnnotatedString(copyableTextProvider())) }
+                                ) { copyWithToast(copyableTextProvider()) }
                             )
                             add(
                                 MessageMenuAction(
@@ -915,7 +915,11 @@ private fun SelfMessageActionBar(
     versionIndex: Int,
     onSelectVersion: ((Int) -> Unit)?,
     timestamp: Long,
-    onCopy: () -> Unit,
+    /**
+     * 复制源。传 lambda 而不是成品字符串：流式期间这条气泡每 40~140ms
+     * 重组一次，提前拼接全文是纯浪费（点下去才需要）。
+     */
+    copyText: () -> String,
     onEdit: () -> Unit,
     onModify: () -> Unit,
     onRegenerate: () -> Unit
@@ -934,7 +938,7 @@ private fun SelfMessageActionBar(
                 modifier = Modifier.padding(end = 4.dp)
             )
         }
-        if (hasText) ActionBarIcon(Icons.Filled.ContentCopy, "复制", onCopy)
+        if (hasText) CopyIconButton(text = copyText, buttonSize = 28.dp)
         if (isLocal && canEdit) {
             ActionBarIcon(Icons.Filled.Edit, "编辑", onModify)
             ActionBarIcon(Icons.AutoMirrored.Filled.Send, "编辑重发", onEdit)
@@ -966,7 +970,8 @@ private fun MessageActionBar(
     speakKey: String? = null,
     /** 朗读文本按需取：生成中这行是隐藏的，没必要每帧拼全文 */
     speakTextProvider: (() -> String)? = null,
-    onCopy: () -> Unit,
+    /** 复制源：同 [speakTextProvider]，点下去才拼全文 */
+    copyText: () -> String,
     onEdit: () -> Unit,
     onRegenerate: () -> Unit
 ) {
@@ -976,7 +981,10 @@ private fun MessageActionBar(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (hasText) ActionBarIcon(Icons.Filled.ContentCopy, "复制", onCopy)
+        // 复制用带 ✓ 反馈的按钮：点完图标原地变对勾，1.4 秒后自己变回来。
+        // 不弹 Toast —— 操作行就在手指旁边，变个图标已经足够，
+        // 底部再弹一条只会让人分心。
+        if (hasText) CopyIconButton(text = copyText, buttonSize = 28.dp)
         if (canEdit && hasText) ActionBarIcon(Icons.Filled.Edit, "编辑回答", onEdit)
         // hasText 与「provider 返回非空」等价（见 MessageBubble 里的推导），
         // 所以这里用 hasText 判断是否显示按钮，不必提前拼接全文。
