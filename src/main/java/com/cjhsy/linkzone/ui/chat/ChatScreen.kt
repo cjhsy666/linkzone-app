@@ -393,6 +393,7 @@ fun ChatScreen(
                     },
                     onContinue = viewModel::continueGeneration,
                     onSelectVersion = viewModel::selectVersion,
+                    onOpenTrace = { showTrace = true },
                     modifier = Modifier.weight(1f),
                     userName = userProfile?.username.orEmpty(),
                     userAvatarUrl = userProfile?.avatarUrl.orEmpty(),
@@ -1167,6 +1168,8 @@ private fun MessageList(
     onQuote: (String) -> Unit = {},
     /** 打开交付文件（present 卡片点击）：切到工作区打开该文件 */
     onOpenFile: (String) -> Unit = {},
+    /** 打开本轮轨迹面板（消息尾部 sys.turn 脚注的「›」） */
+    onOpenTrace: () -> Unit = {},
     onContinue: () -> Unit = {},
     onSelectVersion: (String, Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -1432,6 +1435,7 @@ private fun MessageList(
                         onRegenerate = { onRegenerate(msg) },
                         onQuote = onQuote,
                         onOpenFile = onOpenFile,
+                        onOpenTrace = onOpenTrace,
                         onContinue = onContinue.takeIf { isLocal && !streaming },
                         userName = userName,
                         userAvatarUrl = userAvatarUrl,
