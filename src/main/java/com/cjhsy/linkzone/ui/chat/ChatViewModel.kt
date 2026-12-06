@@ -223,6 +223,19 @@ data class ChatUiState(
     val ready: Boolean = false,
     /** 待发送的回复引用（长按消息→回复），发送后自动清除 */
     val replyTo: MessageItem? = null,
+    /**
+     * 待插入输入框的引用片段（「选择文字」→「引用选中」）。
+     *
+     * # 为什么与 [replyTo] 分开
+     *
+     * [replyTo] 引用的是**整条消息**（显示在输入框上方的引用条，发送时
+     * 落成 reply 段）。这里是**一段文字**，用途不同：用户选中一句想要
+     * 追问，输入框里出现引用块，接着写自己的问题即可。
+     *
+     * 复用 replyTo 不行——它没有存放片段文本的地方，而把片段塞进
+     * MessageItem.content 会让引用条显示出一段并不属于那条消息的文字。
+     */
+    val quoteSeed: String? = null,
     /** 本地智能体会话正在流式生成中（显示停止按钮） */
     val generating: Boolean = false,
     /** ask_user 追问挂起中（非空时聊天页显示作答卡，提交后生成继续） */
@@ -5523,6 +5536,20 @@ class ChatViewModel(
 
     fun clearReplyTo() {
         _state.value = _state.value.copy(replyTo = null)
+    }
+
+    /**
+     * 「选择文字」→「引用选中」：把选中片段交给输入框。
+     *
+     * 输入栏消费后会调 [consumeQuoteSeed] 清掉，避免下次进入时重复插入。
+     */
+    fun setQuoteSeed(text: String) {
+        if (text.isBlank()) return
+        _state.value = _state.value.copy(quoteSeed = text)
+    }
+
+    fun consumeQuoteSeed() {
+        _state.value = _state.value.copy(quoteSeed = null)
     }
 
     /** 首条消息后用消息摘要重命名会话（豆包式）：默认标题 = 首条用户消息截断，本地/云端同规则。

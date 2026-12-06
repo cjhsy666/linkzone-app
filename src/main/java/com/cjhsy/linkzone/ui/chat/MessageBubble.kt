@@ -141,7 +141,7 @@ private val DOCUMENT_FRIENDLY_TYPES = setOf(
  *   与「重新生成」（截断当前分支重答）；版本节点显示 ‹ n/m › 切换器
  * - AI/框架：长文本/Markdown 走无气泡全宽文档流 + 思考过程折叠面板 + 下方快捷操作行；
  *   本地会话可「编辑回答」（直接改内容）；IM 卡片类段（文件/名片/投票等）自动回落气泡
- * - 长按弹出完整操作菜单（复制/自由复制/回复/编辑/编辑重发/编辑回答/重生成/换模型/撤回/删除），
+ * - 长按弹出完整操作菜单（复制/选择文字/回复/编辑/编辑重发/编辑回答/重生成/换模型/撤回/删除），
  *   菜单显隐全部由能力参数决定（用户重新生成=截断重答；AI 重生成仅最后一条回复），不再靠消息 id 前缀猜测引擎
  *
  * @param isLocal 是否本地智能体会话（决定头像/署名/默认样式；编辑重发仅本地开放）
@@ -172,6 +172,13 @@ fun MessageItemView(
     onEdit: () -> Unit,
     /** 仅编辑（用户消息/AI 回答·本地）：直接改本条内容，不产生版本、不触发回复 */
     onModify: () -> Unit = {},
+    /**
+     * 「选择文字」→「引用选中」：把选中片段上抛给输入框。
+     *
+     * 与 [onReply] 的区别：[onReply] 引用整条消息（成 reply 段），
+     * 这里只带一段文字进输入框，用户接着写自己的问题。
+     */
+    onQuote: (String) -> Unit = {},
     onRegenerate: () -> Unit,
     /** 中断后「继续生成」回调；null 时不显示该按钮 */
     onContinue: (() -> Unit)? = null,
@@ -185,9 +192,16 @@ fun MessageItemView(
     /** 当前模型名（AI 消息署名显示「智能体名 · 模型名」） */
     modelName: String = ""
 ) {
-    // 长按弹出完整操作菜单；「自由复制」进入内联选择模式，点空白退出恢复原样
+    // 长按弹出完整操作菜单
     var menuOpen by remember { mutableStateOf(false) }
-    var freeCopy by remember { mutableStateOf(false) }
+    // 「选择文字」面板：null = 关闭。
+    //
+    // # 为什么不再有 freeCopy 布尔模式
+    //
+    // 旧实现让整条消息进入「自由复制」模式：气泡内部换手势、长按不再弹菜单、
+    // 点任意位置退出。三个后果——状态看不见、退出方式不可发现、和长按抢手势。
+    // 现在划选发生在一个独立面板里，原位交互完全不受影响。
+    var selectTextOpen by remember { mutableStateOf(false) }
     // 复制反馈分两处（对齐 dsh-go）：操作行让图标原地变 ✓，菜单点完会关闭，
     // 所以额外弹一条「已复制」——否则用户不知道成没成。
     val copyWithToast = rememberCopyAction(toast = true)
@@ -268,12 +282,7 @@ fun MessageItemView(
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (freeCopy) Modifier.combinedClickable(
-                onClick = { freeCopy = false },
-                onLongClick = null
-            ) else Modifier),
+        modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -360,10 +369,9 @@ fun MessageItemView(
                             .highlightBackground(highlightColor)
                             .combinedClickable(
                                 onClick = {
-                                    if (freeCopy) freeCopy = false
-                                    else if ((hasText || hasImage) && isLocal && !selfPureMedia) onModify()
+                                    if ((hasText || hasImage) && isLocal && !selfPureMedia) onModify()
                                 },
-                                onLongClick = { if (!freeCopy) menuOpen = true }
+                                onLongClick = { menuOpen = true }
                             )
                     ) {
                         SegmentContent(
@@ -371,13 +379,11 @@ fun MessageItemView(
                             fallback = message.content,
                             isSelf = false,
                             baseUrl = baseUrl,
-                            freeCopy = freeCopy,
                             // 与 AI 回复同一渲染器；短消息按内容收宽贴右，块级元素撑满 85% 限宽
                             fillWidth = false,
                             onMediaLongClick = { menuOpen = true },
                             onTextClick = {
-                                if (freeCopy) freeCopy = false
-                                else if ((hasText || hasImage) && isLocal && !selfPureMedia) onModify()
+                                if ((hasText || hasImage) && isLocal && !selfPureMedia) onModify()
                             }
                         )
                     }
@@ -391,8 +397,8 @@ fun MessageItemView(
                         // 流式生成时内容连续增长，禁用尺寸动画避免布局抖动卡顿
                         .then(if (streaming) Modifier else Modifier.animateContentSize())
                         .combinedClickable(
-                            onClick = { if (freeCopy) freeCopy = false },
-                            onLongClick = { if (interactionsEnabled && !freeCopy) menuOpen = true }
+                            onClick = { },
+                            onLongClick = { if (interactionsEnabled) menuOpen = true }
                         )
                 ) {
                     // 正文是否已有实质内容（思考结束后面板应自动收起）
@@ -417,9 +423,7 @@ fun MessageItemView(
                             fallback = "",
                             isSelf = false,
                             baseUrl = baseUrl,
-                            freeCopy = freeCopy,
                             onMediaLongClick = { if (interactionsEnabled) menuOpen = true },
-                            onTextClick = { if (freeCopy) freeCopy = false },
                             // 打字 pacing：只截取显示长度，其余原样传给渲染器。
                             // pacedText 为 null（非流式）时不做覆盖。
                             streamingTextOverride = pacedText?.let { shown ->
@@ -436,9 +440,7 @@ fun MessageItemView(
                             fallback = message.content,
                             isSelf = false,
                             baseUrl = baseUrl,
-                            freeCopy = freeCopy,
-                            onMediaLongClick = { if (interactionsEnabled) menuOpen = true },
-                            onTextClick = { if (freeCopy) freeCopy = false }
+                            onMediaLongClick = { if (interactionsEnabled) menuOpen = true }
                         )
                     } else if (thinkingText.isBlank()) {
                         Text(
@@ -454,17 +456,15 @@ fun MessageItemView(
                     isSelf = false,
                     highlightColor = highlightColor,
                     uploading = false,
-                    onClick = { if (freeCopy) freeCopy = false },
-                    onLongClick = { if (!freeCopy) menuOpen = true }
+                    onClick = { },
+                    onLongClick = { menuOpen = true }
                 ) {
                     SegmentContent(
                         segments = contentSegs.ifEmpty { null },
                         fallback = message.content,
                         isSelf = false,
                         baseUrl = baseUrl,
-                        freeCopy = freeCopy,
-                        onMediaLongClick = { menuOpen = true },
-                        onTextClick = { if (freeCopy) freeCopy = false }
+                        onMediaLongClick = { menuOpen = true }
                     )
                 }
             }
@@ -547,9 +547,9 @@ fun MessageItemView(
                             add(
                                 MessageMenuAction(
                                     icon = Icons.Filled.TextFormat,
-                                    label = "自由复制",
-                                    hint = "直接在原文上划选，点空白退出",
-                                ) { freeCopy = true }
+                                    label = "选择文字",
+                                    hint = "划选其中一段，可复制或引用",
+                                ) { selectTextOpen = true }
                             )
                         }
                         if (canReply) {
@@ -615,6 +615,30 @@ fun MessageItemView(
                         label = "删除",
                     ) { onDelete() },
                     onDismiss = { menuOpen = false },
+                )
+            }
+
+            // ---------- 选择文字面板 ----------
+            //
+            // 与菜单互斥：菜单点「选择文字」时先打开面板，菜单自己会
+            // dismiss（两个 ModalBottomSheet 叠在一起会互相挡）。
+            if (selectTextOpen) {
+                SelectTextSheet(
+                    text = copyableTextProvider(),
+                    markdown = contentSegs.any { it.type == "markdown" },
+                    onCopyAll = {
+                        copyWithToast(copyableTextProvider())
+                        selectTextOpen = false
+                    },
+                    // 云端 IM 没有「引用一段文字」的链路（reply 段只记整条消息），
+                    // 传 null 让面板不显示该按钮——显示一个点了没用的按钮更糟。
+                    onQuote = if (isLocal) {
+                        { selected ->
+                            onQuote(selected)
+                            selectTextOpen = false
+                        }
+                    } else null,
+                    onDismiss = { selectTextOpen = false },
                 )
             }
         }
