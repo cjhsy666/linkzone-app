@@ -213,8 +213,7 @@ internal fun parseAnsi(text: String): List<AnsiSpan> {
                 when (val code = codes[k]) {
                     0 -> { flush(); current = null }
                     in 30..37 -> { flush(); current = BASIC_ANSI[code - 30] }
-                    90 -> { flush(); current = 0x808080 }
-                    in 91..97 -> { flush(); current = BRIGHT_ANSI[code - 91] }
+                    in 90..97 -> { flush(); current = BRIGHT_ANSI[code - 90] }
                     39 -> { flush(); current = null }
                     // 38;5;n（256 色）/ 38;2;r;g;b（真彩）
                     38 -> {
