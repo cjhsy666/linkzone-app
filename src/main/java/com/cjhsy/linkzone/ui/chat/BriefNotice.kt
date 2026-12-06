@@ -17,7 +17,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -99,19 +101,41 @@ internal fun BriefNoticeBar(
 }
 
 /**
- * 「弹一条短提示」的能力，由聊天页提供。
+ * 「弹一条短提示」的全局出入口。
  *
- * # 为什么用 CompositionLocal 而不是一路传回调
+ * # 为什么用 object 而不是 CompositionLocal
  *
  * 触发点在很深的地方：消息气泡 → 长按菜单 → 菜单项点击。要让一个
  * 回调从 ChatScreen 传到那里，得穿过 MessageList → MessageItemView
  * → MessageMenuSheet 三层参数列表，而中间每一层都不关心这件事。
  *
- * CompositionLocal 正好表达「这是页面级能力，谁需要谁取」。
- * 默认值是空实现：在没有聊天页的环境（预览、测试）里调用不会崩，
- * 只是没有反馈——比 NullPointerException 好。
+ * 一开始用 CompositionLocal 下发，但 `CompositionLocalProvider` 包在
+ * ChatScreen 这种几百行的 Composable 里会把整个子树的作用域搞复杂——
+ * 出问题时编译器只会含糊地报「ChatTopBar 找不到」这类无关符号，
+ * 排查成本远高于收益。
+ *
+ * 这里照搬项目里 `TtsPlayer.currentKey` 的既有模式：object 持有
+ * mutableState，读取方自动重组。同样的角色，同样的写法。
+ *
+ * # 为什么是单一槽位而不是队列
+ *
+ * dsh-go 的 `showBriefNotice` 也是先 `removeCurrentSnackBar` 再 show：
+ * 连点两次复制不该排队叠两条提示，第二次直接顶掉第一次。
  */
-internal val LocalBriefNotice = compositionLocalOf<(String) -> Unit> { {} }
+internal object BriefNoticeCenter {
+
+    /** 当前显示的文案；null = 不显示。读取它的 Composable 会自动重组。 */
+    var message by mutableStateOf<String?>(null)
+        private set
+
+    fun show(text: String) {
+        message = text
+    }
+
+    fun clear() {
+        message = null
+    }
+}
 
 /**
  * 浮条停留时长，抄 dsh-go 的 `briefNoticeDuration`：

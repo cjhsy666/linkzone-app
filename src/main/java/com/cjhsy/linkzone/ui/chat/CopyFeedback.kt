@@ -110,8 +110,9 @@ internal fun shouldShowBriefNotice(showCopyButtonState: Boolean): Boolean = !sho
 internal fun rememberCopyAction(toast: Boolean = false): (String) -> Unit {
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
-    val notice = LocalBriefNotice.current
-    return remember(clipboard, haptic, notice, toast) {
+    // 不把 notice 放进 remember 的 key：BriefNoticeCenter 是 object，
+    // 它的身份永远不变，闭包里直接调用即可。
+    return remember(clipboard, haptic, toast) {
         { text: String ->
             runCatching { haptic.performHapticFeedback(HapticFeedbackType.ContextClick) }
             clipboard.setText(AnnotatedString(text))
@@ -120,7 +121,7 @@ internal fun rememberCopyAction(toast: Boolean = false): (String) -> Unit {
                 // showBriefNotice 一致：底部圆角浮条、1 秒淡出、可点掉。
                 // 不用系统 Toast —— 它不受应用主题控制，深色模式下
                 // 会在屏幕底部冒出一块突兀的浅色块。
-                notice(COPY_DONE_LABEL)
+                BriefNoticeCenter.show(COPY_DONE_LABEL)
             }
         }
     }
