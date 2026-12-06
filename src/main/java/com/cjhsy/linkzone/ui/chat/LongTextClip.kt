@@ -126,10 +126,15 @@ private fun countNewlines(text: String, start: Int, end: Int): Int {
     return count
 }
 
-/** 切点是否落在代理对（emoji）的第二半上。 */
+/**
+ * 切点是否落在代理对（emoji）的第二半上。
+ *
+ * 不能用 Dart 的 `codeUnitAt`（那是 UTF-16 码元）。Kotlin 的 `String` 下标
+ * 是按 UTF-16 码元索引的，`text[i].code` 拿到的就是单个码元，等价。
+ */
 private fun splitsSurrogate(text: String, index: Int): Boolean =
     index > 0 && index < text.length &&
-        (text.codeUnitAt(index - 1).code and 0xFC00) == 0xD800
+        (text[index - 1].code and 0xFC00) == 0xD800
 
 /**
  * 头部切点往前收：不拆代理对、不拆转义序列。

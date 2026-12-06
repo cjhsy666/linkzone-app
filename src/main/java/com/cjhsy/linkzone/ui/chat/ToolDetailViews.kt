@@ -1,6 +1,7 @@
 package com.cjhsy.linkzone.ui.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,7 +46,8 @@ import com.cjhsy.linkzone.ui.chat.md.rememberMdHighlightsBuilder
  */
 
 /** 详情区最高高度。与 dsh-go 的 `_kDetailMaxHeight = 280` 一致。 */
-private const val DETAIL_MAX_DP = 260
+/** 详情井的最大高度。internal：ClippedTextWell 是独立文件，也要用同一个值。 */
+internal const val DETAIL_MAX_DP = 260
 
 /** 单次最多渲染的行数：再多会拖慢首帧，且用户也不会逐行读。 */
 private const val MAX_RENDER_LINES = 500
@@ -101,44 +103,59 @@ internal fun DiffLinesView(
     ) {
         val hScroll = rememberScrollState()
         Column(Modifier.horizontalScroll(hScroll)) {
-            fun emit(rows: List<DiffLine>) {
-                rows.forEach { line ->
-                    val (bg, fg) = when (line.kind) {
-                        DiffKind.Add -> addTint.copy(alpha = 0.14f) to addTint
-                        DiffKind.Del -> delTint.copy(alpha = 0.14f) to delTint
-                        DiffKind.Hunk -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) to
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                        DiffKind.Meta -> Color.Transparent to onSurface.copy(alpha = 0.5f)
-                        DiffKind.Context -> Color.Transparent to ctx
-                    }
-                    Text(
-                        text = line.text.ifEmpty { " " },
-                        style = monoStyle,
-                        color = fg,
-                        softWrap = false,
-                        maxLines = 1,
-                        // 底色只覆盖文字本身（含内边距）：在 horizontalScroll 里
-                        // fillMaxWidth 是无界约束下的空操作，硬写会让人误以为能铺满整行。
-                        modifier = Modifier
-                            .background(bg, RoundedCornerShape(2.dp))
-                            .padding(horizontal = 8.dp, vertical = 1.dp),
-                    )
-                }
-            }
             if (clip == null) {
-                emit(lines)
+                DiffRows(lines, addTint, delTint, ctx, onSurface)
             } else {
-                emit(clip.first)
+                DiffRows(clip.first, addTint, delTint, ctx, onSurface)
                 Text(
                     text = "⋯ 省略 ${lines.size - MAX_RENDER_LINES} 行",
                     style = monoStyle,
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                 )
-                emit(clip.second)
+                DiffRows(clip.second, addTint, delTint, ctx, onSurface)
             }
             Spacer(Modifier.height(4.dp))
         }
+    }
+}
+
+/**
+ * 一段 diff 行。
+ *
+ * 必须是顶层 Composable：局部函数 (fun) 里不能调用 @Composable，
+ * Kotlin 编译器会报 "Functions which invoke @Composable functions must be
+ * marked with the @Composable annotation"，而局部函数又没法加这个注解。
+ */
+@Composable
+private fun DiffRows(
+    rows: List<DiffLine>,
+    addTint: Color,
+    delTint: Color,
+    ctx: Color,
+    onSurface: Color,
+) {
+    rows.forEach { line ->
+        val (bg, fg) = when (line.kind) {
+            DiffKind.Add -> addTint.copy(alpha = 0.14f) to addTint
+            DiffKind.Del -> delTint.copy(alpha = 0.14f) to delTint
+            DiffKind.Hunk -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) to
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+            DiffKind.Meta -> Color.Transparent to onSurface.copy(alpha = 0.5f)
+            DiffKind.Context -> Color.Transparent to ctx
+        }
+        Text(
+            text = line.text.ifEmpty { " " },
+            style = monoStyle,
+            color = fg,
+            softWrap = false,
+            maxLines = 1,
+            // 底色只覆盖文字本身（含内边距）：在 horizontalScroll 里
+            // fillMaxWidth 是无界约束下的空操作，硬写会让人误以为能铺满整行。
+            modifier = Modifier
+                .background(bg, RoundedCornerShape(2.dp))
+                .padding(horizontal = 8.dp, vertical = 1.dp),
+        )
     }
 }
 
