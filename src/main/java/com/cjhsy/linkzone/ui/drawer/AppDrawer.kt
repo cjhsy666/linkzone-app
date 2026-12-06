@@ -66,6 +66,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -165,6 +166,7 @@ fun AppDrawer(
     onNavigate: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     // 待确认删除的会话（非空时弹确认框）
     var pendingDelete by remember { mutableStateOf<ConvItem?>(null) }
     // 待确认「清空云端聊天记录」（云端单例只能清空，不能删除）
@@ -185,8 +187,17 @@ fun AppDrawer(
     fun agentIdOf(conv: ConvItem): String =
         ConversationHostGrouping.hostOf(conv).id.orEmpty()
 
-    // 会话区视图：按时间（默认，对齐 DeepSeek）/ 按智能体
-    var groupByAgent by remember { mutableStateOf(false) }
+    // 会话区视图：按智能体（默认）/ 按时间。
+    //
+    // 初始值来自持久化偏好，切换时写回——旧实现用 `remember` 存在内存里，
+    // 抽屉一旦被重建（切宿主、进程被杀后恢复）就回到默认值，用户每次都得重选。
+    // 用 remember(Context) 缓存实例，避免每次重组都 new 一个 SharedPreferences 包装。
+    val drawerPrefs = remember(context) {
+        com.cjhsy.linkzone.core.storage.DrawerPrefs(context)
+    }
+    var groupByAgent by remember(drawerPrefs) {
+        mutableStateOf(drawerPrefs.groupByAgent)
+    }
     // 收起的智能体分组（默认全部展开）
     val collapsedAgents = remember { mutableStateListOf<String>() }
 
@@ -424,7 +435,12 @@ fun AppDrawer(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { groupByAgent = !groupByAgent }
+                        .clickable {
+                            val next = !groupByAgent
+                            groupByAgent = next
+                            // 写回设备级偏好：下次开抽屉沿用这次的选择
+                            drawerPrefs.groupByAgent = next
+                        }
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
                 Spacer(Modifier.width(2.dp))
@@ -524,24 +540,39 @@ fun AppDrawer(
                         items(normal, key = { it.id }) { conv -> convRow(conv, false) }
                     }
                 } else if (groupByAgent) {
-                    // 按智能体分组：组头可折叠，组内保持置顶优先 + 最近优先
-                    agentGroups.forEach { group ->
-                        val key = "ag-" + group.host.encode()
-                        val expanded = key !in collapsedAgents
-                        item(key = key) {
-                            AgentGroupHeader(
-                                name = group.label,
-                                count = group.conversations.size,
-                                expanded = expanded,
-                                onClick = {
-                                    if (expanded) collapsedAgents.add(key)
-                                    else collapsedAgents.remove(key)
-                                }
-                            )
+                    // 按智能体分组：组头可折叠，组内保持置顶优先 + 最近优先。
+                    //
+                    // 只有一组时（常见：只配了一个智能体）不显示组头，直接平铺——
+                    // 那时组头除了多占一行、把所有会话缩进 34dp 之外没有任何信息量，
+                    // 还会让人怀疑「我的会话怎么都缩进了」。
+                    // 注意这里**不能**掉到下面的时间轴分支：那时按钮写着「按时间」，
+                    // 列表却是按智能体排的，用户点一下反而看不出变化。
+                    if (agentGroups.size <= 1) {
+                        val only = agentGroups.firstOrNull()
+                        if (only != null) {
+                            items(only.conversations, key = { it.id }) { conv ->
+                                convRow(conv, false)
+                            }
                         }
-                        if (expanded) {
-                            items(group.conversations, key = { it.id }) { conv ->
-                                convRow(conv, true)
+                    } else {
+                        agentGroups.forEach { group ->
+                            val key = "ag-" + group.host.encode()
+                            val expanded = key !in collapsedAgents
+                            item(key = key) {
+                                AgentGroupHeader(
+                                    name = group.label,
+                                    count = group.conversations.size,
+                                    expanded = expanded,
+                                    onClick = {
+                                        if (expanded) collapsedAgents.add(key)
+                                        else collapsedAgents.remove(key)
+                                    }
+                                )
+                            }
+                            if (expanded) {
+                                items(group.conversations, key = { it.id }) { conv ->
+                                    convRow(conv, true)
+                                }
                             }
                         }
                     }
