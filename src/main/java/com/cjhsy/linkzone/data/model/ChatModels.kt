@@ -424,6 +424,19 @@ object Segments {
         output: String,
         ok: Boolean = true,
         status: String? = null,
+        /**
+         * 该工具执行耗时（毫秒）；0 = 未记录（云端会话 / 旧数据 / 没跑过）。
+         *
+         * # 为什么给工具记耗时
+         *
+         * 轨迹面板按真实时间铺时间轴：模型段和工具段各占多久，一眼能看出
+         * 「这次慢在模型还是慢在工具」。没有这个数字，工具段只能画成零宽，
+         * 整条时间轴全被模型占着 —— 那正是旧会话详情页看不出的结论。
+         *
+         * 只对**真正执行过**的调用有意义：被拒绝/被中断的没跑过，写 0
+         * 而不是猜一个数。（seg() 对 0L 会省略该字段。）
+         */
+        durationMs: Long = 0L,
     ) = seg(
         "tool",
         "call_id" to callId,
@@ -432,6 +445,7 @@ object Segments {
         "output" to output,
         "ok" to ok,
         "status" to status,
+        "ms" to durationMs,
     )
 
     /**

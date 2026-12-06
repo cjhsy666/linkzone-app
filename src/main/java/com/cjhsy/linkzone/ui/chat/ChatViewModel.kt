@@ -296,6 +296,17 @@ data class ChatUiState(
      /** 本轮已产出的字符数（活动条上显示进度） */
      val generatingChars: Int = 0,
      /**
+      * 本轮实时轨迹（生成中逐步增长，结束后收尾）。
+      *
+      * 放在 UI state 而不是消息段里：轨迹要随生成**实时变**，而消息段是
+      * 落库用的终态。两者混在一起会出现「库里存了半截轨迹」这种不一致。
+      *
+      * 生成结束、气泡落库后这里清空——历史轮次的轨迹由 `sys.turn` 段重建。
+      */
+     val liveTrace: TurnTrace = TurnTrace(),
+     /** 本轮是否在等用户（审批/提问悬挂），轨迹面板据此标出「等你」 */
+     val liveTraceWaiting: Boolean = false,
+     /**
       * 本次会话内是否发生过上下文压缩。
       *
       * 压缩产生的检查点只存在内存（`manualCheckpoint` / 阶梯截断时临时构造），
@@ -3723,6 +3734,10 @@ class ChatViewModel(
                 generating = true,
                 generatingStartedAt = startedAt,
                 generatingChars = 0,
+                // 新一轮：清掉上一轮的轨迹。不清的话面板会先显示上一轮的
+                // 段落，再被新事件覆盖——看起来像「这轮一开始就跑了 30 秒」。
+                liveTrace = TurnTrace(),
+                liveTraceWaiting = false,
             )
         }
 
@@ -3997,6 +4012,28 @@ class ChatViewModel(
                             durationMs = u.durationMs,
                         )
                     }
+                    /*
+                     * 实时轨迹：这一步的 token 数到了。
+                     *
+                     * Usage 事件在一步结束时发出（引擎在清空消息上的 usage 前
+                     * 抓一次），所以这里同时知道「这一步结束了」和「它用了多少
+                     * token」。把该步最后一个还没收尾的 MODEL 段补上 token 与
+                     * 结束时刻——面板上那一行才会从「进行中」变成「13 秒 · 2.2k」。
+                     *
+                     * 为什么用 durationMs 而不是当前时刻来收尾：引擎的
+                     * durationMs 是它对「这一步花了多久」的权威口径（含工具
+                     * 执行）。用 now 会把事件排队/节流的延迟算进去，偏大。
+                     */
+                    if (isCurrent()) {
+                        _state.value = _state.value.copy(
+                            liveTrace = finishStep(
+                                _state.value.liveTrace,
+                                promptTokens = u.promptTokens.toLong(),
+                                completionTokens = u.completionTokens.toLong(),
+                                durationMs = u.durationMs,
+                            ),
+                        )
+                    }
                 },
                 // 中断标记按会话读取：并行时 A 会话停止不能影响 B 会话
                 interruptedFn = { convId in interruptedConvs },
@@ -4021,6 +4058,49 @@ class ChatViewModel(
 
             val result = engine.run(spec, host) { event ->
                 when (event) {
+                    /*
+                     * 实时轨迹：这一步开始了。
+                     *
+                     * 开一段 MODEL，起点用引擎的时钟。为什么不等这一步结束再记：
+                     * 生成中的面板要能看到「当前这步已经跑了 12 秒」，等结束
+                     * 才记就等于面板永远是空的（这一轮只有最后一步会显示）。
+                     */
+                    is com.cjhsy.linkzone.ai.exec.ExecutionEvent.StepStarted -> {
+                        if (isCurrent()) {
+                            _state.value = _state.value.copy(
+                                liveTrace = appendTrace(
+                                    _state.value.liveTrace,
+                                    TraceSeg(
+                                        step = event.step,
+                                        kind = TraceSeg.Kind.MODEL,
+                                        startAt = event.startedAt,
+                                    ),
+                                ).let { if (it.startAt > 0L) it else it.copy(startAt = event.startedAt) },
+                            )
+                        }
+                    }
+                    /*
+                     * 实时轨迹：这一步要说完了，工具即将开跑。
+                     *
+                     * 把当前 MODEL 段在工具开跑处**截断**（它实际只跑到这里），
+                     * 再单开一段 TOOL。这样面板上「模型 13 秒 / 工具 0.1 秒」
+                     * 才是真的分开，而不是把两步的合计摊一半。
+                     *
+                     * 注意此刻还收不到 token 数（Usage 事件在这一步结束才来），
+                     * token 由后面的 Usage/StepSpan 补进对应段。
+                     */
+                    is com.cjhsy.linkzone.ai.exec.ExecutionEvent.ToolsStarting -> {
+                        if (isCurrent()) {
+                            _state.value = _state.value.copy(
+                                liveTrace = splitAtTools(
+                                    _state.value.liveTrace,
+                                    step = event.step,
+                                    at = event.startedAt,
+                                    toolNames = event.toolNames,
+                                ),
+                            )
+                        }
+                    }
                     is com.cjhsy.linkzone.ai.exec.ExecutionEvent.TextUpdate -> {
                         latestText = event.text
                         if (isCurrent()) {
@@ -4206,10 +4286,22 @@ class ChatViewModel(
                 generatingBubbles.remove(convId)
                 // 只有当前会话才复位界面上的生成态
                 if (isCurrentNow) {
+                    /*
+                     * 轨迹封口，但**不清空**。
+                     *
+                     * 用户点开活动条是为了「刚才那轮到底慢在哪」——这个诉求
+                     * 在生成结束后依然存在，甚至更常发生（生成中他多半在看
+                     * 回复正文）。清空会让面板在结束那一刻突然变空。
+                     *
+                     * 保留到下一轮开始（runLocalGeneration 开头会重置）。
+                     * 历史轮次的轨迹另由 sys.turn 段的 spans 重建，两者不冲突。
+                     */
                     _state.value = _state.value.copy(
                         generating = false,
                         generatingStartedAt = 0L,
                         generatingChars = 0,
+                        liveTrace = sealTrace(_state.value.liveTrace, System.currentTimeMillis()),
+                        liveTraceWaiting = false,
                     )
                 }
             }
@@ -5623,6 +5715,117 @@ class ChatViewModel(
             }
         }
         return Segments.present(files)
+    }
+
+    /*
+     * ---------- 实时轨迹的累积 ----------
+     *
+     * 为什么不写成一个可变对象：_state 是 immutable 的 snapshot，每次更新
+     * 都整体替换。轨迹的累积也必须走同一条路，否则「界面上显示的轨迹」与
+     * 「state 里的轨迹」会分叉（一个改了、一个没改），下次重组就跳回去。
+     *
+     * 三个函数各管一个事件，职责单一：
+     *   appendTrace  ← StepStarted（开新 MODEL 段）
+     *   splitAtTools ← ToolsStarting（截断 MODEL、开 TOOL 段）
+     *   finishStep   ← Usage（收尾该步、回填 token）
+     */
+
+    /**
+     * 开一段新 MODEL 段。
+     *
+     * 同一 step 已经有 MODEL 段时替换而不是追加：理论上 StepStarted 每步
+     * 只发一次，但「引擎重启/重试」时同一 step 可能重来。追加会让面板上
+     * 出现两根同一步的模型条，看着像跑了两次。
+     */
+    private fun appendTrace(trace: TurnTrace, seg: TraceSeg): TurnTrace {
+        val kept = trace.segs.filterNot { it.step == seg.step && it.kind == TraceSeg.Kind.MODEL }
+        return trace.copy(
+            segs = kept + seg,
+            // startAt 记**本轮**起点，不是这一步：时间轴要从第一次开跑铺起
+            startAt = if (trace.startAt > 0L) trace.startAt else seg.startAt,
+        )
+    }
+
+    /**
+     * 模型说完了，工具即将开跑：把当前 MODEL 段在 [at] 截断，另开 TOOL 段。
+     *
+     * # 为什么必须截断
+     *
+     * MODEL 段的 startAt 是这一步开始。若不截断，它会在 finishStep 时被
+     * 一直算到「这一步整体结束」——包含了工具那段时间。面板上就会看到
+     * 「模型 13 秒」，而实际上模型只想了 12.9 秒、工具跑了 0.1 秒，且总
+     * 时间轴被重复计算（模型段和工具段重叠）。
+     *
+     * 找到该 step 最后一个还没收尾的 MODEL 段来截断（正常只有一个）。
+     */
+    private fun splitAtTools(
+        trace: TurnTrace,
+        step: Int,
+        at: Long,
+        toolNames: List<String>,
+    ): TurnTrace {
+        val segs = trace.segs.toMutableList()
+        // 从后往前找该步最后一个仍开放的 MODEL 段
+        val idx = segs.indexOfLast {
+            it.step == step && it.kind == TraceSeg.Kind.MODEL && it.open
+        }
+        if (idx >= 0) {
+            val m = segs[idx]
+            // 截断点不能早于起点（时钟回拨/事件乱序时保护）
+            segs[idx] = m.copy(endAt = at.coerceAtLeast(m.startAt))
+        }
+        segs += TraceSeg(
+            step = step,
+            kind = TraceSeg.Kind.TOOL,
+            startAt = at,
+            toolName = toolNames.firstOrNull().orEmpty(),
+            toolCount = toolNames.size,
+        )
+        return trace.copy(segs = segs)
+    }
+
+    /**
+     * 这一步跑完：收尾该步所有仍未结束的段，并把 token 回填到 MODEL 段。
+     *
+     * [durationMs] 是引擎给的「这一步花了多久」（模型 + 工具合计）。用它
+     * 反推结束时刻，而不是用 now：事件是排队消费的，now 会比真实结束晚
+     * 几十毫秒到几百毫秒（重试退避时更夸张），会让时间轴尾部长出一截空白。
+     */
+    private fun finishStep(
+        trace: TurnTrace,
+        promptTokens: Long,
+        completionTokens: Long,
+        durationMs: Long,
+    ): TurnTrace {
+        val openStep = trace.segs.lastOrNull { it.open }?.step ?: return trace
+        val stepStart = trace.segs
+            .filter { it.step == openStep }
+            .minOfOrNull { it.startAt } ?: return trace
+        val stepEnd = stepStart + durationMs
+
+        val segs = trace.segs.map { s ->
+            if (s.step != openStep) return@map s
+            val closed = if (s.open) s.copy(endAt = stepEnd.coerceAtLeast(s.startAt)) else s
+            // token 只回填到 MODEL 段：工具步没有 token 的概念
+            if (closed.kind == TraceSeg.Kind.MODEL) {
+                closed.copy(
+                    promptTokens = promptTokens,
+                    completionTokens = completionTokens,
+                )
+            } else {
+                closed
+            }
+        }
+        return trace.copy(segs = segs)
+    }
+
+    /** 本轮结束时给轨迹封口（Finished / 异常 / 中断都走这里） */
+    private fun sealTrace(trace: TurnTrace, now: Long): TurnTrace {
+        if (!trace.running) return trace
+        return trace.copy(
+            segs = trace.segs.map { if (it.open) it.copy(endAt = now) else it },
+            endAt = now,
+        )
     }
 
     private fun errorJson(message: String): String =

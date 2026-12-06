@@ -51,6 +51,44 @@ sealed interface ExecutionEvent {
     data class Sources(val sources: List<SourceRef>) : ExecutionEvent
 
     /**
+     * 一步开始了（模型请求即将发出）。
+     *
+     * # 为什么需要这个事件
+     *
+     * 轨迹面板要**实时增长**：用户点开「本轮轨迹」时，这一轮可能才跑到第 3 步，
+     * 面板上应该已经能看到前两步各花了多久，而不是等整轮结束才有内容。
+     *
+     * 没有它的话，[StepSpan] 只在一步**结束时**才攒进列表，生成中的面板只能
+     * 显示一个空壳 + 一个走秒的总时长，看不出「前两步慢在哪」。
+     *
+     * # 为什么带 startedAt 而不是让 UI 自己记
+     *
+     * UI 拿不到「这一步什么时候开始的」——它只看到一堆 chunk。用引擎自己的
+     * 时钟（[ExecutionHost.now]）保证和 [StepSpan.durationMs] 同一口径，
+     * 中途切会话 / 重建 UI 也不会把起点算错。
+     */
+    data class StepStarted(
+        val step: Int,
+        val startedAt: Long,
+    ) : ExecutionEvent
+
+    /**
+     * 这一步要执行工具了（模型已说完，工具即将开跑）。
+     *
+     * 引擎里 [StepSpan.durationMs] 是「模型 + 工具」的合计。轨迹面板要分别
+     * 显示两者，所以在工具真正开跑前把时刻发出来 —— 面板据此把这一步切成
+     * 「模型段」和「工具段」两根条，而不是一根看不出构成的粗条。
+     *
+     * 参数是即将执行的工具**名字**（可能多个）：并行执行时它们同时跑，
+     * 面板画成一段而不是多条。
+     */
+    data class ToolsStarting(
+        val step: Int,
+        val startedAt: Long,
+        val toolNames: List<String>,
+    ) : ExecutionEvent
+
+    /**
      * 工具调用的**中间态**：参数正在流式生成，或已派发等待结果。
      *
      * # 为什么需要它
