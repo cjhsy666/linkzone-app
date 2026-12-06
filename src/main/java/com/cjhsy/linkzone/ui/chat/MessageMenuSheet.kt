@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -68,6 +69,7 @@ import coil.compose.AsyncImage
  * 动作列表由调用方按「能力参数」拼装（`canReply` / `canRegenerate` …），
  * 这里只负责**呈现**。菜单显隐仍由 MessageBubble 决定，行为与旧版一致。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MessageMenuSheet(
     /** 预览文本：长按那条消息的正文 */
