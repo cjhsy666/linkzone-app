@@ -133,10 +133,7 @@ internal fun imageMimeOf(path: String): String? =
  * 一次任务常产出「代码 + 报告 + 截图」。分三次 present 会插三张卡片，
  * 视觉上割裂；一次传数组能画成一组。
  */
-fun buildPresentTool(
-    /** 校验路径存在并返回规范化的相对路径；不存在返回 null */
-    resolve: (String) -> String?,
-): Tool = Tool(
+fun buildPresentTool(): Tool = Tool(
     name = "present",
     description = """
         Hand files to the person: they appear as cards under your reply, and tapping one opens it.
@@ -180,18 +177,23 @@ fun buildPresentTool(
             return@Tool listOf(UIMessagePart.Text(errorJsonOf2("files is empty")))
         }
         val presented = mutableListOf<Pair<String, String>>()
-        val missing = mutableListOf<String>()
+        val rejected = mutableListOf<String>()
         arr.forEach { el ->
             val o = el as? kotlinx.serialization.json.JsonObject ?: return@forEach
             val raw = o["path"]?.jsonPrimitive?.contentOrNull?.trim()
             if (raw.isNullOrBlank()) return@forEach
             val note = o["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            val resolved = resolve(raw)
-            if (resolved == null) missing.add(raw) else presented.add(resolved to note)
+            // 规范化：拦掉越界路径。这层只是防止把明显的错路径画成卡片，
+            // 真正的安全检查在 WorkspaceBackend。
+            if (raw.contains("..")) {
+                rejected.add(raw)
+                return@forEach
+            }
+            presented.add(raw.trimStart('/') to note)
         }
         if (presented.isEmpty()) {
             return@Tool listOf(UIMessagePart.Text(errorJsonOf2(
-                "这些文件在工作区里不存在：${missing.joinToString("、")}"
+                "没有可交付的路径" + if (rejected.isNotEmpty()) "（含 .. 的路径不允许：${rejected.joinToString("、")}）" else ""
             )))
         }
         listOf(
@@ -199,9 +201,10 @@ fun buildPresentTool(
                 buildJsonObject {
                     put("success", true)
                     put("count", presented.size)
-                    if (missing.isNotEmpty()) {
-                        put("missing", buildJsonArray { missing.forEach { add(it) } })
+                    if (rejected.isNotEmpty()) {
+                        put("rejected", buildJsonArray { rejected.forEach { add(it) } })
                     }
+                    put("hint", "这些文件已经显示在回答下方，点开即可查看。")
                 }.toString()
             ),
         )
