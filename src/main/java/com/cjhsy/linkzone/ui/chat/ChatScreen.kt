@@ -115,7 +115,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -127,7 +126,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -691,6 +689,36 @@ fun ChatScreen(
         )
     }
 
+    /*
+     * 短提示浮条：压在输入胶囊正上方。
+     *
+     * # 为什么要套一层 Box
+     *
+     * `Modifier.align` 是 BoxScope 的扩展函数，只能在某个 Box 的
+     * content lambda 里调用。根 Box 的 lambda 里可以直接用，但这里
+     * 再套一层是为了不受外层 padding 影响——外层 Box 没有 padding，
+     * 套不套都行，这里保留一层作为显式的对齐容器。
+     *
+     * # 位置
+     *
+     * 根 Box 内、Surface 外：Surface 里有 imePadding，键盘弹起时
+     * 浮条会被顶到屏幕上方，反而盖住正文。
+     *
+     * # 距底 64dp
+     *
+     * 输入胶囊约 44dp + 底部 padding 10dp ≈ 54dp，留 10dp 呼吸。
+     * 再高就会挡住最后一行消息。
+     */
+    Box(Modifier.fillMaxSize()) {
+        BriefNoticeBar(
+            message = BriefNoticeCenter.message,
+            onDismiss = { BriefNoticeCenter.clear() },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 64.dp),
+        )
+    }
     }  // Box
 
     // ---------- 新建对话确认 ----------
@@ -1512,177 +1540,6 @@ private fun ToolApprovalCard(
     }
 }
 
-/**
- * ask_user 追问作答卡（HITL）：
- * 模型调用 ask_user 后生成挂起，此卡浮在输入栏上方收集答案。
- * 每题支持：选项 chips（单选/多选）+ 自定义文本，提交后以 {问题id: 答案} 回传工具。
- */
-@Composable
-private fun AskUserAnswerCard(
-    prompt: AskUserPrompt,
-    onSubmit: (Map<String, String>) -> Unit,
-    onSkip: () -> Unit
-) {
-    // 题目 id → 已选选项集合（single 为 0/1 项，multi 可多项）
-    val selections = remember(prompt) { mutableStateMapOf<String, Set<String>>() }
-    // 题目 id → 自定义文本
-    val customs = remember(prompt) { mutableStateMapOf<String, String>() }
-
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(12.dp),
-        shadowElevation = 2.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Filled.HelpOutline,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "智能体需要补充信息",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(onClick = onSkip) {
-                    Text("跳过", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-
-            prompt.questions.forEach { q ->
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = q.question,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    if (q.options.isNotEmpty()) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(q.options) { opt ->
-                                val isSel = opt in (selections[q.id] ?: emptySet())
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(
-                                            if (isSel) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                                        )
-                                        .border(
-                                            BorderStroke(
-                                                1.dp,
-                                                if (isSel) MaterialTheme.colorScheme.primary
-                                                else Color.Transparent
-                                            ),
-                                            RoundedCornerShape(50)
-                                        )
-                                        .clickable {
-                                            val current = selections[q.id] ?: emptySet()
-                                            selections[q.id] = when {
-                                                q.selectionType == "single" ->
-                                                    if (isSel) emptySet() else setOf(opt)
-                                                isSel -> current - opt
-                                                else -> current + opt
-                                            }
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = opt,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (isSel) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = customs[q.id].orEmpty(),
-                        onValueChange = { customs[q.id] = it },
-                        placeholder = {
-                            Text(
-                                "自定义答案…",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        },
-                        textStyle = MaterialTheme.typography.bodySmall,
-                        shape = RoundedCornerShape(12.dp),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-
-            Button(
-                onClick = {
-                    val answers = prompt.questions.associate { q ->
-                        val picked = selections[q.id] ?: emptySet()
-                        val custom = customs[q.id]?.trim().orEmpty()
-                        val answer = (picked + listOfNotNull(custom.ifBlank { null }))
-                            .joinToString("、")
-                            .ifBlank { "（未作答）" }
-                        q.id to answer
-                    }
-                    onSubmit(answers)
-                },
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(40.dp)
-            ) {
-                Text("提交回答", style = MaterialTheme.typography.labelLarge)
-            }
-        }
-
-        /*
-         * 短提示浮条：压在输入胶囊正上方。
-         *
-         * # 为什么要套一层 Box
-         *
-         * `Modifier.align` 是 BoxScope 的扩展函数，只能在某个 Box 的
-         * content lambda 里调用。这里外面那层 Surface 并不提供
-         * BoxScope——直接写 align 会报「Unresolved reference 'align'」，
-         * 而且错误完全不提示「你不在 Box 里」，很容易误判成写错名字。
-         *
-         * 套一个 fillMaxSize 的 Box 最直接：它自己就是对齐容器，
-         * 子元素靠 align 定位，同时不改变任何布局尺寸（浮条本身
-         * 是 wrap 高度）。
-         *
-         * # 位置：根 Box 内、Surface 外
-         *
-         * 放 Surface 里会被 imePadding 顶到屏幕上方，键盘弹起时反而
-         * 盖住正文；而 Surface 外的那层根 Box 不受输入法影响。
-         *
-         * # 距底 64dp
-         *
-         * 输入胶囊约 44dp + 底部 padding 10dp ≈ 54dp，留 10dp 呼吸。
-         * 再高就会挡住最后一行消息。
-         */
-        Box(Modifier.fillMaxSize()) {
-            BriefNoticeBar(
-                message = BriefNoticeCenter.message,
-                onDismiss = { BriefNoticeCenter.clear() },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 64.dp),
-            )
-        }
-    }
-}
 
 /**
  * ask_user_for_photo 选图卡（HITL）：
