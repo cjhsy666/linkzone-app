@@ -461,7 +461,6 @@ private fun SegmentView(
  * dsh-go 还有 `succeeded` / `failed`，对应这里的 `ok` 真/假；
  * 它的 `cancelled` 与这里的 `interrupted` 是同义（轮次结束前没拿到结果）。
  */
-@Composable
 
 // ============================================================================
 // 联网搜索来源
