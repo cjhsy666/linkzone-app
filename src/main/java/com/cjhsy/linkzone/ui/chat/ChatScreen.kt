@@ -577,17 +577,31 @@ fun ChatScreen(
                 },
 
                 /*
+                /*
                  * 待办条：这一轮的分步清单。
                  *
-                 * 显示条件对齐 dsh-go 的 TodoDockSummary.of(items, running)：
-                 * 「有清单」就显示，不看是否在生成。理由是全完成时它仍有
-                 * 价值——它是这一轮的收尾凭据；只有下一轮开始时才由模型
-                 * 的 todo_write 替换掉。
+                 * 显示条件是「正在生成」或「还有未完成项」。
                  *
-                 * running 决定第二段文案是「正在：」还是「下一步：」：
-                 * 生成中用户想知道此刻在干什么，停下后用户想知道还剩什么。
+                 * # 上一版错在哪
+                 *
+                 * 上一版按 dsh-go 的 `TodoDockSummary.of(items, running)` 放宽成
+                 * 「有清单就显示」，理由是完成态的清单是「这一轮的收尾凭据」。
+                 *
+                 * 但 dsh-go 那个组件在**对话流里**，会随消息滚走；LinkZone 这根
+                 * 是压在输入框上方的**浮条**，它占的是每一屏都少一行对话的位置。
+                 * 全完成后它永远显示「6/6 · 全部完成」—— 一个再也不会变、
+                 * 也不提供新信息的状态。用户看到的就是一块常驻的死重。
+                 *
+                 * 「这一轮做完了什么」在对话里已经有记录（模型最后那条回复，
+                 * 加上各次工具卡），不需要一根常驻绿条再告示一遍。
+                 *
+                 * 所以：生成中保留（此时「做完了」是有信息量的 —— 说明接下来
+                 * 只剩写总结）；停下后只要还有未完成项也保留（用户要知道剩什么）；
+                 * 全完成且已停下就收走。
+                 *
+                 * running 决定第二段文案是「正在：」还是「下一步：」。
                  */
-                todoBar = if (state.todos.isNotEmpty()) {
+                todoBar = if (state.generating || state.todos.any { !it.isDone }) {
                     { TodoProgressBar(todos = state.todos, running = state.generating) }
                 } else null,
                 activityBar = if (state.generating) {
@@ -3226,47 +3240,42 @@ private fun TodoDockRow(
 }
 
 /**
- * 会话目标条（`create_goal` 设定的跨轮目标）。
+ * 会话目标条（`create_goal` 设定的跨轮目标），只在**进行中**时显示。
  *
  * # 和待办条的分工
  *
  * 待办条说「这一轮还剩几步」，目标条说「这段对话要达成什么」。
- * 叠在一起时待办在上、目标在下（趁手的位置留给即时的），
- * 但目标更「长久」，所以视觉上它更安静——除非它被标成完成。
+ * 目标更长久，所以它排在待办之上（离输入框更远），视觉也更安静。
  *
- * # 为什么完成的目标也显示
+ * # 为什么 done / abandoned 不显示
  *
- * 目标标 done 是一个**事件**——用户靠它确认「这活儿完了，可以问别的了」。
- * 如果标完立刻消失，用户会怀疑「是不是没生效」。这里让 done 态
- * 保留显示（绿色），下一条 create_goal 才替换它。
+ * 上一版让目标一直留着（绿色 + 「已完成」）。实际效果是：标完之后上方
+ * 永远压着一根绿色胶囊，一直到用户开新目标为止。它不提供任何新信息 ——
+ * 「目标完成了」这件事已经由模型那次 `update_goal` 的工具卡在对话里
+ * 记下了，那是带上下文的记录；一根常驻的绿条只是重复告示。
+ *
+ * 而它占的是输入框上方的永久位置，代价是每一屏都少一行对话。
+ *
+ * 所以这里只画 `active`。完成/放弃的状态回落成：工具卡在对话里留痕，
+ * 条本身收走。下一条 `create_goal` 到来时条会重新长出来。
  *
  * # 为什么没有进度
  *
  * 目标是一句话意图，不是可量化的清单。硬造一个百分比只会是假的。
- * 能给的只有「已进行 N 轮」——那是客观计数。
+ * 能给的只有「已进行 N 轮」—— 那是客观计数。
  */
 @Composable
 internal fun GoalBar(
     goal: com.cjhsy.linkzone.data.ai.SessionGoal,
     modifier: Modifier = Modifier,
 ) {
-    val done = goal.isDone
-    val abandoned = goal.status == com.cjhsy.linkzone.data.ai.SessionGoal.STATUS_ABANDONED
-    val accent = when {
-        done -> SuccessGreen
-        abandoned -> MaterialTheme.colorScheme.onSurfaceVariant
-        else -> MaterialTheme.colorScheme.primary
-    }
+    val accent = MaterialTheme.colorScheme.primary
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
-    DockSurface(modifier = modifier, accent = accent) {
+    DockSurface(modifier = modifier) {
         DockRow(
             leading = {
-                DockGlyph(
-                    icon = if (done) Icons.Filled.CheckCircle else Icons.Filled.Flag,
-                    color = accent,
-                    iconSize = 17.dp,
-                )
+                DockGlyph(icon = Icons.Filled.Flag, color = accent, iconSize = 17.dp)
             },
             content = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3277,9 +3286,7 @@ internal fun GoalBar(
                     )
                     Text(
                         text = goal.text,
-                        style = DockText.detail(
-                            if (done) muted.copy(alpha = 0.7f) else null
-                        ),
+                        style = DockText.detail(),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
@@ -3293,14 +3300,6 @@ internal fun GoalBar(
                         text = "${goal.rounds} 轮",
                         style = DockText.detail(muted),
                         fontFamily = FontFamily.Monospace,
-                    )
-                }
-            } else null,
-            trailing = if (done || abandoned) {
-                {
-                    Text(
-                        text = if (done) "已完成" else "已放弃",
-                        style = DockText.title(accent),
                     )
                 }
             } else null,
