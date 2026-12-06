@@ -73,9 +73,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -187,16 +191,31 @@ fun MessageItemView(
     // 段提取统一走 MessageNodes 扩展（thinking→思考面板；sys.ver/sys.br→过滤；其余→正文）
     val thinkingText = remember(message.id, message.segments) { message.thinkingText() }
     val contentSegs = remember(message.id, message.segments) { message.visibleSegments() }
-    val copyableText = remember(message.id, message.segments) {
-        contentSegs
-            .filter { it.type == "text" || it.type == "markdown" }
-            .map { it.get("text", "content") }
-            .filter { it.isNotBlank() }
-            .joinToString("\n")
-            .let { it.ifBlank { if (thinkingText.isNotBlank()) "" else message.content } }
-            .trim()
+    // 复制/朗读用的全文：**只在真正用到时**才拼接。
+    //
+    // 旧实现在组合期无条件 join 三段文本（thinking 之外的全部正文）。流式期间
+    // 每 40~140ms 就重组一次这条气泡，于是每帧做三次 O(n) 拷贝 + 一次大字符串
+    // 分配，而操作行在生成中是隐藏的（interactionsEnabled=false），这份文本
+    // 一次都没被读过。改成返回 lambda，点击时才执行。
+    val copyableTextProvider = remember(message.id, thinkingText, contentSegs) {
+        {
+            contentSegs
+                .filter { it.type == "text" || it.type == "markdown" }
+                .map { it.get("text", "content") }
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+                .let { it.ifBlank { if (thinkingText.isNotBlank()) "" else message.content } }
+                .trim()
+        }
     }
-    val hasText = copyableText.isNotBlank()
+    // 「有没有可复制的文字」只需要判断，不需要拼接：
+    // 任一段非空即为 true；全空时才回退 message.content（思考存在时不回退）。
+    // 与旧实现 `join 后 isNotBlank` 等价，但不分配大字符串。
+    val hasText = remember(message.id, thinkingText, contentSegs) {
+        contentSegs.any {
+            (it.type == "text" || it.type == "markdown") && it.get("text", "content").isNotBlank()
+        } || (thinkingText.isBlank() && message.content.isNotBlank())
+    }
     // 含图片段的消息同样允许编辑（编辑对话框支持保留/删除/新增图片）
     val hasImage = contentSegs.any { it.type == "image" || it.type == "flash" }
 
@@ -220,6 +239,29 @@ fun MessageItemView(
 
     // 生成中（内容未定稿）不弹菜单、不显示操作行
     val interactionsEnabled = !(streaming && !message.isSelf)
+
+    /*
+     * 打字 pacing（对齐 dsh-go 的 StreamPacer，见 widgets/stream_pacer.dart）。
+     *
+     * 服务端与合并器的输出天然是「块状」的：一次到 24 个字，界面就跳 24 个字。
+     * 帧率再高，观感也是「一顿一顿」。这里把到达量当目标，显示长度按帧往前追：
+     *
+     *   - 追上就停（不额外制造动画）；
+     *   - 落后越多追得越快，积压上限约 0.35 秒 —— 快模型不会被拖慢；
+     *   - 最低速率保证慢模型的最后几个字也能在合理时间内到齐。
+     *
+     * 只对正文生效，且只在 streaming 时启用；定稿后直接用完整文本。
+     */
+    val pacedText = if (streaming && !message.isSelf) {
+        // 只用最后一段正文的文本做 pacing：思考/工具段不会「打字」
+        val targetText = remember(contentSegs) {
+            contentSegs.lastOrNull { it.type == "markdown" || it.type == "text" }
+                ?.get("content", "text").orEmpty()
+        }
+        rememberPacedReveal(targetText)
+    } else {
+        null
+    }
 
     Column(
         modifier = Modifier
@@ -373,7 +415,15 @@ fun MessageItemView(
                             baseUrl = baseUrl,
                             freeCopy = freeCopy,
                             onMediaLongClick = { if (interactionsEnabled) menuOpen = true },
-                            onTextClick = { if (freeCopy) freeCopy = false }
+                            onTextClick = { if (freeCopy) freeCopy = false },
+                            // 打字 pacing：只截取显示长度，其余原样传给渲染器。
+                            // pacedText 为 null（非流式）时不做覆盖。
+                            streamingTextOverride = pacedText?.let { shown ->
+                                val full = contentSegs.lastOrNull {
+                                    it.type == "markdown" || it.type == "text"
+                                }?.get("content", "text").orEmpty()
+                                if (shown >= full.length) null else full.take(shown)
+                            },
                         )
                     } else if (message.content.isNotBlank()) {
                         // 无 segments 的兜底纯文本
@@ -427,7 +477,7 @@ fun MessageItemView(
                     versionIndex = versionIndex,
                     onSelectVersion = onSelectVersion,
                     timestamp = message.displayTimestamp(),
-                    onCopy = { clipboard.setText(AnnotatedString(copyableText)) },
+                    onCopy = { clipboard.setText(AnnotatedString(copyableTextProvider())) },
                     onEdit = onEdit,
                     onModify = onModify,
                     onRegenerate = onRegenerate
@@ -454,8 +504,8 @@ fun MessageItemView(
                         versionCount = versionCount,
                         timestamp = message.displayTimestamp(),
                         speakKey = message.id,
-                        speakText = copyableText,
-                        onCopy = { clipboard.setText(AnnotatedString(copyableText)) },
+                        speakTextProvider = copyableTextProvider,
+                        onCopy = { clipboard.setText(AnnotatedString(copyableTextProvider())) },
                         onEdit = onModify,
                         onRegenerate = onRegenerate
                     )
@@ -472,7 +522,7 @@ fun MessageItemView(
                         text = { Text("复制") },
                         onClick = {
                             menuOpen = false
-                            clipboard.setText(AnnotatedString(copyableText))
+                            clipboard.setText(AnnotatedString(copyableTextProvider()))
                         }
                     )
                     DropdownMenuItem(
@@ -893,7 +943,8 @@ private fun MessageActionBar(
     versionCount: Int,
     timestamp: Long,
     speakKey: String? = null,
-    speakText: String? = null,
+    /** 朗读文本按需取：生成中这行是隐藏的，没必要每帧拼全文 */
+    speakTextProvider: (() -> String)? = null,
     onCopy: () -> Unit,
     onEdit: () -> Unit,
     onRegenerate: () -> Unit
@@ -906,14 +957,16 @@ private fun MessageActionBar(
     ) {
         if (hasText) ActionBarIcon(Icons.Filled.ContentCopy, "复制", onCopy)
         if (canEdit && hasText) ActionBarIcon(Icons.Filled.Edit, "编辑回答", onEdit)
-        if (!speakKey.isNullOrBlank() && !speakText.isNullOrBlank()) {
+        // hasText 与「provider 返回非空」等价（见 MessageBubble 里的推导），
+        // 所以这里用 hasText 判断是否显示按钮，不必提前拼接全文。
+        if (!speakKey.isNullOrBlank() && speakTextProvider != null && hasText) {
             val context = LocalContext.current
             val playingThis = TtsPlayer.currentKey == speakKey
             ActionBarIcon(
                 icon = if (playingThis) Icons.Filled.Stop else Icons.Filled.VolumeUp,
                 label = if (playingThis) "停止朗读" else "朗读",
                 onClick = {
-                    TtsPlayer.toggle(context, speakKey, speakText)?.let { msg ->
+                    TtsPlayer.toggle(context, speakKey, speakTextProvider())?.let { msg ->
                         Toast.makeText(context, "朗读启动失败：$msg", Toast.LENGTH_SHORT).show()
                     }
                 },
@@ -1186,8 +1239,19 @@ internal fun ThinkingPanel(thinking: String, streaming: Boolean, durationMs: Lon
                     androidx.compose.animation.fadeOut(tween(180))
             ) {
                 // 思考正文：弱化次要信息观感（降透明 + 舒适行高）
+                //
+                // 流式期间只渲染**尾部窗口**。旧实现把整段思考塞进一个 Text：
+                // 推理模型的思考动辄几千字，每来一帧整段重新排版，思考块长得
+                // 比正文还慢——这正是「思考中…」那一块最卡的地方。
+                // dsh-go 的做法是 3 行窗口 + 只改 transform（thinking_pill.dart
+                // 的 _FluidTicker）。这里取等价的最小改动：恒定窗口，排版量不随
+                // 思考长度增长；结束（streaming=false）后恢复完整文本，用户仍能
+                // 展开看到全文。
+                val displayThinking = remember(thinking, streaming) {
+                    if (streaming) tailWindow(thinking, THINKING_WINDOW_CHARS) else thinking
+                }
                 Text(
-                    text = thinking,
+                    text = displayThinking,
                     style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                     modifier = Modifier
@@ -1202,6 +1266,97 @@ internal fun ThinkingPanel(thinking: String, streaming: Boolean, durationMs: Lon
 }
 
 // ============ 时间 / 文件工具 ============
+
+/**
+ * 打字 pacing：把「块状到达」的文本平滑成连续生长。
+ *
+ * 返回当前应当显示的**字符数**，由调用方按该长度截取文本。
+ *
+ * # 为什么需要
+ *
+ * 合并器与网络都让文字成块到达（一次 24 字）。即使帧率是 60fps，肉眼看到的
+ * 仍是「跳一下、停一下」。dsh-go 用 [StreamPacer] 解决同一问题：按到达速率
+ * 平滑出字，落后超限就加速。
+ *
+ * # 为什么用 withFrameNanos 而不是定时器
+ *
+ * 插入动画只有在下一帧绘制时才可见。用 `delay(16)` 驱动的独立循环会在
+ * 60fps 屏幕上产生与 vsync 错相的抖动；`withFrameNanos` 直接挂到绘制帧上，
+ * 每一帧推进一次，天然与屏幕同步，也不会在界面不可见时白烧 CPU。
+ *
+ * # 参数
+ *
+ * - 追赶上限 [PACER_MAX_LAG]：最多落后 0.35 秒的到达量。超过就全速追平，
+ *   避免「模型早写完了、界面还在慢慢打字」。
+ * - 最低速率 [PACER_MIN_CPS]：保证极慢的流也能在合理时间内出完。
+ */
+@Composable
+private fun rememberPacedReveal(target: String): Int {
+    // 目标长度变化时重算；文本被替换（重新生成）时长度会变小，同样能正确处理
+    val targetLen = target.length
+    var shown by remember { mutableIntStateOf(targetLen) }
+    // 到达速率估计（字符/秒），初始给一个保守值
+    var rate by remember { mutableFloatStateOf(60f) }
+    var lastFrame by remember { mutableLongStateOf(0L) }
+    var lastArrived by remember { mutableIntStateOf(targetLen) }
+
+    LaunchedEffect(targetLen) {
+        // 目标变短 = 文本被替换，直接落到新长度，不做「回缩动画」
+        if (targetLen < shown) {
+            shown = targetLen
+            lastArrived = targetLen
+        }
+        while (shown < targetLen) {
+            withFrameNanos { now ->
+                if (lastFrame == 0L) lastFrame = now
+                val dtSec = ((now - lastFrame) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
+                lastFrame = now
+
+                // 本帧新到达的量 -> 观测速率，指数平滑（时间常数约 0.8s）
+                val arrivedNow = targetLen - lastArrived
+                if (arrivedNow > 0) {
+                    val observed = arrivedNow / dtSec.coerceAtLeast(0.001f)
+                    val blend = 1f - kotlin.math.exp(-dtSec / 0.8f)
+                    rate += (observed - rate) * blend
+                    lastArrived = targetLen
+                }
+                val effectiveRate = rate.coerceAtLeast(PACER_MIN_CPS)
+                // 落后超过上限：全速追平（一帧内直接补齐）
+                val backlog = targetLen - shown
+                val maxLagChars = (effectiveRate * PACER_MAX_LAG).toInt().coerceAtLeast(1)
+                shown = if (backlog > maxLagChars) targetLen
+                else (shown + (effectiveRate * dtSec).toInt().coerceAtLeast(1))
+                    .coerceAtMost(targetLen)
+            }
+        }
+    }
+    return shown
+}
+
+private const val PACER_MAX_LAG = 0.35f
+private const val PACER_MIN_CPS = 24f
+
+
+ *
+ * 取值依据：思考正文用 bodySmall + 18sp 行高、面板最多 280dp 高，
+ * 约 15 行 × 平均 30 字 ≈ 450。留一点余量，让「快满屏」时还有一行缓冲，
+ * 不会出现「刚看到就滚走」。
+ */
+private const val THINKING_WINDOW_CHARS = 600
+
+/**
+ * 取文本尾部约 [maxChars] 个字符，并尽量对齐到行首。
+ *
+ * 对齐行首是为了不让窗口从一个词/一个句子的中间开始——那样第一行会是被
+ * 截断的半句，读起来像乱码。找不到换行就按字符硬截。
+ */
+private fun tailWindow(text: String, maxChars: Int): String {
+    if (text.length <= maxChars) return text
+    val cut = text.length - maxChars
+    val lineStart = text.indexOf('\n', cut)
+    val start = if (lineStart in cut until text.length - 1) lineStart + 1 else cut
+    return text.substring(start)
+}
 
 /** 消息时间：间隔超过 5 分钟才显示（由调用方判断），格式 HH:mm */
 // SimpleDateFormat 非线程安全，用 ThreadLocal 复用而不是每次调用新建

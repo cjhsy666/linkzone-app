@@ -1789,6 +1789,19 @@ class ChatViewModel(
         var streamReasoning = StringBuilder()
         var streamTools = mutableListOf<com.cjhsy.linkzone.data.repository.ToolTrace>()
         var streamStartTs = 0L
+        /**
+         * 上一次真正刷新过气泡的内容指纹。
+         *
+         * 服务端通道每收到一个 token 就推一个 ASSISTANT_CHUNK 事件，
+         * 而 showStreamingBubble 会重建三个段 + 复制整条消息列表。
+         * 本地通道有 40~140ms 节流，这条路径**一点都没有**——同样是流式，
+         * 「我的账号」通道比本机更卡，原因就在这里。
+         *
+         * 用「文本长度 + 思考长度 + 工具数」当指纹：这三项任一变化才重建，
+         * 同时把刷新间隔按 streamThrottleMs 分档，长回答自动降频。
+         */
+        var lastBubbleAt = 0L
+        var lastBubbleKey = ""
 
         harnessJob = viewModelScope.launch {
             val src = if (isRemote) harnessStore.remoteEvents(convId, from = 0L)
@@ -1804,7 +1817,19 @@ class ChatViewModel(
                                 if (streamStartTs == 0L) streamStartTs = System.currentTimeMillis() * 1000
                                 streamText.append(e.text)
                                 streamReasoning.append(e.reasoning)
-                                showStreamingBubble(convId, agentName, streamText, streamReasoning, streamTools, streamStartTs)
+                                // 节流 + 脏检查：见 lastBubbleKey 的说明
+                                val now = System.currentTimeMillis()
+                                val key = "${streamText.length}:${streamReasoning.length}:${streamTools.size}"
+                                if (key != lastBubbleKey &&
+                                    now - lastBubbleAt >=
+                                    com.cjhsy.linkzone.ai.exec.streamThrottleMs(streamText.length)
+                                ) {
+                                    lastBubbleKey = key
+                                    lastBubbleAt = now
+                                    showStreamingBubble(
+                                        convId, agentName, streamText, streamReasoning, streamTools, streamStartTs
+                                    )
+                                }
                             }
 
                             com.cjhsy.linkzone.data.remote.HarnessEventKind.TOOL_CALL -> {
@@ -1862,6 +1887,10 @@ class ChatViewModel(
                                     streamReasoning = StringBuilder()
                                     streamTools = mutableListOf()
                                     streamStartTs = 0L
+                                    // 复位节流状态：下一轮的首个 chunk 必须立刻上屏，
+                                    // 否则会等上一轮残留的时间戳，看起来像「卡住不动」
+                                    lastBubbleAt = 0L
+                                    lastBubbleKey = ""
                                     clearStreamingBubble()
                                 }
                                 reloadHarnessMessages(convId)
@@ -4178,25 +4207,29 @@ class ChatViewModel(
             target.segments?.filter { it.type == "tool" }.orEmpty() == toolSegs
         if (alreadySame) return
         val segments = buildStreamingSegments(target.segments, mergedThinking, toolSegs, md, statusHint)
+        val content = listOf(md, statusHint).filterNotNull()
+            .filter { it.isNotBlank() }.joinToString(" ")
         _state.value = _state.value.copy(
             // 只替换目标那条，其余保持原引用——`.map` 出来的新列表元素虽然相等，
             // 但下游 LazyColumn 的条目会认为自己变了。
             messages = _state.value.messages.map { m ->
                 if (m.id == msgId) {
-                    m.copy(
-                        segments = segments,
-                        content = listOf(md, statusHint).filterNotNull()
-                            .filter { it.isNotBlank() }.joinToString(" "),
-                    )
+                    m.copy(segments = segments, content = content)
                 } else m
             }
         )
         // 节流落库：进程被杀时库里至少留着最近一次快照（带 sys.pending），
         // 重启后 settleStalePending 会显示「已中断 + 半截正文」，而不是空「…」。
+        //
+        // 复用上面已经算好的 `segments`：旧实现在这里又调了一次
+        // `buildStreamingSegments(同参数)`，等于每帧白做一份完全相同的列表
+        // （含 filter + buildList 分配）。statusHint 那个参数在落库时不带，
+        // 所以只在有 statusHint 时重建。
         persistStreamingSnapshot(
             convId,
             msgId,
-            buildStreamingSegments(target.segments, mergedThinking, toolSegs, md),
+            if (statusHint == null) segments
+            else buildStreamingSegments(target.segments, mergedThinking, toolSegs, md),
             md,
         )
     }

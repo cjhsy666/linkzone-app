@@ -113,25 +113,31 @@ data class MessageNode(
  */
 fun List<MessageItem>.toMessageNodes(): List<MessageNode> {
     if (isEmpty()) return emptyList()
-    // node 锚点 id -> 该节点的所有消息
-    val groups = LinkedHashMap<String, MutableList<MessageItem>>()
-    for (m in this) {
-        val meta = m.versionMeta()
-        val anchor = meta?.node ?: m.id
-        groups.getOrPut(anchor) { mutableListOf() }.add(m)
+    // 先一次性把版本元数据解析出来：旧实现对每条消息在多处重复调用
+    // versionMeta()（分组一次、取锚点一次、排序比较器里每条再两次，
+    // 最后取 sel 又扫一遍）。流式期间这个函数每隔几十毫秒就要为整个会话
+    // 重跑一次，重复扫描被放大了几十倍。
+    val metas = map { it.versionMeta() }
+    // node 锚点 id -> 该节点的所有消息下标
+    val groups = LinkedHashMap<String, MutableList<Int>>()
+    for (i in indices) {
+        val anchor = metas[i]?.node ?: this[i].id
+        groups.getOrPut(anchor) { mutableListOf() }.add(i)
     }
-    return groups.values.mapNotNull { list ->
-        if (list.isEmpty()) return@mapNotNull null
-        val anchorId = list.first().versionMeta()?.node ?: list.first().id
-        val sorted = list.sortedBy { it.versionMeta()?.idx ?: 0 }
+    return groups.values.mapNotNull { idxList ->
+        if (idxList.isEmpty()) return@mapNotNull null
+        val first = idxList.first()
+        val anchorId = metas[first]?.node ?: this[first].id
+        // 按版本序号排序；无元数据的按 0 处理（与原行为一致）
+        val sorted = idxList.sortedBy { metas[it]?.idx ?: 0 }
         // 选中序号以最新版本上携带的 sel 为准（切换时全量同步）
-        val selRaw = sorted.lastOrNull { it.versionMeta() != null }?.versionMeta()?.sel ?: 0
+        val selRaw = sorted.asReversed().firstNotNullOfOrNull { metas[it]?.sel } ?: 0
         val sel = selRaw.coerceIn(0, sorted.lastIndex)
         MessageNode(
             anchorId = anchorId,
-            anchorTs = sorted.minOf { it.timestamp },
-            versions = sorted,
-            selectedIndex = sel
+            anchorTs = sorted.minOf { this[it].timestamp },
+            versions = sorted.map { this[it] },
+            selectedIndex = sel,
         )
     }.sortedWith(compareBy({ it.anchorTs }, { it.anchorId }))
 }

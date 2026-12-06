@@ -92,6 +92,13 @@ fun SegmentContent(
      * 纯文本按内容收束贴右，块级元素仍可撑满限宽容器。
      */
     fillWidth: Boolean = true,
+    /**
+     * 正文覆盖文本（打字 pacing 用）：非 null 时，最后一段正文按该文本渲染。
+     *
+     * 只覆盖**最后一个** text/markdown 段：pacing 的目标就是「正在生成的那段」，
+     * 其余段（思考、工具、来源）原样渲染。
+     */
+    streamingTextOverride: String? = null,
 ) {
     // 自己气泡的前景色跟随主题 onPrimary（暗色主题 primary 是亮青，配深字；浅色紫配白字），
     // 不要硬编码白——暗色下亮青底白字完全看不清
@@ -117,9 +124,11 @@ fun SegmentContent(
     }
     val content: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            segments.forEach {
+            // 找出「最后一个正文段」的下标：只有它需要 pacing 覆盖
+            val lastTextIdx = segments.indexOfLast { it.type == "text" || it.type == "markdown" }
+            segments.forEachIndexed { index, seg ->
                 SegmentView(
-                    seg = it,
+                    seg = seg,
                     isSelf = isSelf,
                     baseUrl = baseUrl,
                     onSurface = onSurface,
@@ -127,6 +136,7 @@ fun SegmentContent(
                     onMediaLongClick = longClick,
                     onTextClick = onTextClick,
                     fillWidth = fillWidth,
+                    textOverride = if (index == lastTextIdx) streamingTextOverride else null,
                 )
             }
         }
@@ -148,6 +158,8 @@ private fun SegmentView(
     onMediaLongClick: (() -> Unit)? = null,
     onTextClick: (() -> Unit)? = null,
     fillWidth: Boolean = true,
+    /** 非 null 时替换本段正文（打字 pacing） */
+    textOverride: String? = null,
 ) {
     val muted = onSurface.copy(alpha = 0.72f)
     val context = LocalContext.current
@@ -164,7 +176,7 @@ private fun SegmentView(
     // 文本段与 AI markdown 回复走同一渲染器：代码块/表格/SVG/图片/加粗等能力完全一致
     when (seg.type) {
         "text", "markdown" -> MarkdownContent(
-            markdown = seg.get(if (seg.type == "markdown") "content" else "text"),
+            markdown = textOverride ?: seg.get(if (seg.type == "markdown") "content" else "text"),
             textColor = onSurface,
             linkColor = if (isSelf) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
             selectable = freeCopy,

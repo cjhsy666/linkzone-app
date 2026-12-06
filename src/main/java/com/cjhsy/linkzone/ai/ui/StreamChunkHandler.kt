@@ -60,6 +60,14 @@ class StreamChunkHandler(private val model: Model? = null) {
     /** TextDelta 的累积缓冲：避免每个 delta 都复制整段文本（O(n²)） */
     private val textBuffers = mutableMapOf<String, StringBuilder>()
     private val reasoningPartIndexes = mutableMapOf<String, Int>()
+    /**
+     * ReasoningDelta 的累积缓冲。
+     *
+     * 推理模型的一次思考动辄上千 delta，旧写法 `reasoning.reasoning + chunk.text`
+     * 每步复制全文 → O(n²)，比正文更伤（正文至少有 StringBuilder）。
+     * 与 [textBuffers] 同一配方：buffer 是唯一真源，parts 里放它的快照。
+     */
+    private val reasoningBuffers = mutableMapOf<String, StringBuilder>()
     private val imagePartIndexes = mutableMapOf<String, Int>()
     private val serverToolInputBuffers = mutableMapOf<String, StringBuilder>()
     /** 名字已由 ToolCallStart 完整给出的工具 id：后续 name delta 必须忽略（防重复拼接） */
@@ -129,7 +137,12 @@ class StreamChunkHandler(private val model: Model? = null) {
                     finishedAt = null,
                     metadata = chunk.metadata,
                     reasoningType = chunk.reasoningType,
-                )).also { reasoningPartIndexes[chunk.id] = parts.size }
+                )).also {
+                    reasoningPartIndexes[chunk.id] = parts.size
+                    // 与 TextStart 对称：新起一段思考必须丢弃上一段的缓冲，
+                    // 否则复用同一 id 时会把旧内容拼回去
+                    reasoningBuffers.remove(chunk.id)
+                }
             }
 
             is StreamChunk.ReasoningDelta -> {
@@ -141,12 +154,23 @@ class StreamChunkHandler(private val model: Model? = null) {
                         finishedAt = null,
                         metadata = chunk.metadata,
                         reasoningType = chunk.reasoningType,
-                    )).also { reasoningPartIndexes[chunk.id] = parts.size }
+                    )).also {
+                        reasoningPartIndexes[chunk.id] = parts.size
+                        // 首个 delta 就是 part 的初始内容，buffer 必须从它开始
+                        reasoningBuffers[chunk.id] = StringBuilder(chunk.text)
+                    }
                 } else {
+                    // 与正文同一配方：`reasoning + chunk.text` 每个 delta 复制全文，
+                    // 一次长思考上千 delta 就是 O(n²)。buffer 是唯一真源，
+                    // parts 里放它的快照。
+                    val buffer = reasoningBuffers.getOrPut(chunk.id) {
+                        StringBuilder((parts[index] as UIMessagePart.Reasoning).reasoning)
+                    }
+                    buffer.append(chunk.text)
                     copy(parts = parts.toMutableList().apply {
                         val reasoning = get(index) as UIMessagePart.Reasoning
                         set(index, reasoning.copy(
-                            reasoning = reasoning.reasoning + chunk.text,
+                            reasoning = buffer.toString(),
                             metadata = chunk.metadata ?: reasoning.metadata,
                             reasoningType = chunk.reasoningType,
                         ))
@@ -155,6 +179,7 @@ class StreamChunkHandler(private val model: Model? = null) {
             }
 
             is StreamChunk.ReasoningEnd -> {
+                reasoningBuffers.remove(chunk.id)
                 val index = reasoningPartIndexes.remove(chunk.id)
                 if (index == null || parts.getOrNull(index) !is UIMessagePart.Reasoning) this
                 else copy(parts = parts.toMutableList().apply {
@@ -320,6 +345,7 @@ class StreamChunkHandler(private val model: Model? = null) {
                 textPartIndexes.clear()
                 textBuffers.clear()
                 reasoningPartIndexes.clear()
+                reasoningBuffers.clear()
                 imagePartIndexes.clear()
                 serverToolInputBuffers.clear()
                 finalizedToolNames.clear()
