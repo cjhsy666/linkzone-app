@@ -3123,10 +3123,12 @@ internal fun GoalBar(
     }
 }
 
+@Composable
 internal fun TodoProgressBar(
     todos: List<com.cjhsy.linkzone.data.ai.TodoItem>,
     modifier: Modifier = Modifier,
-) {    var expanded by remember { mutableStateOf(false) }
+) {
+    var expanded by remember { mutableStateOf(false) }
     val done = todos.count { it.isDone }
     val total = todos.size
     val active = todos.firstOrNull { it.isActive }

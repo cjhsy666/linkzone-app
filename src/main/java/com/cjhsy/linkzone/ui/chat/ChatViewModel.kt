@@ -94,6 +94,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -4782,20 +4783,7 @@ class ChatViewModel(
                 if (supportsVision(model)) {
                     add(com.cjhsy.linkzone.data.ai.buildReadImageTool(backend))
                 }
-                add(com.cjhsy.linkzone.data.ai.buildPresentTool { raw ->
-                    // 用 listDir 的父目录探测太绕；直接尝试读一个字节的元信息。
-                    // 更稳的做法是让后端暴露 exists，但那样要改接口——
-                    // 这里用 readBytes 的失败来判定，成本是一次 stat。
-                    runCatching {
-                        backend.readBytes(raw, maxBytes = 1L)
-                        raw
-                    }.getOrElse {
-                        // 目录或空文件也会走到这里；目录不该被 present
-                        runCatching { backend.listDir(raw) }
-                            .map { raw }
-                            .getOrNull()
-                    }
-                })
+                add(com.cjhsy.linkzone.data.ai.buildPresentTool())
                 add(com.cjhsy.linkzone.data.ai.buildWorkingDirectoryTool(
                     backend = backend,
                     current = { workingDirs[convId].orEmpty() },
