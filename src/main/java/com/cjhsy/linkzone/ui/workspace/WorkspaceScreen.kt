@@ -494,6 +494,69 @@ class WorkspaceViewModel(
         )
     }
 
+    /**
+     * 取走聊天页留下的「待打开文件」路径（取走即清，见 LlmPrefs）。
+     *
+     * 直接构造 LlmPrefs 而不是注入：它只包装 SharedPreferences，
+     * 构造无副作用，且本页没有现成的实例可复用。
+     */
+    fun takePendingWorkspaceFile(): String? =
+        com.cjhsy.linkzone.core.storage.LlmPrefs(
+            appContext,
+            kotlinx.serialization.json.Json,
+        ).takePendingWorkspaceFile()
+
+    /**
+     * 找出哪个工作区包含这个文件，返回 (工作区 id, 文件所在目录)。
+     *
+     * # 为什么是「找」而不是「用户选」
+     *
+     * 聊天页只知道相对路径（`docs/report.md`），不知道它属于哪个工作区。
+     * 交付文件卡点下去应该直接跳到正确的地方，而不是先让用户在工作区
+     * 列表里挑一个——那等于把模型该记的事推回给用户。
+     *
+     * 匹配规则：文件路径相对哪个工作区根存在，就是哪个。
+     * 用后端探测而不是猜：本地用 File.exists，SSH 用 listDir。
+     *
+     * # 找不到返回 null
+     *
+     * 工作区可能已被删除、或文件是模型编的路径。这时静默留在列表页，
+     * 比跳到一个空目录好。
+     */
+    suspend fun findWorkspaceForFile(relPath: String): Pair<String, String>? {
+        if (relPath.isBlank()) return null
+        val dir = relPath.substringBeforeLast('/', "")
+        // workspaces 可能还没加载完；调用方在 LaunchedEffect 里以它为 key 重试
+        val candidates = _state.value.workspaces
+        for (ws in candidates) {
+            if (ws.isSsh && !ws.enabled) continue
+            val backend = runCatching { repo.backendFor(ws, appContext) }.getOrNull() ?: continue
+            val exists = runCatching {
+                // 先按文件读一个字节：文件 → 成功；目录 → 失败
+                backend.readBytes(relPath, maxBytes = 1L)
+                true
+            }.getOrElse {
+                // 也可能是目录（present 一般不交付目录，但别误判成不存在）
+                runCatching { backend.listDir(relPath) }.isSuccess
+            }
+            if (exists) return ws.id to dir
+        }
+        return null
+    }
+
+    /**
+     * 打开某个工作区并跳到指定目录。
+     *
+     * 与 [openWorkspace] 的区别：那个从根目录开始，这里直接定位到子目录——
+     * 用户点交付卡是想看那个文件，不是想重新浏览一遍目录树。
+     */
+    fun openWorkspaceAt(id: String, dir: String) {
+        // 复用 openWorkspace 的打开逻辑（含 SSH 停用检查、状态重置），
+        // 它内部会 listDir("")；这里随后再 jumpTo 目标目录。
+        openWorkspace(id)
+        if (dir.isNotBlank()) jumpTo(dir)
+    }
+
     fun switchTab(tab: Int) {
         _state.value = _state.value.copy(tab = tab)
     }
@@ -1076,6 +1139,29 @@ fun WorkspaceScreen(
     // 系统返回：先退出 SSH 编辑页/工作区详情，而不是直接把整页弹掉
     BackHandler(enabled = state.opened != null || state.editingSsh != null) {
         if (state.editingSsh != null) viewModel.cancelSshEdit() else viewModel.closeWorkspace()
+    }
+
+    /*
+     * 「交付文件卡」点击后跳到这里：自动打开对应工作区并跳到该文件所在目录。
+     *
+     * # 为什么要等 workspaces 列表加载完
+     *
+     * 进入本页时 `refreshList()` 还在异步跑，`state.workspaces` 可能是空的。
+     * 直接调 openWorkspace 会因找不到 id 而静默失败——用户看到的是
+     * 工作区列表页，以为点击没反应。
+     *
+     * # 为什么要 try/finally 而不是只在成功时清
+     *
+     * 只取一次 pendingPath 是幂等的（LlmPrefs 里取走即清），
+     * 但如果目标工作区已被删除，路径就该作废，否则下次进来还会再试一次。
+     * 取走即清的语义恰好满足这点，所以这里不需要额外清理。
+     */
+    val pendingPath = remember { viewModel.takePendingWorkspaceFile() }
+    LaunchedEffect(pendingPath, state.workspaces) {
+        val path = pendingPath ?: return@LaunchedEffect
+        if (state.opened != null) return@LaunchedEffect
+        val target = viewModel.findWorkspaceForFile(path) ?: return@LaunchedEffect
+        viewModel.openWorkspaceAt(target.first, target.second)
     }
 
     // Toast 提示

@@ -27,6 +27,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.OpenInNew
@@ -93,6 +95,13 @@ fun SegmentContent(
     onMediaLongClick: (() -> Unit)? = null,
     /** 点击文本/Markdown 非链接区域回调（编辑等） */
     onTextClick: (() -> Unit)? = null,
+    /**
+     * 打开交付文件（`present` 卡片点击）。参数是工作区相对路径。
+     *
+     * 与 [onTextClick] 分开：那个同时用于「点正文进入编辑」，
+     * 语义完全不同，共用一个回调会让点文件卡触发编辑。
+     */
+    onOpenFile: ((String) -> Unit)? = null,
     /**
      * 正文是否占满父容器宽：AI 文档流为 true；用户消息传 false，
      * 纯文本按内容收束贴右，块级元素仍可撑满限宽容器。
@@ -161,6 +170,7 @@ fun SegmentContent(
                     onSurface = onSurface,
                     onMediaLongClick = onMediaLongClick,
                     onTextClick = onTextClick,
+                    onOpenFile = onOpenFile,
                     fillWidth = fillWidth,
                     textOverride = if (i == lastTextIdx) streamingTextOverride else null,
                 )
@@ -183,6 +193,7 @@ private fun SegmentView(
     onSurface: Color,
     onMediaLongClick: (() -> Unit)? = null,
     onTextClick: (() -> Unit)? = null,
+    onOpenFile: ((String) -> Unit)? = null,
     fillWidth: Boolean = true,
     /** 非 null 时替换本段正文（打字 pacing） */
     textOverride: String? = null,
@@ -212,6 +223,15 @@ private fun SegmentView(
         )
 
         "image" -> ImageBlock(seg, baseUrl, badge = null, onLongClick = onMediaLongClick)
+
+        /*
+         * 交付文件卡（`present` 的产物）。
+         *
+         * 画在正文下方，每行：文件图标 + 文件名 + 说明。
+         * 点击回调走 onTextClick —— 调用方（ChatScreen）把它接到
+         * 打开工作区文件的入口上。没有回调时退化为不可点。
+         */
+        "present" -> PresentFilesBlock(seg, onSurface, onOpenFile = onOpenFile)
 
         "flash" -> ImageBlock(seg, baseUrl, badge = "闪照", onLongClick = onMediaLongClick)
 
@@ -1122,6 +1142,125 @@ internal fun IconBox(icon: ImageVector, isSelf: Boolean) {
 @Composable
 internal fun nestedBg(isSelf: Boolean): Color =
     if (isSelf) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant
+
+/**
+ * 交付文件卡（`present` 的产物）。
+ *
+ * # 为什么渲染成卡片而不是一行文字
+ *
+ * 「它说生成了 report.md，但我找不到」是这个 App 里最常见的困惑。
+ * 模型只吐路径字符串时，用户得自己开工作区、逐层点进目录。这里把
+ * 文件名和说明直接摆出来，点一下就能打开——路径是给机器的，卡片是给人看的。
+ *
+ * # 为什么不用 NestedCard 逐行包
+ *
+ * 一次任务常交付多个文件，逐个套 NestedCard 会变成一叠厚卡片，
+ * 把下面的工具区和操作行全推下去。这里用**一个**容器包多行，
+ * 视觉上是一组，占比也小。
+ *
+ * # 目录显示
+ *
+ * 路径只显示最后两段（`docs/report.md`）。完整路径常长达
+ * `src/main/java/com/...`，全部显示会把文件名挤成省略号——
+ * 而文件名才是用户找东西时认的那个。
+ */
+@Composable
+private fun PresentFilesBlock(
+    seg: MessageSegment,
+    onSurface: Color,
+    onOpenFile: ((String) -> Unit)? = null,
+) {
+    val files = remember(seg.data) {
+        runCatching {
+            seg.data["files"]?.jsonArray?.mapNotNull { el ->
+                val o = el as? JsonObject ?: return@mapNotNull null
+                val path = o["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (path.isBlank()) return@mapNotNull null
+                val note = o["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                path to note
+            }.orEmpty()
+        }.getOrDefault(emptyList())
+    }
+    if (files.isEmpty()) return
+
+    val muted = onSurface.copy(alpha = 0.66f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(onSurface.copy(alpha = 0.05f))
+            .padding(vertical = 4.dp, horizontal = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        files.forEach { (path, note) ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .then(
+                        if (onOpenFile != null) {
+                            Modifier.clickable { onOpenFile(path) }
+                        } else Modifier
+                    )
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = fileGlyph(path),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = shortenPath(path),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (note.isNotBlank()) {
+                        Text(
+                            text = note,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = muted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (onOpenFile != null) {
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowRight,
+                        contentDescription = "打开",
+                        tint = muted.copy(alpha = 0.7f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 路径只留最后两段，避免长包名把文件名挤掉。 */
+internal fun shortenPath(path: String): String {
+    val parts = path.trim().trimStart('/').split('/').filter { it.isNotEmpty() }
+    return when {
+        parts.isEmpty() -> path
+        parts.size <= 2 -> parts.joinToString("/")
+        else -> parts.takeLast(2).joinToString("/")
+    }
+}
+
+/** 按扩展名给文件一个合适的图标。 */
+private fun fileGlyph(path: String): androidx.compose.ui.graphics.vector.ImageVector =
+    when (path.substringAfterLast('.', "").lowercase()) {
+        "png", "jpg", "jpeg", "gif", "webp", "svg" -> Icons.Filled.Image
+        "md", "txt", "log", "json", "yaml", "yml", "toml", "xml" -> Icons.Filled.Description
+        else -> Icons.Filled.InsertDriveFile
+    }
 
 @Composable
 internal fun nestedFg(isSelf: Boolean): Color =
