@@ -238,17 +238,17 @@ internal fun parseAnsi(text: String): List<AnsiSpan> {
 }
 
 /** 标准 8 色（与终端默认调色板一致，偏暗，保证白底黑底都看得清） */
-private val BASIC_ANSI = intArrayOf(
+internal val BASIC_ANSI = intArrayOf(
     0x000000, 0xCC0000, 0x4E9A06, 0xC4A000, 0x3465A4, 0x75507B, 0x06989A, 0xD3D7CF,
 )
 
 /** 亮色 8 色 */
-private val BRIGHT_ANSI = intArrayOf(
+internal val BRIGHT_ANSI = intArrayOf(
     0x555753, 0xEF2929, 0x8AE234, 0xFCE94F, 0x729FCF, 0xAD7FA8, 0x34E2E2, 0xEEEEEC,
 )
 
-/** xterm-256 → RGB */
-private fun ansi256(n: Int): Int {
+/** xterm-256 → RGB。internal：AnsiCarry 续接颜色时必须用同一套映射，否则头尾颜色会不一致。 */
+internal fun ansi256(n: Int): Int {
     if (n < 0) return 0
     if (n < 16) return (if (n < 8) BASIC_ANSI[n] else BRIGHT_ANSI[n - 8])
     if (n < 232) {

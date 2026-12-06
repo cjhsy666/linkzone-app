@@ -142,7 +142,9 @@ fun SegmentContent(
                     } else {
                         // 不足 3 个：逐行显示，信息量比摘要更大
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            run.forEach { ToolCallRow(it, onSurface) }
+                            // enterIndex 按序号错开入场动画（每项 30ms，最多 8 项）。
+                            // 这三个是同时出现的（同一批工具调用），错开才不显得齐刷刷。
+                            run.forEachIndexed { idx, seg -> ToolCallRow(seg, onSurface, enterIndex = idx) }
                         }
                     }
                     i = j

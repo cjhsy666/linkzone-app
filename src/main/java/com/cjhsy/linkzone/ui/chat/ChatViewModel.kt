@@ -171,16 +171,38 @@ val MESSAGE_ORDER: Comparator<com.cjhsy.linkzone.data.model.MessageItem> =
 
 private const val MAX_TOOL_STEPS = 32
 
-/** 工具段落库的输入/输出截断长度（字符）：控制消息体积与回传上下文的 token 占用 */
-private const val TOOL_OUTPUT_MAX = 2000
-private const val TOOL_INPUT_MAX = 1000
+/**
+ * 工具段落库**不再截断**输入/输出。
+ *
+ * # 为什么改（原来的 2000 / 1000 是错的）
+ *
+ * 那两个常量同时想管两件事，但其中一件早有独立的保护：
+ *
+ *  - **回传上下文的 token 占用** → 由 `clampToolOutputs()`（每条工具 6000 字符，
+ *    头 3/4 + 尾 1/4）和 `limitByBudget()`（按模型窗口的字符预算）负责。
+ *    这条路本来就不需要 [段里] 预先截断。
+ *  - **落库体积** → Room 的 TEXT 列没有上限，这不是问题。
+ *
+ * 而按字符切 JSON 会**把结构切成两半**：
+ *
+ *  - `workspace_shell` 的输出是 `{"exit_code":0,"stdout":"…"}`，
+ *    在 2000 字符处砍断后 `parseShellOutput` 必然失败 → ANSI 上色、
+ *    stderr 分栏、退出码**全部失效**，退化成裸文本。
+ *  - `workspace_write_file` / `workspace_edit_file` 的入参是
+ *    `{"path":"…","text":"…"}`，写一个稍大的文件入参就超 1000 字符，
+ *    于是 diff 视图永远拿不到完整参数。
+ *
+ * 结论：**存全文，显示时裁剪**。裁剪放在渲染层（`clipLongText`），
+ * 那时能按行、按结构、按 ANSI 边界安全地切，而且可以「查看全部」。
+ */
+
 
 /**
  * 流式期间工具参数的最大显示长度。
  *
- * 比落库的 [TOOL_INPUT_MAX] 小得多：参数在生成中会不断被替换，
- * 每帧都组装一份 1KB 的字符串并参与 Compose diff，长参数时开销可观。
- * 512 字足够看出「它在写哪个文件、命令前缀是什么」，超出部分等终态再给全。
+ * 比终态小得多：参数在生成中会不断被替换，每帧都组装一份 1KB 的字符串
+ * 并参与 Compose diff，长参数时开销可观。512 字足够看出「它在写哪个文件、
+ * 命令前缀是什么」，超出部分等终态再给全（终态落库不截断）。
  */
 private const val TOOL_STREAM_INPUT_MAX = 512
 
@@ -5071,18 +5093,16 @@ class ChatViewModel(
         if (raw.length <= max) raw else raw.take(max) + "…"
 
     /**
-     * 已执行工具 part → tool 消息段（落库用）：
-     * 输入/输出都做截断，避免超长工具结果（网页全文/shell 输出）撑爆消息 JSON 与上下文 token。
+     * 已执行工具 part → tool 消息段（落库用）。
+     *
+     * **输入/输出原样落库，不做截断**——理由见上方 TOOL_INPUT_MAX 删除处的注释：
+     * 上下文体积由 clampToolOutputs / limitByBudget 独立管辖，而按字符切会把
+     * JSON 结构切断（tool 输出与入参都是 JSON 字符串），让渲染层的结构化解析
+     * 全部失效。显示时由 `clipLongText` 头尾裁剪。
      */
     private fun UIMessagePart.Tool.toToolSegment(): MessageSegment {
         val outText = output.filterIsInstance<UIMessagePart.Text>()
             .joinToString("\n") { it.text }.trim()
-        val clippedOut = if (outText.length > TOOL_OUTPUT_MAX) {
-            outText.take(TOOL_OUTPUT_MAX) + "\n…(输出过长已截断)"
-        } else outText
-        val clippedIn = if (input.length > TOOL_INPUT_MAX) {
-            input.take(TOOL_INPUT_MAX) + "…(已截断)"
-        } else input
         // 用户拒绝 ≠ 工具失败。
         //
         // 拒绝路径产出的也是 `{"error":"用户拒绝了…"}`，靠 isFailureOutput 判定
@@ -5094,8 +5114,8 @@ class ChatViewModel(
         return Segments.tool(
             callId = toolCallId,
             name = toolName,
-            input = clippedIn,
-            output = clippedOut,
+            input = input,
+            output = outText,
             ok = denied || !isFailureOutput(outText),
             status = if (denied) "denied" else null,
         )

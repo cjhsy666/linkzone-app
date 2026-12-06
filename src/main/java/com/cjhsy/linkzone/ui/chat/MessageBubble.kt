@@ -1145,8 +1145,23 @@ private fun WaitingDots() {
 /** 思考过程折叠面板（流式时默认展开，结束后自动收起；手动切换后以手动为准） */
 @Composable
 internal fun ThinkingPanel(thinking: String, streaming: Boolean, durationMs: Long = 0L) {
+    // 「默认展开思考过程」偏好（设置 → 回复偏好）。
+    //
+    // 旧实现只写了 `userExpanded ?: streaming`，那个设置项**从未被读取**——
+    // 用户在设置里打开开关后，思考块仍然要手动点开。这里补上默认值：
+    //   - 用户手动点过 → 以他的选择为准（userExpanded 非空）
+    //   - 否则读偏好；流式期间仍然强制展开（那时价值全在「能看见它在想」）
+    val context = LocalContext.current
+    val defaultExpanded = remember(context) {
+        runCatching {
+            com.cjhsy.linkzone.core.storage.LlmPrefs(
+                context,
+                kotlinx.serialization.json.Json { ignoreUnknownKeys = true },
+            ).getBoolean(com.cjhsy.linkzone.core.storage.LlmPrefs.KEY_THINKING_EXPANDED, true)
+        }.getOrDefault(true)
+    }
     var userExpanded by remember { mutableStateOf<Boolean?>(null) }
-    val expanded = userExpanded ?: streaming
+    val expanded = userExpanded ?: (streaming || defaultExpanded)
     // 思考正文滚动：流式时贴底跟随（用户主动上翻后不再抢夺滚动位置）
     val thinkScroll = rememberScrollState()
     LaunchedEffect(thinking, expanded) {
