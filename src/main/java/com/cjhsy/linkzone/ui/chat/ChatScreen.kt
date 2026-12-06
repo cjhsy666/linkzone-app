@@ -901,6 +901,10 @@ private fun parseTurnSpans(m: com.cjhsy.linkzone.data.model.MessageItem?): List<
             promptTokens = num("pt"),
             completionTokens = num("ct"),
             toolCalls = num("tools").toInt(),
+            // 工具段耗时：历史轨迹靠它把「慢在模型」和「慢在工具」分开。
+            // 旧数据没有这个字段 → 0 → fromSpans 会画成纯模型步（退化为
+            // 旧行为），不会崩，也不会凭空编一个数字。
+            toolMs = num("toolms"),
             ttftMs = num("ttft"),
         )
     }

@@ -41,8 +41,6 @@ data class TraceSeg(
     val promptTokens: Long = 0L,
     /** 这一步的 output token（仅 MODEL 段） */
     val completionTokens: Long = 0L,
-    /** 是否失败（工具返回错误 / 模型报错） */
-    val failed: Boolean = false,
 ) {
     enum class Kind { MODEL, TOOL }
 
@@ -139,19 +137,40 @@ data class TurnTrace(
             var cursor = 0L
             val segs = mutableListOf<TraceSeg>()
             spans.forEach { s ->
-                // 模型段：从该步起点到「首字 + 剩余解码」——历史数据没有工具
-                // 段的独立时刻，把整步算作 MODEL，工具数量另行展示。
                 val start = cursor
+                /*
+                 * 把一步拆成「模型」+「工具」两段（有工具时）。
+                 *
+                 * # 为什么不能整步都算 MODEL
+                 *
+                 * 旧实现把整步标成 MODEL，于是历史回放的面板永远显示
+                 * 「模型 100%」。而面板存在的理由恰恰是回答「慢在模型
+                 * 还是慢在工具」—— 这个结论被实现本身写死了，等于自证。
+                 *
+                 * 现在用落库的 `toolMs` 拆：模型段 = 整步 − 工具段。
+                 * 模型段在前（先想再说），工具段在后（说完才跑），与实时
+                 * 轨迹里 StepStarted → ToolsStarting 的顺序一致。
+                 */
+                val toolMs = s.toolMs.coerceIn(0L, s.durationMs)
+                val modelMs = (s.durationMs - toolMs).coerceAtLeast(0L)
                 segs += TraceSeg(
                     step = s.step,
                     kind = TraceSeg.Kind.MODEL,
                     startAt = start,
-                    endAt = start + s.durationMs,
+                    endAt = start + modelMs,
                     ttftMs = s.ttftMs,
                     promptTokens = s.promptTokens,
                     completionTokens = s.completionTokens,
-                    toolCount = s.toolCalls,
                 )
+                if (toolMs > 0L) {
+                    segs += TraceSeg(
+                        step = s.step,
+                        kind = TraceSeg.Kind.TOOL,
+                        startAt = start + modelMs,
+                        endAt = start + s.durationMs,
+                        toolCount = s.toolCalls,
+                    )
+                }
                 cursor = start + s.durationMs
             }
             return TurnTrace(

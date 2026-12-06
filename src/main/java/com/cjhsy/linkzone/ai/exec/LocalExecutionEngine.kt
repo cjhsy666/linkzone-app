@@ -321,6 +321,9 @@ class LocalExecutionEngine {
                         promptTokens = stepUsage.promptTokens.toLong(),
                         completionTokens = stepUsage.completionTokens.toLong(),
                         durationMs = host.now() - stepStartedAt,
+                        // 首字延迟：与 StepSpan.ttftMs 同一口径（step 开始 → 第一个
+                        // 带内容的 chunk）。实时轨迹面板靠它显示「首字」那一格。
+                        ttftMs = if (firstTokenAt > 0L) firstTokenAt - stepStartedAt else 0L,
                     )
                     runCatching { host.recordUsage(usage) }
                     sink(usage)
@@ -353,9 +356,10 @@ class LocalExecutionEngine {
                 // 先报一次 ToolsStarting：轨迹面板要按真实时间把这一步切成
                 // 「模型段（首字 + 解码）」和「工具段」。StepSpan 只记合计，
                 // 从这个时刻起才能把工具那一段量出来。
+                val toolsStartedAt = host.now()
                 sink(ExecutionEvent.ToolsStarting(
                     step = steps,
-                    startedAt = host.now(),
+                    startedAt = toolsStartedAt,
                     toolNames = pending.map { it.toolName },
                 ))
                 sink(ExecutionEvent.ToolsPending(pending.map { it.toolName }))
@@ -372,6 +376,9 @@ class LocalExecutionEngine {
                     )
                 )
                 val executed = host.executeTools(pending)
+                // 工具段耗时：从派发前到全部返回。历史轨迹靠它把「工具」那段
+                // 从整步时长里拆出来（实时轨迹用 ToolsStarting 时刻直接量）。
+                val toolFinishedAt = host.now()
 
                 // 收集工具产出的图片
                 executed.flatMap { it.output }
@@ -392,10 +399,14 @@ class LocalExecutionEngine {
                 // 记在这之后：durationMs 要含工具执行时间（用户关心「这一步一共多久」）
                 stepSpans += StepSpan(
                     step = steps,
-                    durationMs = host.now() - stepStartedAt,
+                    durationMs = toolFinishedAt - stepStartedAt,
                     promptTokens = spanPrompt,
                     completionTokens = spanCompletion,
                     toolCalls = pending.size,
+                    // 工具那段：ToolsStarting 时刻（就是上面 sink 前的 host.now()）
+                    // 到全部返回。这一段的起点在 ToolsStarting 里已经发过一次，
+                    // 这里重新取一次会差几微秒，但落库只要毫秒精度，够用。
+                    toolMs = (toolFinishedAt - toolsStartedAt).coerceAtLeast(0L),
                     ttftMs = if (firstTokenAt > 0L) firstTokenAt - stepStartedAt else 0L,
                 )
                 sink(ExecutionEvent.ToolsExecuted(executed.toList(), imageUrls.toList()))

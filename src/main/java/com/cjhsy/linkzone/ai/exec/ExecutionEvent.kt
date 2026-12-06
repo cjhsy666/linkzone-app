@@ -125,6 +125,22 @@ sealed interface ExecutionEvent {
         val promptTokens: Long,
         val completionTokens: Long,
         val durationMs: Long,
+        /**
+         * 首 token 延迟（毫秒）；0 = 本步没记到（重试前就失败 / provider 没给 usage）。
+         *
+         * # 为什么这个字段必须跟着 Usage 一起发
+         *
+         * 轨迹面板页脚的「首字」是用户最在意的数字（「感觉卡住」几乎全部
+         * 来自这一段）。而 Usage 是**唯一**带 `durationMs` 的事件 ——
+         * 面板要靠它给当前这一步收尾。如果 ttft 不一起送过来，面板就
+         * 没有别的机会拿到它：StepStarted 太早（那时还没出字），
+         * ToolsStarting 只覆盖带工具的步。
+         *
+         * 口径与 [StepSpan.ttftMs] 完全一致：step 开始 → 第一个携带内容的
+         * chunk。两处都从引擎的 `firstTokenAt` 取，保证实时轨迹与落库
+         * 后的历史轨迹说的是同一个数。
+         */
+        val ttftMs: Long = 0L,
     ) : ExecutionEvent
 
     /**
@@ -181,6 +197,20 @@ data class StepSpan(
     val completionTokens: Long,
     /** 该步触发了几个工具调用（0 = 纯模型步） */
     val toolCalls: Int,
+    /**
+     * 该步里**工具执行**占用的毫秒数；0 = 没有工具（或未记录）。
+     *
+     * # 为什么要把工具时间单独存
+     *
+     * [durationMs] 是「模型 + 工具」的合计。轨迹面板要在历史回放时
+     * 也把两者分开画 —— 否则 `fromSpans` 只能把整步算作模型，
+     * 面板显示「模型占 100%」，而这正是面板本该帮用户避免的错误结论
+     * （「这次慢在模型还是慢在工具」）。
+     *
+     * 实时轨迹不需要这个字段：它由 StepStarted / ToolsStarting 两个
+     * 时刻直接量出来。但历史轨迹只剩这一份落库数据，所以必须在这里存。
+     */
+    val toolMs: Long = 0L,
     /**
      * 首 token 延迟（毫秒）；0 = 未记录。
      *

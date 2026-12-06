@@ -304,8 +304,6 @@ data class ChatUiState(
       * 生成结束、气泡落库后这里清空——历史轮次的轨迹由 `sys.turn` 段重建。
       */
      val liveTrace: TurnTrace = TurnTrace(),
-     /** 本轮是否在等用户（审批/提问悬挂），轨迹面板据此标出「等你」 */
-     val liveTraceWaiting: Boolean = false,
      /**
       * 本次会话内是否发生过上下文压缩。
       *
@@ -3737,7 +3735,6 @@ class ChatViewModel(
                 // 新一轮：清掉上一轮的轨迹。不清的话面板会先显示上一轮的
                 // 段落，再被新事件覆盖——看起来像「这轮一开始就跑了 30 秒」。
                 liveTrace = TurnTrace(),
-                liveTraceWaiting = false,
             )
         }
 
@@ -4031,6 +4028,7 @@ class ChatViewModel(
                                 promptTokens = u.promptTokens.toLong(),
                                 completionTokens = u.completionTokens.toLong(),
                                 durationMs = u.durationMs,
+                                ttftMs = u.ttftMs,
                             ),
                         )
                     }
@@ -4230,6 +4228,19 @@ class ChatViewModel(
             }
             turnSteps = result.steps
             resultStepSpans = result.stepSpans
+            /*
+             * 用权威 StepSpan 校正实时轨迹。
+             *
+             * 这一步兜的是「provider 不返回 usage」的情况：那种步不会发
+             * Usage 事件，于是 finishStep 从没被调用过，MODEL 段永远 open。
+             * 不校正的话，面板会把它一直显示成「进行中」并在生成结束后
+             * 继续走秒，整条时间轴被无限拉长。
+             */
+            if (isCurrent()) {
+                _state.value = _state.value.copy(
+                    liveTrace = reconcileTrace(_state.value.liveTrace, result.stepSpans),
+                )
+            }
             sourceMap.clear()
             result.sources.forEach { sourceMap[it.url] = it.title }
             generatedImageUrls.clear()
@@ -4301,7 +4312,6 @@ class ChatViewModel(
                         generatingStartedAt = 0L,
                         generatingChars = 0,
                         liveTrace = sealTrace(_state.value.liveTrace, System.currentTimeMillis()),
-                        liveTraceWaiting = false,
                     )
                 }
             }
@@ -5796,6 +5806,7 @@ class ChatViewModel(
         promptTokens: Long,
         completionTokens: Long,
         durationMs: Long,
+        ttftMs: Long = 0L,
     ): TurnTrace {
         val openStep = trace.segs.lastOrNull { it.open }?.step ?: return trace
         val stepStart = trace.segs
@@ -5806,11 +5817,14 @@ class ChatViewModel(
         val segs = trace.segs.map { s ->
             if (s.step != openStep) return@map s
             val closed = if (s.open) s.copy(endAt = stepEnd.coerceAtLeast(s.startAt)) else s
-            // token 只回填到 MODEL 段：工具步没有 token 的概念
+            // token 与首字只回填到 MODEL 段：工具步没有这两个概念
             if (closed.kind == TraceSeg.Kind.MODEL) {
                 closed.copy(
                     promptTokens = promptTokens,
                     completionTokens = completionTokens,
+                    // 首字：引擎给的权威值（step 开始 → 第一个带内容的 chunk）。
+                    // 页脚「首字」那一格靠它，0 时 UI 不显示该格。
+                    ttftMs = ttftMs.takeIf { it > 0L } ?: closed.ttftMs,
                 )
             } else {
                 closed
@@ -5826,6 +5840,56 @@ class ChatViewModel(
             segs = trace.segs.map { if (it.open) it.copy(endAt = now) else it },
             endAt = now,
         )
+    }
+
+    /**
+     * 用引擎的权威 [StepSpan] 校正实时轨迹，并给所有仍未收尾的段封口。
+     *
+     * # 为什么必须有这一步
+     *
+     * `finishStep` 只在 `Usage` 事件里被调用，而 `Usage` 只在 provider
+     * **返回了 usage** 时才发。部分中转服务、部分开源模型压根不返回 usage ——
+     * 这时那一步的 MODEL 段 `endAt` 永远是 0，面板会一直把它显示成
+     * 「进行中」并在生成结束后继续走秒，整条时间轴被无限拉长。
+     *
+     * `StepSpan` 不依赖 usage：引擎每步结束**一定**记一条。所以它是
+     * 「这一步到底花了多久」的唯一权威口径，用它来兜底。
+     *
+     * # 为什么按「该步最早开始 + span.durationMs」算结束
+     *
+     * 实时轨迹的段是按引擎时刻排的；span.durationMs 是同一口径的时长。
+     * 该步最早那段（MODEL）的 startAt 就是这一步的起点，加上时长即为终点。
+     * 这样带工具的步也能正确收尾（MODEL 已截断，TOOL 段收到同一点）。
+     *
+     * # 只收 open 的段
+     *
+     * 已收尾的段不动：`Usage` 给的结束时刻比 span 更精确（它就在那一步
+     * 结束时发出），覆盖只会让它变差。
+     */
+    private fun reconcileTrace(
+        trace: TurnTrace,
+        spans: List<com.cjhsy.linkzone.ai.exec.StepSpan>,
+    ): TurnTrace {
+        if (trace.segs.isEmpty() || spans.isEmpty()) return trace
+        val spanByStep = spans.associateBy { it.step }
+
+        val segs = trace.segs.map { s ->
+            if (!s.open) return@map s
+            val span = spanByStep[s.step] ?: return@map s
+            // 这一步的起点：该 step 所有段里最早的 startAt
+            val stepStart = trace.segs
+                .filter { it.step == s.step }
+                .minOfOrNull { it.startAt } ?: s.startAt
+            val stepEnd = (stepStart + span.durationMs).coerceAtLeast(s.startAt)
+            s.copy(
+                endAt = stepEnd,
+                // 首字与 token 一并补上：没 usage 的步只能从这里拿
+                ttftMs = s.ttftMs.takeIf { it > 0L } ?: span.ttftMs,
+                promptTokens = s.promptTokens.takeIf { it > 0L } ?: span.promptTokens,
+                completionTokens = s.completionTokens.takeIf { it > 0L } ?: span.completionTokens,
+            )
+        }
+        return trace.copy(segs = segs)
     }
 
     private fun errorJson(message: String): String =

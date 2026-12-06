@@ -476,6 +476,8 @@ object Segments {
                         if (s.promptTokens != 0L) put("pt", JsonPrimitive(s.promptTokens))
                         if (s.completionTokens != 0L) put("ct", JsonPrimitive(s.completionTokens))
                         if (s.toolCalls != 0) put("tools", JsonPrimitive(s.toolCalls))
+                        // 工具段耗时：历史轨迹靠它把「工具」从整步里拆出来
+                        if (s.toolMs != 0L) put("toolms", JsonPrimitive(s.toolMs))
                         if (s.ttftMs != 0L) put("ttft", JsonPrimitive(s.ttftMs))
                     }
                 }
