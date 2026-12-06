@@ -3495,6 +3495,39 @@ class ChatViewModel(
         job.invokeOnCompletion {
             // invokeOnCompletion 在协程线程执行，release 是线程安全的原子计数
             com.cjhsy.linkzone.service.ChatGenerationForegroundService.release(appContext)
+            /*
+             * 无条件复位「生成中」界面态——这是底部活动条不消失的根因修复。
+             *
+             * # 旧行为
+             *
+             * 复位只写在 runLocalGeneration 的 finally 里，且带 `if (isCurrentNow)`
+             * 守卫。看起来覆盖了所有路径，实际有三个洞：
+             *
+             *  1. finally 之前就 return 的路径（模型未配置、会话不存在等）——
+             *     `generating = true` 已经设了，但根本没进 try。
+             *  2. `finalizeLocalBotMessage` 内部抛异常虽然被 runCatching 兜住，
+             *     但那是包在 withContext(NonCancellable) 里的一段——若它整体
+             *     被取消，后面的复位代码根本不执行。
+             *  3. 用户在生成中切走再切回，`isCurrentNow` 恰好为 false 时跳过，
+             *     回到该会话仍看到转圈。
+             *
+             * 结果就是用户报的「底部的流程一直显示，不会消失」。
+             *
+             * # 为什么放在这里是对的
+             *
+             * job 完成 = 这一轮真的结束了，不可能再有更新。
+             * 而 `generationJobs[convId] === job` 的检查保证：如果用户已经
+             * 重新发起了一轮（旧 job 被替换），不会把新一轮的转圈关掉。
+             */
+            if (generationJobs[convId] === job || generationJobs[convId] == null) {
+                if (_state.value.currentConvId == convId) {
+                    _state.value = _state.value.copy(
+                        generating = false,
+                        generatingStartedAt = 0L,
+                        generatingChars = 0,
+                    )
+                }
+            }
         }
     }
 

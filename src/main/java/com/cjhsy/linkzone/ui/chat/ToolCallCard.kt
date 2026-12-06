@@ -45,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -94,7 +95,7 @@ internal fun ToolCallRow(
     onSurface: Color,
     /** 分组内缩进用，独立显示时为 0 */
     indent: androidx.compose.ui.unit.Dp = 0.dp,
-    /** 本行在「连续工具调用」里的序号，用于入场动画错开；0 = 不参与动画 */
+    /** 本行在「连续工具调用」里的序号，用于入场动画错开；-1 = 不参与动画 */
     enterIndex: Int = -1,
 ) {
     val p = remember(seg.get("name"), seg.get("input")) { seg.toolPresentation() }
@@ -105,21 +106,47 @@ internal fun ToolCallRow(
     val awaiting = status == "awaiting"
     val settled = !streaming && !running && !awaiting
 
-    // 展开状态：参数生成中与等确认时强制展开（那时内容就是全部价值），
-    // 终态默认收起，用户点开才看细节。
-    //
-    // 用 remember 无 key 而不是 remember(seg)：seg 每帧都是新对象（参数在长），
-    // 带 key 会把用户手动折叠的动作每帧重置回展开。
-    var expanded by remember { mutableStateOf(streaming || awaiting) }
-    LaunchedEffect(settled) { if (settled) expanded = false }
+    /*
+     * 展开态：用户的选择优先，否则默认收起（对齐 dsh-go）。
+     *
+     * # 旧的写法为什么闪
+     *
+     *     var expanded by remember { mutableStateOf(streaming || awaiting) }
+     *     LaunchedEffect(settled) { if (settled) expanded = false }
+     *
+     * 两个问题叠在一起：
+     *
+     * 1. 每次工具调用都会经历 streaming → running → settled。初始值让
+     *    `streaming` 时展开，`LaunchedEffect` 又在 settled 时收起——
+     *    等于**每跑一个工具就播一遍「展开 160ms + 收起 120ms」**。
+     *    连续几个工具就是连续几次上下弹动，用户看到的就是「一直闪」。
+     *
+     * 2. `LaunchedEffect` 在**用户手动操作之后**仍然会写。用户点开的详情，
+     *    会因为后台某个工具跑完而被关掉。
+     *
+     * # 现在的规则
+     *
+     * - 用户点过 → 一切听用户的（`userExpanded` 非 null 后永不自动改）
+     * - 没点过 → 收起。单行摘要里已经有命令/路径/增删行数，
+     *    详情是「想深究时才点开」，不是默认要看的东西。
+     *
+     * 关键在于这里**没有任何 effect 会写 `userExpanded`**——没有写入就
+     * 没有「展开/收起」这对动画的重复播放。规则本身抽到
+     * [resolveToolExpanded] 以便单测。
+     */
+    var userExpanded by remember { mutableStateOf<Boolean?>(null) }
+    val expanded = resolveToolExpanded(userExpanded)
+
+    val body: @Composable () -> Unit = {
+        ToolCallRowBody(
+            p, seg, status, settled, expanded, onSurface, indent, ok, streaming, awaiting,
+        ) { userExpanded = !expanded }
+    }
 
     // 入场动画只在该行**首次组装**时跑一次。
     // 后续参数增长（每帧一个新 seg）不能让动画重播，否则整行会不断淡入。
-    // remember 无 key 正好拿到「这个组合槽位第一次出现」的语义。
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(enterIndex) { entered = true }
-
-    val body: @Composable () -> Unit = { ToolCallRowBody(p, seg, status, settled, expanded, onSurface, indent, ok, streaming, awaiting) { expanded = !expanded } }
 
     if (enterIndex >= 0 && !entered) {
         StreamEnter(index = enterIndex, content = body)
@@ -572,6 +599,37 @@ private fun failedOrDenied(seg: MessageSegment): Boolean {
 }
 
 /**
+ * 工具行的展开态：用户的选择优先，否则**默认收起**。
+ *
+ * # 为什么默认不展开（对齐 dsh-go）
+ *
+ * 旧实现在 `streaming` 时自动展开，理由是「参数正在生成，那时内容就是全部价值」。
+ * 实际观感恰好相反：一次工具调用会经历
+ *
+ *     streaming（展开 160ms 动画）→ running（收起 120ms）→ settled
+ *
+ * 每跑一个工具，列表就上下弹一次。连续 5 个工具就是 5 次，用户原话是
+ * 「每次运行都会展开，然后运行完关闭，就会一直闪」。
+ *
+ * dsh-go 的 `_expandedFor` 是：
+ *
+ *     _toggled ?? (card == inline && (pluginView is DshUiParsed || media != null))
+ *
+ * 也就是说**只有带原生卡片/图片时才默认展开**，普通命令与文件操作一律收起。
+ * 因为那类内容在单行摘要里已经表达了（`▣ 运行 · flutter test test/auth`），
+ * 展开详情不是「顺便看到」，反而把正文挤下去。
+ *
+ * # 用户点过之后
+ *
+ * 一切听用户的。旧实现有 `LaunchedEffect(settled) { if (settled) expanded = false }`，
+ * 会在后台工具跑完时把用户刚点开的详情关掉——这次一并去掉。
+ *
+ * @param userChoice 用户手动点过的结果；null = 没点过
+ */
+internal fun resolveToolExpanded(userChoice: Boolean?): Boolean =
+    userChoice ?: false
+
+/**
  * 连续多次工具调用的**折叠摘要**（学 dsh-go 的 ToolGroup）。
  *
  * dsh-go 的规则：连续 ≥3 次调用压成一行「执行 2 条命令 · 读了 3 个文件」，
@@ -595,7 +653,7 @@ internal fun ToolCallGroup(
     var expanded by remember { mutableStateOf(false) }
     val muted = onSurface.copy(alpha = 0.62f)
 
-    val active = segs.filter { it.toolIsActive() }
+    // 摘要与失败计数仍需要区分「已结束」段；行本身的可见性由各自的状态决定。
     val done = segs.filterNot { it.toolIsActive() }
     val failedCount = done.count { failedOrDenied(it) }
     val summary = remember(segs) { summarizeToolGroup(segs) }
@@ -641,21 +699,37 @@ internal fun ToolCallGroup(
             )
         }
 
-        // ---------- 未结束的：永远露出来 ----------
-        if (!expanded && active.isNotEmpty()) {
-            Column(Modifier.padding(start = 26.dp)) {
-                active.forEachIndexed { idx, seg -> ToolCallRow(seg, onSurface, enterIndex = idx) }
-            }
-        }
-
-        // ---------- 全部：展开时挂在细线下 ----------
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically(tween(160)) + fadeIn(tween(160)),
-            exit = shrinkVertically(tween(120)) + fadeOut(tween(120)),
-        ) {
-            Row(Modifier.fillMaxWidth()) {
-                // 左侧细线：视觉上"这些都挂在这一个动作下面"
+        // ---------- 全部行：一个稳定的列表 ----------
+        //
+        // # 旧实现为什么闪
+        //
+        // 旧代码把行分成两块渲染：
+        //
+        //     if (!expanded && active.isNotEmpty()) { active.forEach { ToolCallRow(...) } }
+        //     AnimatedVisibility(expanded) { segs.forEach { ToolCallRow(...) } }
+        //
+        // 一次工具调用**结束**时，它从 `active` 消失、进入 `done`。于是这一行
+        // 从「未结束块」被移到「展开块」——Compose 眼里是两个不同的位置，
+        // 等于销毁重建：
+        //   · `remember` 的展开态、测量到的高度全部丢失
+        //   · 两边各自的 enter/exit 动画都会播一遍
+        //     （expandVertically 160ms + shrinkVertically 120ms）
+        //
+        // 一轮里工具一多，就是用户看到的「每跑一个工具都展开、跑完又收起，一直闪」。
+        //
+        // # 现在
+        //
+        // 所有行始终在**同一个** Column 里，按出现顺序排列，用 `key(callId)`
+        // 锁定身份。可见性交给每行自己的 AnimatedVisibility：
+        //   · 收起时只留未结束的行（实时进度不能藏）
+        //   · 展开时全部显示
+        // 行本身不换位置，所以状态不丢、动画不重播。dsh-go 的 ToolRow 也是
+        // 同一行组件自己管展开，不靠父级在两个列表间搬。
+        Row(Modifier.fillMaxWidth()) {
+            // 左侧细线：视觉上「这些都挂在这一个动作下面」。
+            // 收起且只有进行中的行时隐藏——那时它们不属于「已归档的一批」。
+            val showLine = expanded
+            if (showLine) {
                 Box(
                     Modifier
                         .padding(start = 8.dp, top = 2.dp, bottom = 2.dp)
@@ -663,14 +737,30 @@ internal fun ToolCallGroup(
                         .heightIn(min = 12.dp)
                         .background(muted.copy(alpha = 0.25f))
                 )
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 10.dp)
-                ) {
-                    // 展开的是历史调用，动画没有意义（用户主动点开的，不是「新长出来的」），
-                    // 所以不传 enterIndex —— 传了会在每次展开时重播一遍淡入。
-                    segs.forEach { ToolCallRow(it, onSurface) }
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = if (showLine) 10.dp else 26.dp)
+            ) {
+                segs.forEachIndexed { idx, seg ->
+                    key(seg.get("call_id").ifBlank { idx.toString() }) {
+                        val isActive = seg.toolIsActive()
+                        AnimatedVisibility(
+                            visible = expanded || isActive,
+                            // 只做淡入淡出 + 高度收缩：真正的「长出来」由行内的
+                            // StreamEnter 负责，这里再叠一层纵向展开会双重动画。
+                            enter = fadeIn(tween(140)),
+                            exit = shrinkVertically(tween(120)) + fadeOut(tween(120)),
+                        ) {
+                            // 展开出来的是历史调用（用户主动点开的），不该再播入场动画，
+                            // 所以只有进行中的行才传 enterIndex。
+                            ToolCallRow(
+                                seg, onSurface,
+                                enterIndex = if (isActive && expanded) idx else -1,
+                            )
+                        }
+                    }
                 }
             }
         }
