@@ -234,10 +234,20 @@ fun ChatScreen(
     // 斜杠技能：选中后写成「使用 <技能名>」的草稿，等用户补完需求再发送。
     // 不提供「直接执行」——技能通常需要用户说明要对什么做事。
     var skillDraft by remember { mutableStateOf<String?>(null) }
-    // 会话详情（点顶栏标题打开）
+    // 会话详情（点顶栏头像打开）
     var showSessionDetail by remember { mutableStateOf(false) }
     // 点顶栏 + 时的确认框
     var showNewConvConfirm by remember { mutableStateOf(false) }
+    /*
+     * 页面级短提示（对齐 dsh-go 的 showBriefNotice）。
+     *
+     * 承载「已复制」这类一句话确认。放在 ChatScreen 这一层而不是
+     * 各自组件里，是因为触发点很深（气泡 → 长按菜单 → 菜单项），
+     * 一路传回调要穿三层不关心的参数列表。
+     *
+     * 这里用 CompositionLocal 往下发，谁需要谁取。
+     */
+    var briefNotice by remember { mutableStateOf<String?>(null) }
 
     /*
      * 覆盖层与系统返回键。
@@ -305,6 +315,11 @@ fun ChatScreen(
     // 因为它承载的信息量（逐轮步骤、耗时）在底部弹层里放不下。
     Box(Modifier.fillMaxSize()) {
 
+    // 把「弹浮条」下发到整棵树：消息气泡里的复制菜单要它。
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalBriefNotice provides { msg -> briefNotice = msg }
+    ) {
+
     // 明确铺一层主题底色：暗色模式下避免列表边缘/过顶辉光露出白色窗口底
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -334,6 +349,9 @@ fun ChatScreen(
                 onOpenDrawer = onOpenDrawer,
                 onOpenSearch = viewModel::openSearch,
                 onOpenDetail = { showSessionDetail = true },
+                // 标题 → AI 扩展面板（原来只能从底部「AI 扩展」chip 进，
+                // 那个入口已删；现在由标题承担）。
+                onOpenExtensions = { showExtensionSheet = true },
                 // 新建对话：先确认。
                 //
                 // 之前点一下就直接开新会话 —— 手指擦到就丢开当前的，
@@ -551,23 +569,9 @@ fun ChatScreen(
                         "[位置]"
                     )
                 },
-                extensionChips = if (isLocal) {
-                    {
-                        LocalExtensionChips(
-                            agent = state.currentAgent,
-                            onToggleSearch = {
-                                viewModel.updateCurrentAgent { it.copy(enableWebSearch = !it.enableWebSearch) }
-                            },
-                            onReasoningChange = { level ->
-                                viewModel.updateCurrentAgent { it.copy(reasoningLevel = level) }
-                            },
-                            onOpenExtensions = { showExtensionSheet = true },
-                            extensionsCount = agent?.let {
-                                it.enabledSkills.size + it.mcpServers.size + (if (it.enableMemory) 1 else 0)
-                            } ?: 0
-                        )
-                    }
-                } else null,
+                // 底部功能 chips（联网搜索 / 推理 / AI 扩展）已移除：
+                // 三者都能从顶栏标题进入的扩展面板里操作，
+                // 留着等于同一件事两个入口，还白占输入框上方一整行。
                 // 待办条：全部完成且已停止生成时收起。
                 // 否则任务做完了还挂在输入框上方，用户看不出「这一轮结束了没有」。
                 // dsh-go 的 TodoDockSummary.of(items, running: running) 就是把
@@ -777,8 +781,10 @@ private fun ChatTopBar(
     avatarEmoji: String,
     onOpenDrawer: () -> Unit,
     onOpenSearch: () -> Unit,
-    /** 点标题 → 会话详情 */
+    /** 点头像 → 会话详情 */
     onOpenDetail: () -> Unit,
+    /** 点标题 → AI 扩展面板 */
+    onOpenExtensions: () -> Unit,
     /** 右上角新建对话：用当前智能体直接开一条 */
     onNewConversation: () -> Unit,
     /** 标题下那行状态（"生成中" / "已连接" / "本机"） */
@@ -800,22 +806,56 @@ private fun ChatTopBar(
 
             Spacer(Modifier.width(6.dp))
 
-            // 标题胶囊：两行（标题 + 状态）。点击看详情，**不**换引擎。
+            /*
+             * 标题胶囊拆成两个热区（对齐用户要求）：
+             *
+             *   [头像] → 会话详情（谁在说话、跑了多久、逐轮步骤）
+             *   [标题] → AI 扩展面板（模型、推理等级、能力开关）
+             *
+             * # 为什么拆
+             *
+             * 原来整颗胶囊都指向详情，而「扩展面板」只能从底部那个
+             * 「AI 扩展」chip 进 —— 两件事挤在一个入口上，用户想改
+             * 推理等级却先看到了一屏统计数据。
+             *
+             * 拆开之后两个目标各自直觉成立：头像 = 「这条对话是谁」，
+             * 标题 = 「这个智能体怎么配」。这也是主流 IM 的惯例
+             * （点头像看资料，点名字看设置）。
+             *
+             * 云端会话没有智能体可配，扩展入口对它没有意义，
+             * 所以那里标题仍指向详情，避免点出一个空面板。
+             */
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(22.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f))
-                    .clickable(onClick = onOpenDetail)
-                    .padding(start = 10.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f)),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (isLocal) {
-                    AgentAvatar(avatarEmoji, size = 28.dp, iconSize = 17.dp)
-                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(22.dp))
+                            .clickable(onClick = onOpenDetail)
+                            .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    ) {
+                        AgentAvatar(avatarEmoji, size = 28.dp, iconSize = 17.dp)
+                    }
+                    Spacer(Modifier.width(2.dp))
                 }
-                Column(Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable(onClick = if (isLocal) onOpenExtensions else onOpenDetail)
+                        .padding(
+                            start = if (isLocal) 4.dp else 10.dp,
+                            end = 12.dp,
+                            top = 5.dp,
+                            bottom = 5.dp,
+                        ),
+                ) {
                     Text(
                         text = if (isLocal) agentName else cloudTitle,
                         style = MaterialTheme.typography.titleSmall,
@@ -1727,7 +1767,6 @@ internal fun ChatInputBar(
     onCancelEdit: () -> Unit = {},
     /** 附件预上传：选中入列后立即调用，完成回调更新条目状态 */
     onUploadPending: (java.io.File, (Result<com.cjhsy.linkzone.data.model.UploadResponse>) -> Unit) -> Unit,
-    extensionChips: (@Composable () -> Unit)? = null,
     /** 待办进度条：模型维护的清单（空列表时调用方应传 null） */
     todoBar: (@Composable () -> Unit)? = null,
     /** 后台任务条：工作区里正在跑的命令（没有运行中的任务时传 null） */
@@ -2141,15 +2180,9 @@ internal fun ChatInputBar(
                 activityBar()
             }
 
-            // 待办进度：放在扩展 chips 之上，因为它比 chips 更重要
-            // （它回答「现在做到哪了」，chips 只是功能开关）。
+            // 待办进度：紧贴输入胶囊上方（它回答「现在做到哪了」，最该被看见）。
             if (todoBar != null) {
                 todoBar()
-            }
-
-            // AI 扩展 chips（本地会话：联网搜索 / 扩展入口等）
-            if (extensionChips != null) {
-                extensionChips()
             }
 
             // ---------- 悬浮输入胶囊：相机 | 输入/语音 | 麦克风 | ⊕/发送 ----------
@@ -2458,6 +2491,30 @@ internal fun ChatInputBar(
     if (recordState != RecordUi.IDLE) {
         RecordingOverlay(state = recordState, elapsedMs = elapsedMs)
     }
+    } // CompositionLocalProvider
+
+    /*
+     * 短提示浮条：压在输入胶囊正上方。
+     *
+     * 位置计算：胶囊本体约 44dp（图标 44 底座）+ 输入区底部 padding 10dp
+     * ≈ 54dp，取 64dp 留 10dp 呼吸。不用更大值——浮条越高越容易挡住
+     * 最后一行消息，而这条提示只需被余光看到。
+     *
+     * 放在根 Box 而不是 Surface 内：Surface 里有 imePadding，
+     * 键盘弹起时浮条会被顶到屏幕上方，反而盖住正文。
+     *
+     * 必须留在 CompositionLocalProvider **之外**：Modifier.align 是
+     * BoxScope 的扩展函数，而 CompositionLocalProvider 的 lambda
+     * 不提供 BoxScope 接收者，写在里面会编译失败。
+     */
+    BriefNoticeBar(
+        message = briefNotice,
+        onDismiss = { briefNotice = null },
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(bottom = 64.dp),
+    )
 }
 
 /** 按扩展名判定是否图片文件（相册/文件多选时段类型可能缺失） */

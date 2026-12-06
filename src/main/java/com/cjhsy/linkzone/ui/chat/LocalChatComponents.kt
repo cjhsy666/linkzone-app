@@ -24,11 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Terminal
@@ -51,7 +48,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -370,138 +366,25 @@ private fun CapabilityTag(label: String) {
 }
 
 // ============================================================
-// AI 扩展入口（Rikka 式：输入栏上方功能 chips + 扩展面板）
+// AI 扩展面板
 // ============================================================
 
-/**
- * 输入栏上方功能行：联网搜索开关 chip + 推理等级 chip（点击直接选等级）+ AI 扩展入口 chip（带角标）。
- * 模型切换统一由顶栏标题区承担，此处不再放重复入口。
+/*
+ * 输入栏上方的三个功能 chip（联网搜索 / 推理等级 / AI 扩展）已删除。
+ *
+ * # 为什么删
+ *
+ * 它们和顶栏的职责重叠了：
+ *   · 「AI 扩展」chip 只是打开扩展面板的入口 —— 而这个入口顶栏标题
+ *     本来就有（现在点标题直接进扩展，见 ChatTopBar）。
+ *   · 联网搜索、推理等级在扩展面板里都有对应控件
+ *     （「能力开关」段的开关、「模型与生成」段的等级选择）。
+ *
+ * 留着就是同一件事有两个入口，而且底部这三个 chip 长期占着输入框
+ * 上方的一整行高度 —— 手机上一行 40dp 左右，相当于少显示两行消息。
+ *
+ * 删掉之后功能没有丢失，只是入口收敛到顶栏一处。
  */
-@Composable
-internal fun LocalExtensionChips(
-    agent: LlmAgent?,
-    onToggleSearch: () -> Unit,
-    onReasoningChange: (ReasoningLevel) -> Unit,
-    onOpenExtensions: () -> Unit,
-    extensionsCount: Int = 0
-) {
-    if (agent == null) return
-    LazyRow(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        item(key = "web_search") {
-            LocalToggleChip(
-                label = "联网搜索",
-                icon = Icons.Filled.Public,
-                checked = agent.enableWebSearch,
-                onClick = onToggleSearch
-            )
-        }
-        item(key = "reasoning") {
-            ReasoningChip(
-                level = agent.reasoningLevel,
-                onSelect = onReasoningChange
-            )
-        }
-        item(key = "extensions") {
-            LocalToggleChip(
-                label = "AI 扩展",
-                icon = Icons.Filled.Extension,
-                checked = false,
-                badge = extensionsCount,
-                onClick = onOpenExtensions
-            )
-        }
-    }
-}
-
-/** 推理等级 chip：点击弹出等级菜单直接切换，不再跳转大面板 */
-@Composable
-private fun ReasoningChip(
-    level: ReasoningLevel,
-    onSelect: (ReasoningLevel) -> Unit
-) {
-    var menuOpen by remember { mutableStateOf(false) }
-    Box {
-        LocalToggleChip(
-            label = "推理·${reasoningLevelLabel(level)}",
-            icon = Icons.Filled.Psychology,
-            checked = level.isEnabled,
-            onClick = { menuOpen = true }
-        )
-        androidx.compose.material3.DropdownMenu(
-            expanded = menuOpen,
-            onDismissRequest = { menuOpen = false }
-        ) {
-            ReasoningLevel.entries.forEach { lvl ->
-                androidx.compose.material3.DropdownMenuItem(
-                    text = {
-                        Text(
-                            (if (lvl == level) "✓ " else "") + reasoningLevelLabel(lvl)
-                        )
-                    },
-                    onClick = {
-                        menuOpen = false
-                        onSelect(lvl)
-                    }
-                )
-            }
-        }
-    }
-}
-
-/** Rikka ToggleSurface 风格小 chip：选中态用 primary 容器色 */
-@Composable
-private fun LocalToggleChip(
-    label: String,
-    icon: ImageVector,
-    checked: Boolean,
-    onClick: () -> Unit,
-    badge: Int = 0
-) {
-    val bg = if (checked) MaterialTheme.colorScheme.primaryContainer
-    else MaterialTheme.colorScheme.surface
-    val fg = if (checked) MaterialTheme.colorScheme.onPrimaryContainer
-    else MaterialTheme.colorScheme.onSurfaceVariant
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = bg,
-        tonalElevation = if (checked) 2.dp else 0.dp,
-        shadowElevation = 1.dp,
-        modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onClick)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = fg,
-                modifier = Modifier.size(15.dp)
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(text = label, style = MaterialTheme.typography.labelMedium, color = fg)
-            if (badge > 0) {
-                Spacer(Modifier.width(4.dp))
-                Surface(
-                    shape = androidx.compose.foundation.shape.CircleShape,
-                    color = MaterialTheme.colorScheme.primary
-                ) {
-                    Text(
-                        text = badge.toString(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.padding(horizontal = 5.dp)
-                    )
-                }
-            }
-        }
-    }
-}
 
 private fun reasoningLevelLabel(level: ReasoningLevel): String = when (level) {
     ReasoningLevel.OFF -> "关"
