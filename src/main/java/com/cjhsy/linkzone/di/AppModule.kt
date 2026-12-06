@@ -55,10 +55,28 @@ const val BASE_URL = "http://www.linkzone.cc.cd:8808/"
 
 private const val REFRESH_QUALIFIER = "refresh_api"
 
+/**
+ * 连接超时（秒）。
+ *
+ * # 为什么从 15 降到 8
+ *
+ * 用户报「闪退」时附的崩溃日志里是 `after 15000ms`——那正是这个值。15 秒对
+ * 移动网络太长了：链路不通时用户盯着转圈十五秒，观感就是「App 卡死了」，
+ * 然后（在修掉协程兜底之前）直接变成闪退。
+ *
+ * 8 秒能覆盖绝大多数正常的首包建连（实测公网连本项目约 1~4ms，
+ * 就算绕一圈运营商也很少超过 3 秒）。真连不上时，早失败比晚失败好：
+ * 用户能立刻看到「网络连接失败」并切网络/换服务器。
+ *
+ * 长耗时场景（LLM 流式、SSE）不受影响：它们的 readTimeout 是 0，瓶颈不在建连。
+ */
+private const val CONNECT_TIMEOUT_SECONDS = 8L
+
 private fun OkHttpClient.Builder.defaultTimeouts(): OkHttpClient.Builder = apply {
-    connectTimeout(15, TimeUnit.SECONDS)
+    connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
     readTimeout(30, TimeUnit.SECONDS)
     writeTimeout(30, TimeUnit.SECONDS)
+    retryOnConnectionFailure(true)
 }
 
 val appModule = module {
@@ -143,7 +161,7 @@ val appModule = module {
     // 把 access_token 写进 logcat。
     single(named("ws_client")) {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .pingInterval(20, TimeUnit.SECONDS)
@@ -165,7 +183,7 @@ val appModule = module {
     // 禁止挂 HttpLoggingInterceptor——BASIC 级别会把请求行/头里的 apiKey 泄露进 logcat。
     single(named("llm_client")) {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
@@ -178,7 +196,7 @@ val appModule = module {
     // 且不能挂 AuthInterceptor（它只加 Bearer，这里自己做，避免 401 重试链互相干扰）。
     single(named("harness_client")) {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()

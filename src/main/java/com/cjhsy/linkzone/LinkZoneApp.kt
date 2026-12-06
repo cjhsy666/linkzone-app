@@ -17,6 +17,9 @@ class LinkZoneApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         installCrashLogger()
+        // 必须**最先**装：晚于 startKoin 的话，Koin 里某些单例的初始化
+        // 协程若抛异常仍是闪退。
+        com.cjhsy.linkzone.core.coroutine.SafeCoroutine.install()
         startKoin {
             androidContext(this@LinkZoneApp)
             modules(appModule)
@@ -40,6 +43,11 @@ class LinkZoneApp : Application(), ImageLoaderFactory {
     }
 
     /** 崩溃落盘：下次启动由 MainActivity 弹窗展示，便于无 adb 环境定位闪退 */
+    /**
+     * 全局协程兜底。见 [com.cjhsy.linkzone.core.coroutine.SafeCoroutineScope] 的说明：
+     * viewModelScope 没有 CoroutineExceptionHandler，任何漏 try 的网络调用
+     * 都会在断网时变成闪退（真实发生过的崩溃就是这么来的）。
+     */
     private fun installCrashLogger() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
