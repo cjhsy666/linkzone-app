@@ -125,8 +125,6 @@ fun SegmentContent(
                 markdown = fallback.ifBlank { " " },
                 textColor = onSurface,
                 linkColor = linkColor,
-                onLongClick = onMediaLongClick,
-                onTextClick = onTextClick,
                 baseUrl = baseUrl,
                 fillWidth = fillWidth,
             )
@@ -216,8 +214,6 @@ private fun SegmentView(
             markdown = textOverride ?: seg.get(if (seg.type == "markdown") "content" else "text"),
             textColor = onSurface,
             linkColor = if (isSelf) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-            onLongClick = onMediaLongClick,
-            onTextClick = onTextClick,
             baseUrl = baseUrl,
             fillWidth = fillWidth,
         )

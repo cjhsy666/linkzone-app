@@ -14,14 +14,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentSize
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
@@ -52,8 +50,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.luminance
@@ -72,6 +69,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
@@ -103,7 +101,10 @@ import org.intellij.markdown.ast.LeafASTNode
 import org.intellij.markdown.flavours.gfm.GFMElementTypes
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.flavours.gfm.GFMTokenTypes
+import org.intellij.markdown.html.HtmlGenerator
 import org.intellij.markdown.parser.MarkdownParser
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 
 /**
  * Markdown AST 渲染 —— 移植自 RikkaHub (richtext/Markdown.kt)。
@@ -124,9 +125,11 @@ private val parser by lazy {
     MarkdownParser(flavour)
 }
 
-private val INLINE_LATEX_REGEX = Regex("\\\\\\((.+?)\\\\\\)")
-private val BLOCK_LATEX_REGEX = Regex("\\\\\\[(.+?)\\\\\\]", RegexOption.DOT_MATCHES_ALL)
-private val CODE_BLOCK_REGEX = Regex("```[\\s\\S]*?```|`[^`\n]*`", RegexOption.DOT_MATCHES_ALL)
+/** 一次扫描同时跳过代码并规范化公式，避免多个正则反复扫描及替换后偏移失效。 */
+private val MARKDOWN_PREPROCESS_REGEX = Regex(
+    """```[\s\S]*?```|`[^`\n]*`|\\\((.+?)\\\)|\\\[(.+?)\\\]""",
+    RegexOption.DOT_MATCHES_ALL,
+)
 private val BREAK_LINE_REGEX = Regex("(?i)<br\\s*/?>")
 private val LATEX_BLOCK_LINE_BREAK_REGEX = Regex("""[ \t]*\r?\n[ \t]*""")
 
@@ -157,47 +160,24 @@ internal fun TextUnit.toDp(): Dp = with(LocalDensity.current) {
     if (this@toDp.type == TextUnitType.Sp) this@toDp.toDp() else 0.dp
 }
 
-// 预处理markdown内容
-private fun preProcess(content: String): String {
-    // 先找出所有代码块的位置
-    val codeBlocks = mutableListOf<IntRange>()
-    CODE_BLOCK_REGEX.findAll(content).forEach { match ->
-        codeBlocks.add(match.range)
-    }
-
-    // 检查位置是否在代码块内
-    fun isInCodeBlock(position: Int): Boolean {
-        return codeBlocks.any { range -> position in range }
-    }
-
-    // 替换行内公式 \( ... \) 到 $ ... $，但跳过代码块内的内容
-    var result = INLINE_LATEX_REGEX.replace(content) { matchResult ->
-        if (isInCodeBlock(matchResult.range.first)) {
-            matchResult.value // 保持原样
-        } else {
-            "$" + matchResult.groupValues[1] + "$"
+// 预处理 Markdown：代码原样保留，只规范化代码外的 LaTeX 定界符。
+private fun preProcess(content: String): String =
+    MARKDOWN_PREPROCESS_REGEX.replace(content) { match ->
+        match.groups[1]?.let { formula ->
+            return@replace "$" + formula + "$"
         }
-    }
-
-    // 替换块级公式 \[ ... \] 到 $$ ... $$，但跳过代码块内的内容
-    result = BLOCK_LATEX_REGEX.replace(result) { matchResult ->
-        if (isInCodeBlock(matchResult.range.first)) {
-            matchResult.value // 保持原样
-        } else {
-            val formula = matchResult.groupValues[1]
-                .trim()
-                .replace(LATEX_BLOCK_LINE_BREAK_REGEX, " ")
-            "$$" + formula + "$$"
+        match.groups[2]?.let { formula ->
+            val normalized = formula.trim().replace(LATEX_BLOCK_LINE_BREAK_REGEX, " ")
+            return@replace "$$" + normalized + "$$"
         }
+        match.value
     }
-
-    return result
-}
 
 internal data class MarkdownParseResult(
     val preprocessed: String,
     val astTree: ASTNode,
-    val hasHtml: Boolean,
+    /** 含 HTML 时在同一次后台解析中生成 DOM；普通 Markdown 为 null。 */
+    val htmlDocument: Document?,
     /**
      * 顶层节点按长度切成的块。最后一块是「活块」（内容还在长），其余是冻结块。
      *
@@ -258,11 +238,20 @@ private fun ASTNode.containsHtml(): Boolean {
 private fun parseMarkdown(content: String): MarkdownParseResult {
     val preprocessed = preProcess(content)
     val astTree = parser.buildMarkdownTreeFromString(preprocessed)
+    val hasHtml = astTree.containsHtml()
+    val htmlDocument = if (hasHtml) {
+        runCatching {
+            val html = HtmlGenerator(preprocessed, astTree, flavour).generateHtml()
+            Jsoup.parse(html)
+        }.getOrElse { Jsoup.parse("") }
+    } else {
+        null
+    }
     return MarkdownParseResult(
         preprocessed = preprocessed,
         astTree = astTree,
-        hasHtml = astTree.containsHtml(),
-        blocks = splitMdBlocks(astTree),
+        htmlDocument = htmlDocument,
+        blocks = if (hasHtml) emptyList() else splitMdBlocks(astTree),
     )
 }
 
@@ -273,7 +262,8 @@ fun MarkdownBlock(
     style: TextStyle = LocalTextStyle.current,
     onClickCitation: (String) -> Unit = {}
 ) {
-    var (data, setData) = remember { mutableStateOf(parseMarkdown(content)) }
+    // 首次也在后台解析；长文打开会话时不再阻塞主线程。
+    var data by remember { mutableStateOf<MarkdownParseResult?>(null) }
 
     // 监听内容变化，重新解析 AST 树（后台线程，防止频繁更新掉帧）。
     //
@@ -301,15 +291,20 @@ fun MarkdownBlock(
             }
             .catch { exception -> exception.printStackTrace() }
             .flowOn(Dispatchers.Default)
-            .collect { setData(it) }
+            .collect { data = it }
     }
 
-    if (data.hasHtml) {
-        // 直接复用已算好的 preprocessed 与 AST：
-        // 旧实现把原始 content 再传一遍，导致 preProcess / 建树跑两次，末尾还要多一次 Jsoup
+    val parsed = data
+    if (parsed == null) {
+        // 首帧先显示原文，既避免同步解析卡顿，也避免长文解析期间消息空白。
+        Text(text = content, modifier = modifier.padding(horizontal = 4.dp), style = style)
+        return
+    }
+
+    val htmlDocument = parsed.htmlDocument
+    if (htmlDocument != null) {
         MarkdownNew(
-            preprocessed = data.preprocessed,
-            astTree = data.astTree,
+            document = htmlDocument,
             modifier = modifier,
             style = style,
             onClickCitation = onClickCitation,
@@ -327,11 +322,11 @@ fun MarkdownBlock(
                 // 流式刷新时**末块变长会让所有后续节点位移**，且 MarkdownNode 的
                 // 递归层级每次重建；实测整篇重排比只重排末块贵一个量级。
                 // 块数量通常是个位数，Column 的管理开销可以忽略。
-                val blocks = data.blocks
+                val blocks = parsed.blocks
                 if (blocks.isEmpty()) {
-                    data.astTree.children.fastForEach { child ->
+                    parsed.astTree.children.fastForEach { child ->
                         MarkdownNode(
-                            node = child, content = data.preprocessed, onClickCitation = onClickCitation
+                            node = child, content = parsed.preprocessed, onClickCitation = onClickCitation
                         )
                     }
                 } else {
@@ -348,7 +343,7 @@ fun MarkdownBlock(
                                 block.nodes.fastForEach { child ->
                                     MarkdownNode(
                                         node = child,
-                                        content = data.preprocessed,
+                                        content = parsed.preprocessed,
                                         onClickCitation = onClickCitation,
                                     )
                                 }
@@ -362,33 +357,34 @@ fun MarkdownBlock(
 }
 
 object HeaderStyle {
-    private const val LINE_HEIGHT_RATIO = 1.25f
+    private const val LINE_HEIGHT_RATIO = 1.4f
 
     fun fromLevel(level: Int, fontSizeRatio: Float): TextStyle {
+        // 对齐 dshgo：紧凑的层级差异，避免聊天正文里的标题像落地页。
         val fontSize = when (level) {
-            1 -> 24.sp
-            2 -> 22.sp
-            3 -> 20.sp
-            4 -> 18.sp
-            5 -> 16.sp
+            1 -> 20.sp
+            2 -> 18.sp
+            3 -> 17.sp
+            4 -> 16.sp
+            5 -> 15.sp
             else -> 14.sp
         } * fontSizeRatio
 
         return TextStyle(
             fontStyle = FontStyle.Normal,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             fontSize = fontSize,
             lineHeight = fontSize * LINE_HEIGHT_RATIO,
         )
     }
 
     fun verticalPadding(level: Int) = when (level) {
-        1 -> 16.dp
-        2 -> 14.dp
-        3 -> 12.dp
-        4 -> 10.dp
-        5 -> 8.dp
-        else -> 6.dp
+        1 -> 10.dp
+        2 -> 8.dp
+        3 -> 6.dp
+        4 -> 5.dp
+        5 -> 4.dp
+        else -> 3.dp
     }
 
     fun fromMarkdownType(type: IElementType, fontSizeRatio: Float): TextStyle = fromLevel(
@@ -513,21 +509,27 @@ private fun MarkdownNode(
 
         // 引用块
         MarkdownElementTypes.BLOCK_QUOTE -> {
-            ProvideTextStyle(LocalTextStyle.current.copy(fontStyle = FontStyle.Italic)) {
-                val borderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-                val bgColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
+            val contentColor = LocalContentColor.current
+            ProvideTextStyle(
+                LocalTextStyle.current.copy(
+                    color = contentColor.copy(alpha = 0.76f),
+                    fontStyle = FontStyle.Normal,
+                )
+            ) {
                 Column(
                     modifier = Modifier
-                        .drawWithContent {
-                            drawContent()
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(contentColor.copy(alpha = 0.055f))
+                        .drawBehind {
                             drawRect(
-                                color = bgColor, size = size
-                            )
-                            drawRect(
-                                color = borderColor, size = Size(10f, size.height)
+                                color = contentColor.copy(alpha = 0.28f),
+                                size = size.copy(width = 3.dp.toPx()),
                             )
                         }
-                        .padding(8.dp)) {
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
                     node.children.fastForEach { child ->
                         MarkdownNode(
                             node = child, content = content, onClickCitation = onClickCitation
@@ -773,14 +775,17 @@ private fun ListItemNode(
         val (directContent, nestedLists) = separateContentAndLists(node)
         // directContent 渲染处理
         if (directContent.isNotEmpty()) {
-            Row {
+            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
+                // 固定悬挂缩进：数字右对齐，后续行与首行共用同一条文字起点。
                 Text(
-                    text = bulletText,
-                    modifier = Modifier.alignByBaseline(),
-                    color = MaterialTheme.colorScheme.primary,
+                    text = bulletText.trim(),
+                    modifier = Modifier.width(28.dp),
+                    textAlign = TextAlign.End,
+                    color = LocalContentColor.current.copy(alpha = 0.65f),
                 )
+                Spacer(Modifier.width(8.dp))
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     directContent.fastForEach { contentChild ->
@@ -841,36 +846,31 @@ private fun Paragraph(
     }
 
     val colorScheme = MaterialTheme.colorScheme
-    val inlineContents = remember {
-        mutableStateMapOf<String, InlineTextContent>()
-    }
-    val hasInlineMath = remember(node) {
-        node.findChildOfTypeRecursive(GFMElementTypes.INLINE_MATH) != null
-    }
-
     val textStyle = LocalTextStyle.current
     val density = LocalDensity.current
     val latexColorArgb = LocalContentColor.current.toArgb()
-    // 本段自己的文字切片。
-    //
-    // 旧实现的 key 是**整篇** `content`：长回答每流式刷新一次，所有段落的
-    // remember 全部失效，几十个 AnnotatedString 连同 span、inline content
-    // 一起重建——这就是「每帧重排全文」的直接来源。dsh-go 靠分块渲染
-    // （markdown_split.dart 的 _built 复用）解决同一件事，这里用更小的改动
-    // 达到等价效果：只有内容真的变了的段落才重建。
-    //
-    // 切片是段落尺度（不是全文），每帧一次 substring 的成本远小于重建
-    // AnnotatedString。appendMarkdownNodeContent 仍要整篇 `content` 才能按
-    // 绝对偏移取子串；key 命中时复用的是上一帧的 lambda，捕获的 content 虽旧，
-    // 但本段偏移区间内的文字既然没变，取出的内容就完全相同——安全。
+    // 只按本段文本缓存；文本变化时一起替换公式 map，避免流式更新累积失效条目。
     val nodeText = content.substring(node.startOffset, node.endOffset)
+    val inlineContents = remember(nodeText, colorScheme, density, textStyle, onClickCitation) {
+        mutableStateMapOf<String, InlineTextContent>()
+    }
+    val hasInlineMath = remember(nodeText) {
+        node.findChildOfTypeRecursive(GFMElementTypes.INLINE_MATH) != null
+    }
     FlowRow(
         modifier = modifier.then(
             if (node.nextSibling() != null) Modifier.padding(bottom = LocalTextStyle.current.fontSize.toDp())
             else Modifier
         )
     ) {
-        val annotatedString = remember(nodeText, latexColorArgb) {
+        val annotatedString = remember(
+            nodeText,
+            latexColorArgb,
+            colorScheme,
+            density,
+            textStyle,
+            onClickCitation,
+        ) {
             buildAnnotatedString {
                 node.children.fastForEach { child ->
                     appendMarkdownNodeContent(
@@ -1179,8 +1179,9 @@ private fun AnnotatedString.Builder.appendMarkdownNodeContent(
                 SpanStyle(
                     fontFamily = FontFamily.Monospace,
                     fontFeatureSettings = "'calt' 0, 'liga' 0, 'clig' 0",
-                    fontSize = 0.9.em,
+                    fontSize = 0.875.em,
                     color = colorScheme.primary,
+                    background = colorScheme.primary.copy(alpha = 0.10f),
                 )
             ) {
                 append(' ')
@@ -1314,9 +1315,14 @@ internal fun HighlightCodeBlock(
         MdCodeCard(
             code = code,
             language = language,
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = FontFamily.Monospace,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+            ),
             textColor = textColor,
             highlightsBuilder = highlightsBuilder,
+            highlight = completeCodeBlock,
         )
     }
 }

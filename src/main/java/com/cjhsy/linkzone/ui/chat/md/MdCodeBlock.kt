@@ -57,7 +57,7 @@ import dev.snipme.highlights.model.SyntaxLanguage
 import dev.snipme.highlights.model.SyntaxTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 // ---------- 语法高亮主题（深字卡片走浅色板，浅字卡片走 VS Code Dark+） ----------
@@ -104,6 +104,9 @@ internal fun buildHighlighted(code: String, language: String?, builder: Highligh
 /** 超过该行数默认折叠，底部给出「查看完整内容」入口 */
 private const val COLLAPSE_LINES = 12
 
+/** 与 dshgo 一致：超长输出不做语法高亮，避免大段工具结果阻塞渲染。 */
+private const val HIGHLIGHT_MAX_CHARS = 20_000
+
 /**
  * 代码卡片：中性底色圆角卡片（无边框、无分割线），顶栏语言标签 + 图形按钮（复制/下载/展开），
  * 等宽代码区横向滚动；超长代码默认限高折叠，底部「查看完整内容」展开（带尺寸动画反馈）。
@@ -115,6 +118,8 @@ fun MdCodeCard(
     style: TextStyle,
     textColor: Color,
     highlightsBuilder: Highlights.Builder,
+    /** 流式围栏闭合前不高亮；否则每个 token 都会重扫整段代码。 */
+    highlight: Boolean = true,
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -129,11 +134,21 @@ fun MdCodeCard(
     var expanded by remember { mutableStateOf(false) }
     val cardBg = mdNeutralCard(textColor)
     val subColor = mdSecondaryText(textColor)
-    val highlighted by produceState(initialValue = AnnotatedString(code), code, language) {
-        val job = launch(Dispatchers.Default) {
-            value = buildHighlighted(code, language, highlightsBuilder)
+    val highlighted by produceState(
+        initialValue = AnnotatedString(code),
+        code,
+        language,
+        highlight,
+        highlightsBuilder,
+    ) {
+        value = if (highlight && code.length <= HIGHLIGHT_MAX_CHARS) {
+            withContext(Dispatchers.Default) {
+                runCatching { buildHighlighted(code, language, highlightsBuilder) }
+                    .getOrElse { AnnotatedString(code) }
+            }
+        } else {
+            AnnotatedString(code)
         }
-        awaitDispose { job.cancel() }
     }
 
     Column(

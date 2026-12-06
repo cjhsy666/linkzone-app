@@ -7,15 +7,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentSize
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
@@ -37,8 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
@@ -66,10 +62,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastForEach
 import androidx.core.graphics.toColorInt
 import com.cjhsy.linkzone.ui.components.DataTable
-import org.intellij.markdown.ast.ASTNode
-import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
-import org.intellij.markdown.html.HtmlGenerator
-import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
@@ -80,43 +73,19 @@ import org.jsoup.nodes.TextNode
  * LaTeX 渲染常开、fontSizeRatio=1f。
  */
 
-// ---- HTML generation ----
-
-private val flavour by lazy {
-    GFMFlavourDescriptor(makeHttpsAutoLinks = true, useSafeLinks = true)
-}
-
 // ---- Main composable ----
 
 /**
  * 含 HTML 的 Markdown 渲染。
- *
- * 调用方（[MarkdownBlock]）已在后台线程完成 preProcess + 建树，并把含 HTML 的
- * AST 一并传来，这里只做 HTML 序列化 + Jsoup 解析，不再重复预处理。
- *
- * 旧实现接收原始 content 并自行 preProcess + parser.buildMarkdownTreeFromString，
- * 使含 HTML 的消息每次更新都跑两条解析管线（标记 AST 一次、HTML 一次），
- * 且两条管线的预处理结果可能与展示的不一致。
+ * [MarkdownBlock] 已在后台完成预处理、AST、HTML 序列化与 Jsoup 解析，这里只负责 Compose 渲染。
  */
 @Composable
 fun MarkdownNew(
-    preprocessed: String,
-    astTree: ASTNode,
+    document: Document,
     modifier: Modifier = Modifier,
     style: TextStyle = LocalTextStyle.current,
     onClickCitation: (String) -> Unit = {},
 ) {
-    // AST 由调用方在 Dispatchers.Default 上算好；这里只做 HTML 字符串化（纯 CPU，无 IO）。
-    // remember 的 key 用 AST 引用：同一份内容重复重组不会重新生成 HTML。
-    val html = remember(astTree) {
-        runCatching { HtmlGenerator(preprocessed, astTree, flavour).generateHtml() }
-            .getOrElse { "" }
-    }
-
-    val document = remember(html) {
-        runCatching { Jsoup.parse(html) }.getOrElse { Jsoup.parse("") }
-    }
-
     ProvideTextStyle(style) {
         Column(modifier = modifier.padding(horizontal = 4.dp)) {
             document.body().childNodes().fastForEach { node ->
@@ -443,9 +412,10 @@ private fun HtmlListItem(
                     }
                 } else {
                     Text(
-                        text = bulletText,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.alignByBaseline(),
+                        text = bulletText.trim(),
+                        color = LocalContentColor.current.copy(alpha = 0.65f),
+                        modifier = Modifier.width(36.dp).padding(end = 8.dp),
+                        textAlign = TextAlign.End,
                     )
                 }
 
@@ -520,17 +490,26 @@ private fun HtmlCodeBlock(element: Element) {
 
 @Composable
 private fun HtmlBlockquote(element: Element, onClickCitation: (String) -> Unit) {
-    ProvideTextStyle(LocalTextStyle.current.copy(fontStyle = FontStyle.Italic)) {
-        val borderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-        val bgColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
+    val contentColor = LocalContentColor.current
+    ProvideTextStyle(
+        LocalTextStyle.current.copy(
+            color = contentColor.copy(alpha = 0.76f),
+            fontStyle = FontStyle.Normal,
+        )
+    ) {
         Column(
             modifier = Modifier
-                .drawWithContent {
-                    drawContent()
-                    drawRect(color = bgColor, size = size)
-                    drawRect(color = borderColor, size = Size(10f, size.height))
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(contentColor.copy(alpha = 0.055f))
+                .drawBehind {
+                    drawRect(
+                        color = contentColor.copy(alpha = 0.28f),
+                        size = size.copy(width = 3.dp.toPx()),
+                    )
                 }
-                .padding(8.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             element.childNodes().fastForEach { HtmlBodyNode(it, onClickCitation) }
         }
@@ -842,8 +821,9 @@ private fun AnnotatedString.Builder.appendHtmlInlineElement(
             SpanStyle(
                 fontFamily = FontFamily.Monospace,
                 fontFeatureSettings = "'calt' 0, 'liga' 0, 'clig' 0",
-                fontSize = 0.9.em,
+                fontSize = 0.875.em,
                 color = colorScheme.primary,
+                background = colorScheme.primary.copy(alpha = 0.10f),
             ).merge(cssStyle ?: SpanStyle())
         ) {
             append(' ')

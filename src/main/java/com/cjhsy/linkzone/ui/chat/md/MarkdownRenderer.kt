@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
 
 /**
  * Markdown 渲染入口（RikkaHub 方案：intellij-markdown AST 后台解析 + 分块渲染；
@@ -18,7 +19,7 @@ import androidx.compose.ui.graphics.Color
  *
  * 相比旧 mikepenz 实现：解析在 Dispatchers.Default，流式追加只有末块重组，长文滚动不卡。
  *
- * selectable/onLongClick/onTextClick 保留签名兼容（选择复制由外层 SelectionContainer 负责）。
+ * 选择复制由外层消息交互与「选择文字」面板负责。
  */
 @Composable
 fun MarkdownContent(
@@ -26,9 +27,6 @@ fun MarkdownContent(
     textColor: Color,
     linkColor: Color,
     modifier: Modifier = Modifier,
-    selectable: Boolean = false,
-    onLongClick: (() -> Unit)? = null,
-    onTextClick: (() -> Unit)? = null,
     baseUrl: String = "",
     /**
      * true（AI 文档流默认）：占满父容器全宽；
@@ -49,7 +47,13 @@ fun MarkdownContent(
             LocalContentColor provides textColor,
             LocalMdBaseUrl provides baseUrl,
         ) {
-            ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(color = textColor)) {
+            ProvideTextStyle(
+                MaterialTheme.typography.bodyMedium.copy(
+                    color = textColor,
+                    fontSize = 15.sp,
+                    lineHeight = 24.sp,
+                )
+            ) {
                 MarkdownBlock(content = markdown, modifier = modifier.then(widthModifier))
             }
         }
