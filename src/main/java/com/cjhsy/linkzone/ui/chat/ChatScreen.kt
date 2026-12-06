@@ -3053,7 +3053,6 @@ private fun HighlightedSnippet(
  * Material 的进度条有既定的最小高度与内边距，压到 3dp 后会显得空。
  * 手绘一个 3dp 的圆角条更好控制，也和聊天页其他细线元素一致。
  */
-@Composable
 /**
  * 会话目标条（`create_goal` 设定的跨轮目标）。
  *
