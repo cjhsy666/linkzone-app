@@ -238,36 +238,6 @@ fun ChatScreen(
     var showSessionDetail by remember { mutableStateOf(false) }
     // 点顶栏 + 时的确认框
     var showNewConvConfirm by remember { mutableStateOf(false) }
-    /*
-     * 页面级短提示（对齐 dsh-go 的 showBriefNotice）。
-     *
-     * 承载「已复制」这类一句话确认。放在 ChatScreen 这一层而不是
-     * 各自组件里，是因为触发点很深（气泡 → 长按菜单 → 菜单项），
-     * 一路传回调要穿三层不关心的参数列表。
-     *
-     * 这里用 CompositionLocal 往下发，谁需要谁取。
-     */
-    val briefNoticeState = remember { mutableStateOf<String?>(null) }
-    val briefNotice = briefNoticeState.value
-    /*
-     * 具名 lambda 而不是内联字面量。
-     *
-     * 写成 `LocalBriefNotice provides { msg -> ... }` 时，`{ ... }` 会被
-     * Kotlin 当成 CompositionLocalProvider 的尾随 content lambda，
-     * provides 就少了一个参数 —— 编译器从那一行起整片报 unresolved
-     * （表现为 ChatTopBar / MessageList 全部找不到）。
-     *
-     * 显式标注 (String) -> Unit 是必需的：provides 需要精确的函数类型，
-     * 推断不出来时同样退化成错误。
-     *
-     * 用 remember 且**不带 key**：这个 lambda 的身份必须稳定。
-     * 若写成 remember(briefNotice)，每弹一次提示都会产生新实例，
-     * 所有读 LocalBriefNotice 的组件都要跟着重组一次。
-     * 写的是 mutableState 的 value，不捕获具体值，所以不存在陈旧值。
-     */
-    val showNotice: (String) -> Unit = remember {
-        { msg: String -> briefNoticeState.value = msg }
-    }
 
     /*
      * 覆盖层与系统返回键。
@@ -334,19 +304,6 @@ fun ChatScreen(
     // dsh-go 的 SessionDetailPage 也是整页（顶部返回键 + 大标题 + 分栏），
     // 因为它承载的信息量（逐轮步骤、耗时）在底部弹层里放不下。
     Box(Modifier.fillMaxSize()) {
-
-    // 把「弹浮条」下发到整棵树：消息气泡里的复制菜单要它。
-    //
-    // 注意 provides 的参数必须写成具名变量，不能直接写字面量 lambda：
-    //
-    //     LocalBriefNotice provides { msg -> briefNotice = msg }   ✗
-    //
-    // 这样写时 `{ ... }` 会被 Kotlin 当成 CompositionLocalProvider 的
-    // 尾随 lambda（content），于是 provides 只拿到一个参数，整个
-    // 调用结构错位——表现为从 ChatTopBar 开始整片 unresolved。
-    androidx.compose.runtime.CompositionLocalProvider(
-        LocalBriefNotice provides showNotice
-    ) {
 
     // 明确铺一层主题底色：暗色模式下避免列表边缘/过顶辉光露出白色窗口底
     Surface(
@@ -2519,7 +2476,6 @@ internal fun ChatInputBar(
     if (recordState != RecordUi.IDLE) {
         RecordingOverlay(state = recordState, elapsedMs = elapsedMs)
     }
-    } // CompositionLocalProvider
 
     /*
      * 短提示浮条：压在输入胶囊正上方。
@@ -2530,14 +2486,10 @@ internal fun ChatInputBar(
      *
      * 放在根 Box 而不是 Surface 内：Surface 里有 imePadding，
      * 键盘弹起时浮条会被顶到屏幕上方，反而盖住正文。
-     *
-     * 必须留在 CompositionLocalProvider **之外**：Modifier.align 是
-     * BoxScope 的扩展函数，而 CompositionLocalProvider 的 lambda
-     * 不提供 BoxScope 接收者，写在里面会编译失败。
      */
     BriefNoticeBar(
-        message = briefNotice,
-        onDismiss = { briefNoticeState.value = null },
+        message = BriefNoticeCenter.message,
+        onDismiss = { BriefNoticeCenter.clear() },
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .navigationBarsPadding()
