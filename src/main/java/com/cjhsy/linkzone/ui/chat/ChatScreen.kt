@@ -1650,25 +1650,37 @@ private fun AskUserAnswerCard(
         /*
          * 短提示浮条：压在输入胶囊正上方。
          *
-         * 位置：根 Box 内、Surface 外。
-         *  · 放 Surface 里会被 imePadding 顶到屏幕上方，键盘弹起时
-         *    反而盖住正文；
-         *  · 放 Box 外则 Modifier.align 无法解析——它是 BoxScope 的
-         *    扩展函数，必须在该 Box 的 content lambda 里才可见。
-         *    （这一步之前踩过：一度写进 ChatInputBar，编译器只报
-         *    「align 找不到」，看不出是位置错了。）
+         * # 为什么要套一层 Box
          *
-         * 距底 64dp：输入胶囊约 44dp + 底部 padding 10dp ≈ 54dp，
-         * 留 10dp 呼吸。再高就会挡住最后一行消息。
+         * `Modifier.align` 是 BoxScope 的扩展函数，只能在某个 Box 的
+         * content lambda 里调用。这里外面那层 Surface 并不提供
+         * BoxScope——直接写 align 会报「Unresolved reference 'align'」，
+         * 而且错误完全不提示「你不在 Box 里」，很容易误判成写错名字。
+         *
+         * 套一个 fillMaxSize 的 Box 最直接：它自己就是对齐容器，
+         * 子元素靠 align 定位，同时不改变任何布局尺寸（浮条本身
+         * 是 wrap 高度）。
+         *
+         * # 位置：根 Box 内、Surface 外
+         *
+         * 放 Surface 里会被 imePadding 顶到屏幕上方，键盘弹起时反而
+         * 盖住正文；而 Surface 外的那层根 Box 不受输入法影响。
+         *
+         * # 距底 64dp
+         *
+         * 输入胶囊约 44dp + 底部 padding 10dp ≈ 54dp，留 10dp 呼吸。
+         * 再高就会挡住最后一行消息。
          */
-        BriefNoticeBar(
-            message = BriefNoticeCenter.message,
-            onDismiss = { BriefNoticeCenter.clear() },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 64.dp),
-        )
+        Box(Modifier.fillMaxSize()) {
+            BriefNoticeBar(
+                message = BriefNoticeCenter.message,
+                onDismiss = { BriefNoticeCenter.clear() },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 64.dp),
+            )
+        }
     }
 }
 
