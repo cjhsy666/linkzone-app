@@ -75,6 +75,31 @@ class LongTextClipTest {
         assertEquals(t.length - r.head.length - r.tail!!.length, r.hiddenChars)
     }
 
+    @Test
+    fun `头加省略加尾恒等于原文长度`() {
+        // 不变量：head.length + hiddenChars + tail.length == text.length。
+        //
+        // 这条曾经差 1（剥掉头部末尾换行后没把它计入 hiddenChars），
+        // 界面上表现为「省略 4761 字」实际省了 4762 字。单看某一个
+        // 输入很难发现，所以这里覆盖多种形态一起断言。
+        val cases = listOf(
+            (1..800).joinToString("\n") { "row $it" },      // 短行多行
+            "x".repeat(40_000),                              // 单行超长
+            "a\n".repeat(20_000),                            // 纯换行
+            "把".repeat(30_000),                             // 多字节
+            "a\n" + "b".repeat(20_000) + "\n" + "c\n".repeat(500), // 混合
+        )
+        cases.forEach { t ->
+            val r = clipLongText(t)
+            assertTrue("用例应被裁剪", r.clipped)
+            assertEquals(
+                "head+hidden+tail 应等于原文长度",
+                t.length,
+                r.head.length + r.hiddenChars + r.tail!!.length,
+            )
+        }
+    }
+
     // ---------- 代理对 ----------
 
     @Test

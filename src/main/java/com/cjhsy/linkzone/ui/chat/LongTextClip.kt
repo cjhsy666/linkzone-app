@@ -102,13 +102,19 @@ internal fun clipLongText(
     if (headEnd >= tailStart) return ClippedText(head = text, totalLines = totalLines)
 
     val head = text.substring(0, headEnd)
+    // 头部末尾那个换行属于「裁掉」的边界，留着会让中间多一个空行
+    val trimmedHead = if (head.endsWith("\n")) head.substring(0, head.length - 1) else head
+    val tail = text.substring(tailStart)
     return ClippedText(
-        // 头部末尾那个换行属于「裁掉」的边界，留着会让中间多一个空行
-        head = if (head.endsWith("\n")) head.substring(0, head.length - 1) else head,
-        tail = text.substring(tailStart),
+        head = trimmedHead,
+        tail = tail,
         totalLines = totalLines,
         hiddenLines = countNewlines(text, headEnd, tailStart),
-        hiddenChars = tailStart - headEnd,
+        // 用 tailStart - trimmedHead.length 而不是 tailStart - headEnd：
+        // 上面剥掉了头部那个换行，它同样没有显示出来，必须计入「省略」。
+        // 这样保证 trimmedHead.length + hiddenChars + tail.length == text.length
+        // 恒成立——否则界面上说「省略 N 字」，实际少算了 1 个字。
+        hiddenChars = tailStart - trimmedHead.length,
         tailSgr = if (ansi && AnsiCarry.hasAnsi(text)) {
             AnsiCarry(text).let { it.advanceTo(tailStart); it.prefix() }
         } else "",
