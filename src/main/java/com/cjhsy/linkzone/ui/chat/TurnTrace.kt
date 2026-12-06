@@ -22,7 +22,7 @@ package com.cjhsy.linkzone.ui.chat
  * 「进行中」和「耗时 0」是两件事，不能都用 0 表示结束——那会让进行中的段
  * 被画成零宽，看起来像没跑。约定 0 = 未结束，UI 用当前时间去补。
  */
-internal data class TraceSeg(
+data class TraceSeg(
     /** 第几步（从 1 开始，与 StepSpan.step 同口径） */
     val step: Int,
     /** 段类型 */
@@ -73,7 +73,7 @@ internal data class TraceSeg(
  * 问题（生成中被系统杀掉时状态不一致）。历史轮次的轨迹从 `sys.turn` 段的
  * `spans` 重建即可——那份是终态，够用。
  */
-internal data class TurnTrace(
+data class TurnTrace(
     val segs: List<TraceSeg> = emptyList(),
     /** 本轮开始的引擎时刻；0 = 未知 */
     val startAt: Long = 0L,
