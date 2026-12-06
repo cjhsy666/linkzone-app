@@ -187,3 +187,50 @@ fun MessageItem.thinkingText(): String =
 fun MessageItem.thinkingDurationMs(): Long =
     segments?.firstOrNull { it.type == "thinking" }
         ?.data?.get("ms")?.jsonPrimitive?.longOrNull ?: 0L
+
+/**
+ * AI 回复的段装配顺序：元数据 → 思考 → 正文 → 工具卡 → 尾部脚注。
+ *
+ * # 为什么抽成纯函数
+ *
+ * 流式期间用 [com.cjhsy.linkzone.ui.chat.ChatViewModel.buildStreamingSegments]，
+ * 收尾用 `finalizeLocalBotMessage` 里的一段 `buildList`。两处各写一遍顺序，
+ * 就一定会有一天只改了一处 —— 生成结束那一刻整条消息重排，用户正读的
+ * 正文被挤走、滚动位置跳掉。
+ *
+ * 抽到这里之后两边都调它，顺序只有一处定义。
+ *
+ * # 工具卡为什么在正文**之后**
+ *
+ * 工具卡是**过程**，不是答案。放在正文后面有两个直接好处：
+ *
+ *   · 正文永远从消息顶部开始写，流式时只是「往下长」，不会推走已读内容
+ *   · 工具卡按执行顺序堆在下面，读法变成「先看它答了什么，再看它做了什么」
+ *
+ * 旧顺序是工具在前：参数生成期几十帧更新都在顶部撑高，用户看到的就是
+ * 「内容在跳」，而末尾的正文反而被推到看不见的地方。
+ *
+ * 参数收的是**已构造好的段**而不是字符串，这样 thinking 的耗时（ms 字段）
+ * 等元数据不会被这层重组弄丢。
+ *
+ * @param metaSegs 版本/分支元数据段（sys.ver / sys.br），始终排最前
+ * @param thinkingSeg 思考段，null 表示没有
+ * @param bodySeg 正文段，null 表示没有
+ * @param toolSegs 工具卡，按执行顺序
+ * @param trailing 尾部脚注（来源、中断标记、执行摘要、statusHint 等）
+ */
+fun assembleAnswerSegments(
+    metaSegs: List<MessageSegment> = emptyList(),
+    thinkingSeg: MessageSegment? = null,
+    bodySeg: MessageSegment? = null,
+    toolSegs: List<MessageSegment> = emptyList(),
+    trailing: List<MessageSegment> = emptyList(),
+): List<MessageSegment> = buildList {
+    addAll(metaSegs)
+    thinkingSeg?.let { add(it) }
+    bodySeg?.let { add(it) }
+    addAll(toolSegs)
+    addAll(trailing)
+}
+
+

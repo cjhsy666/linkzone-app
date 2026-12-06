@@ -1102,11 +1102,25 @@ private fun MessageList(
     }
     val streamBottomIndex = nodes.lastIndex + headerCount
     val streamTail = nodes.lastOrNull()?.selected
-    // 流式尾部内容长度（正文 + 思考过程），每次节流刷新都会变化，驱动滚底
+    // 流式尾部内容长度（正文 + 思考过程 + 工具卡），每次刷新都会变化，驱动滚底。
+    //
+    // # 为什么必须把工具卡算进来
+    //
+    // 旧实现只算 `content + thinking`。工具卡出现时气泡真的变高了，
+    // 但这个长度没变 → `LaunchedEffect` 不触发 → 列表不跟。
+    // 结果就是「工具卡长出来了，但视口没动」，卡片顺势长到屏幕外；
+    // 等正文涌入、长度突然跳变，列表又猛滚到底 —— 那一下「跳」就在这里。
     val streamTailLen = if (state.generating && streamTail != null) {
-        streamTail.content.length + (streamTail.segments
-            ?.filter { it.type == "thinking" }
-            ?.sumOf { it.get("text").length } ?: 0)
+        streamTail.content.length +
+            (streamTail.segments
+                ?.filter { it.type == "thinking" }
+                ?.sumOf { it.get("text").length } ?: 0) +
+            // 工具卡按「张数 + 入参长度」估算：卡片高度主要由标题行和
+            // 折行的参数摘要决定，张数更关键，入参长度用来捕捉同一张卡
+            // 从 streaming 变 settled 时的行数变化。
+            (streamTail.segments
+                ?.filter { it.type == "tool" }
+                ?.sumOf { 40 + it.get("input").length.coerceAtMost(200) } ?: 0)
     } else 0
     LaunchedEffect(streamTailLen, streamBottomIndex) {
         if (state.generating && followStream && !userDragging && streamBottomIndex >= 0) {
