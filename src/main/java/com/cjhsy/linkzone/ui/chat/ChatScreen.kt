@@ -762,68 +762,6 @@ fun ChatScreen(
         )
     }
 
-// ---------- 本轮轨迹：从消息段重建历史数据 ----------
-
-/**
- * 从最后一条助手消息的 `sys.turn` 段解析出每步明细。
- *
- * # 为什么历史轮次只能重建、不能实时攒
- *
- * 生成中的轨迹由引擎事件实时累积（state.liveTrace）。已经落库的轮次
- * 没有那份数据了——`liveTrace` 在被新一轮覆盖后就没了。而用户点开
- * 轨迹时，看到的很可能是上一轮（比如刚答完，或者切换会话回来）。
- *
- * `sys.turn` 段里的 `spans` 是终态的每步耗时 + token，够重建出一条
- * 「哪一步慢」的时间轴（见 [TurnTrace.fromSpans]）。缺的只有绝对时刻，
- * 那本来也没存。
- */
-private fun parseTurnSpans(m: com.cjhsy.linkzone.data.model.MessageItem?): List<StepSpan> {
-    if (m == null) return emptyList()
-    val seg = m.segments.orEmpty().lastOrNull { it.type == "sys.turn" } ?: return emptyList()
-    val arr = seg.data["spans"] as? kotlinx.serialization.json.JsonArray ?: return emptyList()
-    return arr.mapNotNull { el ->
-        val o = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
-        fun num(k: String): Long =
-            o[k]?.jsonPrimitive?.longOrNull ?: 0L
-        StepSpan(
-            step = num("step").toInt(),
-            durationMs = num("ms"),
-            promptTokens = num("pt"),
-            completionTokens = num("ct"),
-            toolCalls = num("tools").toInt(),
-            ttftMs = num("ttft"),
-        )
-    }
-}
-
-/** 最后一条助手消息的本轮总耗时（sys.turn 的 ms 字段） */
-private fun lastTurnTotalMs(messages: List<com.cjhsy.linkzone.data.model.MessageItem>): Long {
-    val m = messages.lastOrNull { !it.isSelf && it.segments != null } ?: return 0L
-    val seg = m.segments.orEmpty().lastOrNull { it.type == "sys.turn" } ?: return 0L
-    return seg.data["ms"]?.jsonPrimitive?.longOrNull ?: 0L
-}
-
-/**
- * 工具名 → 入参原文，供轨迹行显示「它在做什么」。
- *
- * 取最后一条助手消息里的 tool 段：轨迹面板展示的是「这一轮」，所以只看
- * 最后一条。同名工具被调用多次时保留**最后一次**的入参——用户点开面板
- * 多半在关心最近那几次。
- */
-private fun collectToolInputs(
-    messages: List<com.cjhsy.linkzone.data.model.MessageItem>
-): Map<String, String> {
-    val m = messages.lastOrNull { !it.isSelf && it.segments != null } ?: return emptyMap()
-    val out = LinkedHashMap<String, String>()
-    m.segments.orEmpty().forEach { seg ->
-        if (seg.type != "tool") return@forEach
-        val name = seg.get("name")
-        val input = seg.get("input")
-        if (name.isNotBlank() && input.isNotBlank()) out[name] = input
-    }
-    return out
-}
-
 // ---------- 会话详情（整页，点顶栏标题打开） ----------
     // 进来时滑入、返回时滑出。它盖住整个聊天页，但聊天页不销毁——
     // 关掉详情立刻回到原滚动位置与输入框内容。
@@ -932,6 +870,69 @@ private fun collectToolInputs(
         }
     }
 }
+
+// ---------- 本轮轨迹：从消息段重建历史数据 ----------
+
+/**
+ * 从最后一条助手消息的 `sys.turn` 段解析出每步明细。
+ *
+ * # 为什么历史轮次只能重建、不能实时攒
+ *
+ * 生成中的轨迹由引擎事件实时累积（state.liveTrace）。已经落库的轮次
+ * 没有那份数据了——`liveTrace` 在被新一轮覆盖后就没了。而用户点开
+ * 轨迹时，看到的很可能是上一轮（比如刚答完，或者切换会话回来）。
+ *
+ * `sys.turn` 段里的 `spans` 是终态的每步耗时 + token，够重建出一条
+ * 「哪一步慢」的时间轴（见 [TurnTrace.fromSpans]）。缺的只有绝对时刻，
+ * 那本来也没存。
+ */
+private fun parseTurnSpans(m: com.cjhsy.linkzone.data.model.MessageItem?): List<StepSpan> {
+    if (m == null) return emptyList()
+    val seg = m.segments.orEmpty().lastOrNull { it.type == "sys.turn" } ?: return emptyList()
+    val arr = seg.data["spans"] as? kotlinx.serialization.json.JsonArray ?: return emptyList()
+    return arr.mapNotNull { el ->
+        val o = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+        fun num(k: String): Long =
+            o[k]?.jsonPrimitive?.longOrNull ?: 0L
+        StepSpan(
+            step = num("step").toInt(),
+            durationMs = num("ms"),
+            promptTokens = num("pt"),
+            completionTokens = num("ct"),
+            toolCalls = num("tools").toInt(),
+            ttftMs = num("ttft"),
+        )
+    }
+}
+
+/** 最后一条助手消息的本轮总耗时（sys.turn 的 ms 字段） */
+private fun lastTurnTotalMs(messages: List<com.cjhsy.linkzone.data.model.MessageItem>): Long {
+    val m = messages.lastOrNull { !it.isSelf && it.segments != null } ?: return 0L
+    val seg = m.segments.orEmpty().lastOrNull { it.type == "sys.turn" } ?: return 0L
+    return seg.data["ms"]?.jsonPrimitive?.longOrNull ?: 0L
+}
+
+/**
+ * 工具名 → 入参原文，供轨迹行显示「它在做什么」。
+ *
+ * 取最后一条助手消息里的 tool 段：轨迹面板展示的是「这一轮」，所以只看
+ * 最后一条。同名工具被调用多次时保留**最后一次**的入参——用户点开面板
+ * 多半在关心最近那几次。
+ */
+private fun collectToolInputs(
+    messages: List<com.cjhsy.linkzone.data.model.MessageItem>
+): Map<String, String> {
+    val m = messages.lastOrNull { !it.isSelf && it.segments != null } ?: return emptyMap()
+    val out = LinkedHashMap<String, String>()
+    m.segments.orEmpty().forEach { seg ->
+        if (seg.type != "tool") return@forEach
+        val name = seg.get("name")
+        val input = seg.get("input")
+        if (name.isNotBlank() && input.isNotBlank()) out[name] = input
+    }
+    return out
+}
+
 
 /**
  * 统一顶部栏：菜单 + 标题（点开详情）+ 搜索 + 新建。
