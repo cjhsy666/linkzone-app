@@ -2161,16 +2161,28 @@ internal fun ChatInputBar(
              * 后台任务单独排在**最上**：它跨轮次存活，用户可能在闲聊时
              * 它还在跑，所以不能被任何一个「当前这一轮」的条挤下去。
              *
+             * # 为什么外面要套 DockDeck
+             *
+             * 上一版每根条自己画底色 + 圆角 + 描边，结果是几个互不相接
+             * 的「气泡」。dsh-go 的两根条在同一个 BackdropGroup 里共用
+             * 一份背景，间距处露出的还是同一层玻璃 —— 读起来是一块面板
+             * 分两行。这里用 DockDeck 承担那层共用底板，四条本身不画底。
+             *
              * # 为什么每条都套 DockSlot
              *
-             * 直接 if 会让条「瞬间出现/消失」，上方聊天列表随之跳一下；
-             * 四条同时出现时底部高度会突变两次。DockSlot 把出现/收回
-             * 做成高度 + 透明度的同步动画，间距由 DockMetrics.gap 统一。
+             * 直接 if 会让条「瞬间出现/消失」，上方聊天列表随之跳一下。
+             * DockSlot 把出现/收回做成高度 + 透明度的同步动画。
              */
-            DockSlot(content = jobBar)
-            DockSlot(content = todoBar)
-            DockSlot(content = goalBar)
-            DockSlot(content = activityBar)
+            DockDeck(
+                visible = jobBar != null || todoBar != null || goalBar != null || activityBar != null,
+            ) {
+                Column {
+                    DockSlot(content = jobBar)
+                    DockSlot(content = todoBar)
+                    DockSlot(content = goalBar)
+                    DockSlot(content = activityBar)
+                }
+            }
 
             // ---------- 悬浮输入胶囊：相机 | 输入/语音 | 麦克风 | ⊕/发送 ----------
             val pillShape = RoundedCornerShape(28.dp)
@@ -3130,7 +3142,7 @@ internal fun TodoProgressBar(
 
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
-    DockSurface(modifier = modifier) {
+    DockBarFrame(modifier = modifier) {
         Column {
             DockRow(
                 leading = {
@@ -3271,7 +3283,7 @@ internal fun GoalBar(
     val accent = MaterialTheme.colorScheme.primary
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
-    DockSurface(modifier = modifier) {
+    DockBarFrame(modifier = modifier) {
         DockRow(
             leading = {
                 DockGlyph(icon = Icons.Filled.Flag, color = accent, iconSize = 17.dp)
