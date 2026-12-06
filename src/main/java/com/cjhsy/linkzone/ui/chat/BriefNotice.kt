@@ -79,7 +79,7 @@ internal fun BriefNoticeBar(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
                 .clip(RoundedCornerShape(16.dp))
-                // inverseSurface / onInverseSurface 是 M3 里对比度最高的一对，
+                // inverseSurface / inverseOnSurface 是 M3 里对比度最高的一对，
                 // 保证浮条压在任何背景上都读得清（消息区、输入框、图片）。
                 .background(MaterialTheme.colorScheme.inverseSurface)
                 .clickable(onClick = onDismiss)
@@ -90,7 +90,7 @@ internal fun BriefNoticeBar(
             Text(
                 text = message.orEmpty(),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onInverseSurface,
+                color = MaterialTheme.colorScheme.inverseOnSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )

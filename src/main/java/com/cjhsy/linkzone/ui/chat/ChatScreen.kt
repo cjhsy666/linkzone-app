@@ -247,7 +247,27 @@ fun ChatScreen(
      *
      * 这里用 CompositionLocal 往下发，谁需要谁取。
      */
-    var briefNotice by remember { mutableStateOf<String?>(null) }
+    val briefNoticeState = remember { mutableStateOf<String?>(null) }
+    val briefNotice = briefNoticeState.value
+    /*
+     * 具名 lambda 而不是内联字面量。
+     *
+     * 写成 `LocalBriefNotice provides { msg -> ... }` 时，`{ ... }` 会被
+     * Kotlin 当成 CompositionLocalProvider 的尾随 content lambda，
+     * provides 就少了一个参数 —— 编译器从那一行起整片报 unresolved
+     * （表现为 ChatTopBar / MessageList 全部找不到）。
+     *
+     * 显式标注 (String) -> Unit 是必需的：provides 需要精确的函数类型，
+     * 推断不出来时同样退化成错误。
+     *
+     * 用 remember 且**不带 key**：这个 lambda 的身份必须稳定。
+     * 若写成 remember(briefNotice)，每弹一次提示都会产生新实例，
+     * 所有读 LocalBriefNotice 的组件都要跟着重组一次。
+     * 写的是 mutableState 的 value，不捕获具体值，所以不存在陈旧值。
+     */
+    val showNotice: (String) -> Unit = remember {
+        { msg: String -> briefNoticeState.value = msg }
+    }
 
     /*
      * 覆盖层与系统返回键。
@@ -316,8 +336,16 @@ fun ChatScreen(
     Box(Modifier.fillMaxSize()) {
 
     // 把「弹浮条」下发到整棵树：消息气泡里的复制菜单要它。
+    //
+    // 注意 provides 的参数必须写成具名变量，不能直接写字面量 lambda：
+    //
+    //     LocalBriefNotice provides { msg -> briefNotice = msg }   ✗
+    //
+    // 这样写时 `{ ... }` 会被 Kotlin 当成 CompositionLocalProvider 的
+    // 尾随 lambda（content），于是 provides 只拿到一个参数，整个
+    // 调用结构错位——表现为从 ChatTopBar 开始整片 unresolved。
     androidx.compose.runtime.CompositionLocalProvider(
-        LocalBriefNotice provides { msg -> briefNotice = msg }
+        LocalBriefNotice provides showNotice
     ) {
 
     // 明确铺一层主题底色：暗色模式下避免列表边缘/过顶辉光露出白色窗口底
@@ -2509,7 +2537,7 @@ internal fun ChatInputBar(
      */
     BriefNoticeBar(
         message = briefNotice,
-        onDismiss = { briefNotice = null },
+        onDismiss = { briefNoticeState.value = null },
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .navigationBarsPadding()
