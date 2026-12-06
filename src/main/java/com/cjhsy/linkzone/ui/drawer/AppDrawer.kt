@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
@@ -198,6 +199,17 @@ fun AppDrawer(
     var groupByAgent by remember(drawerPrefs) {
         mutableStateOf(drawerPrefs.groupByAgent)
     }
+    // 标题栏「更多」菜单（低频动作收在这里，别占视图开关的位置）
+    var moreMenuOpen by remember { mutableStateOf(false) }
+    /**
+     * 「更多」里是否有可显示的条目。
+     *
+     * 目前只有「导入 DeepSeek 聊天」，而它**只对本机有效**：DeepSeek 记录
+     * 进的是 Room 里的本地会话。云端/远程通道下显示它，用户会以为能把
+     * 记录导进那台服务器，导完却发现本机多了会话。
+     */
+    val hasMoreActions = activeHost?.kind != com.cjhsy.linkzone.core.host.HostKind.Account &&
+        activeHost?.kind != com.cjhsy.linkzone.core.host.HostKind.Remote
     // 收起的智能体分组（默认全部展开）
     val collapsedAgents = remember { mutableStateListOf<String>() }
 
@@ -460,20 +472,44 @@ fun AppDrawer(
                     )
                     Spacer(Modifier.width(2.dp))
                 }
-                // 导入只对本机有效：DeepSeek 记录进的是 Room 里的本地会话。
-                // 云端/服务端/远程通道下显示它，用户会以为能把记录导进那台服务器。
-                if (activeHost?.kind != com.cjhsy.linkzone.core.host.HostKind.Account &&
-                    activeHost?.kind != com.cjhsy.linkzone.core.host.HostKind.Remote
-                ) {
-                    Text(
-                        text = "导入 DeepSeek 聊天",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { importLauncher.launch(arrayOf("*/*")) }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+                // 「更多」：把低频动作（导入历史记录等）从标题栏收进来。
+                //
+                // 「导入 DeepSeek 聊天」原本和「按智能体 / 多选」并排显示，这是
+                // 语义错配：前两个是**每次开抽屉都要用的视图开关**，而导入是
+                // **一辈子做一次**的迁移动作。并排久了会让标题栏越来越挤，
+                // 也让用户误以为导入是常规操作。
+                if (hasMoreActions) {
+                    Box {
+                        Text(
+                            text = "更多",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { moreMenuOpen = true }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                        DropdownMenu(
+                            expanded = moreMenuOpen,
+                            onDismissRequest = { moreMenuOpen = false },
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("导入 DeepSeek 聊天") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.FileDownload,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                },
+                                onClick = {
+                                    moreMenuOpen = false
+                                    importLauncher.launch(arrayOf("*/*"))
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
