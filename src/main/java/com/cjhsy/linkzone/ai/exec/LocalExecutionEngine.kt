@@ -99,6 +99,10 @@ class LocalExecutionEngine {
                 }
                 steps++
                 val stepStartedAt = host.now()
+                // 实时轨迹：这一步开始了。
+                // 必须在发请求之前 sink —— 面板据此立刻长出「第 N 步·进行中」，
+                // 而不是等这一步跑完才出现（生成中面板要能看到前几步各花了多久）。
+                sink(ExecutionEvent.StepStarted(step = steps, startedAt = stepStartedAt))
                 // 首 token 延迟：本步第一次出现内容（正文或思考）的时刻。
                 // 0 = 还没出字。重试不重置——用户等的是第一次，重试是额外成本。
                 var firstTokenAt = 0L
@@ -345,6 +349,15 @@ class LocalExecutionEngine {
                 // 派发：先把状态推到「已发出、等结果」。
                 // 用户看到卡片从「生成参数中」变成「执行中」，能区分
                 // 「模型还在想」和「工具在跑」——两者都可能很慢，但含义完全不同。
+                //
+                // 先报一次 ToolsStarting：轨迹面板要按真实时间把这一步切成
+                // 「模型段（首字 + 解码）」和「工具段」。StepSpan 只记合计，
+                // 从这个时刻起才能把工具那一段量出来。
+                sink(ExecutionEvent.ToolsStarting(
+                    step = steps,
+                    startedAt = host.now(),
+                    toolNames = pending.map { it.toolName },
+                ))
                 sink(ExecutionEvent.ToolsPending(pending.map { it.toolName }))
                 sink(
                     ExecutionEvent.ToolsStreaming(

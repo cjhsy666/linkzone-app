@@ -402,6 +402,19 @@ internal fun DockSlot(
  * Compose 的 AnimatedSwitcher 对同类型的子组件不重建（key 相同就直接复用），
  * 而这里内容变了就一定要重画。AnimatedContent 以 targetState 判定，
  * 天然按内容切换；SizeTransform 关掉是为了不让它量尺寸时撑高行高。
+ *
+ * # 为什么新旧内容要错开淡出（图2「思考中模型来了」重叠的修复）
+ *
+ * 默认的 `fadeIn + togetherWith(fadeOut)` 是**同时**开始、同时结束：旧文字
+ * 在淡出、新文字在淡入，两段在 160ms 里叠画在同一位置，于是短文案会糊成
+ * 「思考中模型来了」这样一行乱码。
+ *
+ * 正确的交替是「旧的先退干净，新的再进」：exit 设为 0ms 并把退出安排在
+ * 退出阶段的最后，或者更简单——让退出先走。这里用 `ExitTransition` 的
+ * 延迟位移：旧内容先原地快速淡出（80ms，无 delay），新内容延迟 80ms 再淡入。
+ *
+ * 为什么不用位移（上滑下滑）：36 高的条里位移会挤出裁切边，且中文行高
+ * 变化时位移量不好定。纯淡变 + 时间错开最稳。
  */
 @Composable
 internal fun DockSwitchingText(
@@ -414,7 +427,16 @@ internal fun DockSwitchingText(
         targetState = text,
         modifier = modifier,
         transitionSpec = {
-            (fadeIn(tween(160))).togetherWith(fadeOut(tween(120)))
+            /*
+             * 交错而不是重叠：
+             *   · 旧内容立即开始 80ms 淡出
+             *   · 新内容等 80ms 再开始 120ms 淡入
+             *
+             * 两段在时间轴上不重叠，所以不会同时出现在同一位置。
+             * 切换总时长 200ms，与原来的 160ms 接近，感知上仍然是「推进」。
+             */
+            (fadeIn(tween(durationMillis = 120, delayMillis = 80)))
+                .togetherWith(fadeOut(tween(durationMillis = 80)))
         },
         label = "dockText",
     ) { value ->
