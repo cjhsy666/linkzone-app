@@ -1218,15 +1218,39 @@ class ChatViewModel(
                 // 无账号 → 游客模式：只跑本地智能体，不碰云端任何东西
                 guestMode.value = true
                 myId = GUEST_SENDER_ID
-                restoreActiveHost()
-                bootstrapGuestConversations()
+                // 启动装配整体兜住：bootstrap 内部有 Room 写入、会话恢复、
+                // 云端拉列表。任何一步在断网/脏数据时抛异常，都不会再冒到
+                // 主线程把进程打死（见 SafeCoroutineScope 的说明）。
+                //
+                // 失败时必须把 loading 复位：否则输入栏永久转圈、无法使用。
+                runCatching {
+                    restoreActiveHost()
+                    bootstrapGuestConversations()
+                }.onFailure { e ->
+                    android.util.Log.e("LZC-boot", "游客模式启动装配失败", e)
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        error = e.toUserMessage("加载本地会话失败"),
+                    )
+                }
                 return@launch
             }
-            restoreActiveHost()
-            bootstrapConversations()
+            // 同上：整段兜住，失败也要把 loading 复位。
+            runCatching {
+                restoreActiveHost()
+                bootstrapConversations()
+            }.onFailure { e ->
+                android.util.Log.e("LZC-boot", "启动装配失败", e)
+                _state.value = _state.value.copy(
+                    loading = false,
+                    error = e.toUserMessage("加载会话失败"),
+                )
+            }
             // 只在本机以外才连云端：默认通道现在是本机，
             // 打开 App 就建 WS 会让「只想用本机」的人白耗电和流量。
-            if (_activeHost.value?.requiresAccount == true) socketManager.connect()
+            runCatching {
+                if (_activeHost.value?.requiresAccount == true) socketManager.connect()
+            }
         }
     }
 
