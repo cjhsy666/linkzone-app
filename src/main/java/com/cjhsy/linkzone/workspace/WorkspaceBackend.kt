@@ -59,6 +59,45 @@ interface WorkspaceBackend {
     /** 把 path 移动到 targetDir 目录下（保持原名），targetDir 空串=工作区根 */
     suspend fun move(path: String, targetDir: String)
     suspend fun delete(path: String)
+
+    /**
+     * 把 path 移动 **并改名** 为 targetPath（完整相对路径，含文件名）。
+     *
+     * # 为什么需要
+     *
+     * 底层只有 [move]（换目录、保原名）和 [rename]（同目录、换名）。
+     * 「换目录 + 改名」要两步，中间路径是算出来的 —— 每个调用方各算
+     * 一遍就各错一遍。默认实现放在接口里，两个后端都不用改。
+     *
+     * # 为什么不覆盖已存在的目标
+     *
+     * 覆盖式移动会让「改个名」悄悄变成「替换掉同目录里另一个文件」，
+     * 用户看不见丢了什么。宁可报错让模型换一个名字。
+     */
+    suspend fun moveTo(path: String, targetPath: String) {
+        val src = path.trim().trimStart('/')
+        val dst = targetPath.trim().trimStart('/')
+        if (dst.isBlank()) error("target path is empty")
+        val dstName = dst.substringAfterLast('/')
+        if (dstName.isBlank()) error("target path '$targetPath' must include a file name")
+        if (src == dst) return
+        val srcName = src.substringAfterLast('/')
+        val srcDir = if (src.contains('/')) src.substringBeforeLast('/') else ""
+        val dstDir = if (dst.contains('/')) dst.substringBeforeLast('/') else ""
+
+        if (listDir(dstDir).any { it.name == dstName }) {
+            error("target already exists: $dst")
+        }
+        if (srcDir == dstDir) {
+            if (dstName != srcName) rename(src, dstName)
+            return
+        }
+        move(src, dstDir)
+        if (dstName != srcName) {
+            val moved = if (dstDir.isBlank()) srcName else "$dstDir/$srcName"
+            rename(moved, dstName)
+        }
+    }
     suspend fun stats(): WorkspaceStats
 }
 

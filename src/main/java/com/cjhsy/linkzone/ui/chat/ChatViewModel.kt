@@ -72,6 +72,9 @@ import com.cjhsy.linkzone.core.host.HostKind
 import com.cjhsy.linkzone.core.host.HostRef
 import com.cjhsy.linkzone.ui.drawer.ConversationHostGrouping
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -4714,6 +4717,9 @@ class ChatViewModel(
                         onCreation = { content -> llmRepository.addMemory(memoryAgentId, content) },
                         onUpdate = { id, content -> llmRepository.updateMemoryContent(id, content) },
                         onDelete = { id -> llmRepository.deleteMemory(id) },
+                        // list 只在记忆被预算裁剪时才有额外价值；提供成本极低，
+                        // 而它同时修掉了「描述里教模型 search 但枚举里没有」的问题。
+                        onList = { llmRepository.getMemoriesOfAgent(memoryAgentId) },
                     )
                 )
             }
@@ -5360,9 +5366,101 @@ class ChatViewModel(
         tools: List<Tool>,
         calls: List<UIMessagePart.Tool>,
         onStatus: ((UIMessagePart.Tool, String) -> Unit)? = null,
-    ): List<UIMessagePart.Tool> = calls.map { call ->
+    ): List<UIMessagePart.Tool> {
+        /*
+         * 结果按位置回填，最后按原始顺序拼回。
+         *
+         * 引擎按 toolCallId 回填，但返回值必须与入参等长且同序 ——
+         * 并发跑完的完成顺序不是入参顺序，所以不能靠 append。
+         */
+        val results = arrayOfNulls<UIMessagePart.Tool>(calls.size)
+
+        /*
+         * 分批：连续的「只读且免审批」调用合成一段并发跑，遇到写类调用断开。
+         *
+         * # 为什么不是「整批先分两类再各跑一遍」
+         *
+         * 那样会破坏顺序依赖。模型完全可能在同一个批次里发出
+         *
+         *     workspace_write_file(a.txt)  →  workspace_grep("x", a.txt)
+         *
+         * 若把两个读、写拆开分组，grep 会与写并发执行，读到的是旧内容 ——
+         * 模型会看到「刚写的字不在文件里」，然后开始胡乱重试。
+         *
+         * 按「连续段」切分则天然保持相对顺序：一段并发的只读调用整体
+         * 落在前一个写之后、后一个写之前。
+         *
+         * # 为什么并发上限是 4
+         *
+         * 一次 20 个 grep 全放出去会把线程池和磁盘 IO 打满，而收益递减
+         * （设备上的瓶颈本来就是存储和 SSH 延迟）。4 够快，也不会让
+         * 单个慢工具把整段拖住太久。
+         */
+        var index = 0
+        while (index < calls.size) {
+            if (!canRunConcurrently(tools, calls[index])) {
+                results[index] = executeOne(convId, tools, calls[index], onStatus)
+                index++
+                continue
+            }
+            val start = index
+            while (index < calls.size && canRunConcurrently(tools, calls[index])) index++
+            val segment = (start until index).toList()
+
+            if (segment.size == 1) {
+                results[start] = executeOne(convId, tools, calls[start], onStatus)
+            } else {
+                segment.chunked(MAX_CONCURRENT_TOOLS).forEach { chunk ->
+                    coroutineScope {
+                        chunk
+                            .map { i ->
+                                async(Dispatchers.IO) {
+                                    i to executeOne(convId, tools, calls[i], onStatus)
+                                }
+                            }
+                            .awaitAll()
+                            .forEach { (i, result) -> results[i] = result }
+                    }
+                }
+            }
+        }
+        return results.mapIndexed { i, r -> r ?: calls[i] }
+    }
+
+    /**
+     * 这个调用能否与相邻的调用并发跑。
+     *
+     * 判据是工具自己声明的风险位：`needsApproval == false` 表示它不改状态。
+     * 再叠加用户权限档位（必须是「允许」，否则会挂审批卡）。
+     *
+     * # 为什么还要一张黑名单
+     *
+     * 有些工具 `needsApproval` 是 false 但**不能并发**，理由各不相同：
+     *   · ask_user / ask_user_for_photo：挂起等用户回答，两个同时挂会抢同一个提问位
+     *   · memory_tool：自增 id，并发创建拿到的顺序不确定
+     *   · subagent / image_generate：单次代价太大，并发只会互相抢算力和配额
+     *   · clipboard_tool：全局剪贴板，后写的赢，并发等于随机
+     */
+    private fun canRunConcurrently(tools: List<Tool>, call: UIMessagePart.Tool): Boolean {
+        if (call.toolName in nonConcurrentTools) return false
+        val def = tools.firstOrNull { it.name == call.toolName } ?: return false
+        val args = runCatching { json.parseToJsonElement(call.input.ifBlank { "{}" }) }
+            .getOrElse { buildJsonObject {} }
+        // 读不到风险位时按「需要审批」处理：宁可串行，也不要猜错
+        val askByDefault = runCatching { def.needsApproval(args) }.getOrDefault(true)
+        if (askByDefault) return false
+        return toolPermissions.policyFor(call.toolName, false) == ToolPermission.Allow
+    }
+
+    /** 执行单个工具调用（原 [executeToolCalls] 的主体，移出来供并发复用）。 */
+    private suspend fun executeOne(
+        convId: String,
+        tools: List<Tool>,
+        call: UIMessagePart.Tool,
+        onStatus: ((UIMessagePart.Tool, String) -> Unit)? = null,
+    ): UIMessagePart.Tool {
         val def = tools.firstOrNull { it.name == call.toolName }
-            ?: return@map call.copy(output = listOf(UIMessagePart.Text(errorJson("工具 '${call.toolName}' 不存在"))))
+            ?: return call.copy(output = listOf(UIMessagePart.Text(errorJson("工具 '${call.toolName}' 不存在"))))
         val args = runCatching { json.parseToJsonElement(call.input.ifBlank { "{}" }) }
             .getOrElse { buildJsonObject {} }
         // 权限档位（RikkaHub 式）：允许=直接执行，每次询问=挂确认卡片，禁止=拒绝并告知模型。
@@ -5370,8 +5468,8 @@ class ChatViewModel(
         val askByDefault = runCatching { def.needsApproval(args) }.getOrDefault(false)
         val approvalState = when (toolPermissions.policyFor(call.toolName, askByDefault)) {
             ToolPermission.Allow -> call.approvalState
-            ToolPermission.Deny -> return@map call.copy(
-                output = listOf(UIMessagePart.Text(errorJson("工具 '${call.toolName}' 已被用户禁用，未执行。"))) ,
+            ToolPermission.Deny -> return call.copy(
+                output = listOf(UIMessagePart.Text(errorJson("工具 '${call.toolName}' 已被用户禁用，未执行。"))),
                 approvalState = ToolApprovalState.Denied("已禁用")
             )
             // 审批等待要如实反映在卡片上：这期间工具一步都没跑。
@@ -5385,7 +5483,7 @@ class ChatViewModel(
                         onStatus?.invoke(call, "running")
                         ToolApprovalState.Approved
                     }
-                    false -> return@map call.copy(
+                    false -> return call.copy(
                         output = listOf(UIMessagePart.Text(errorJson("用户拒绝了本次工具调用，未执行。"))),
                         approvalState = ToolApprovalState.Denied("用户拒绝")
                     )
@@ -5407,8 +5505,27 @@ class ChatViewModel(
         val nonEmptyOutput = output.ifEmpty {
             listOf(UIMessagePart.Text("{\"success\":true,\"output\":\"\"}"))
         }
-        call.copy(output = nonEmptyOutput, approvalState = approvalState)
+        return call.copy(output = nonEmptyOutput, approvalState = approvalState)
     }
+
+    /** 并发执行的上限（每个连续只读段内部） */
+    private val MAX_CONCURRENT_TOOLS = 4
+
+    /**
+     * 不能并发的工具：`needsApproval` 声明为 false，但并发会出问题。
+     *
+     * 逐项理由见 [canRunConcurrently] 的注释。这里是保守名单：
+     * 少并发一个工具最多慢一点，并发错一个工具会丢数据或卡住界面。
+     */
+    private val nonConcurrentTools = setOf(
+        "ask_user", "ask_user_for_photo",
+        "memory_tool",
+        "create_skill", "update_skill",
+        "subagent", "image_generate",
+        "clipboard_tool",
+        "present",
+        "job_kill",
+    )
 
     /**
      * 记录「要在工作区打开的文件」，供工作区页进入时读取。
