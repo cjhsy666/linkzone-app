@@ -156,6 +156,38 @@ internal class ToolPresentation(
                 if (n != null) "$n 项" else null
             }
 
+            /*
+             * 目标三件套：摘要给「目标文本」。
+             *
+             * 这三行会和待办行一起出现在工具列表里。如果只显示
+             * 「设定目标」不带内容，用户要点开才知道目标是什么——
+             * 而目标恰恰是最该一眼看到的东西。
+             */
+            "create_goal", "update_goal" -> arg("text")
+            "get_goal" -> null
+
+            // 交付文件：显示文件数 + 第一个文件名
+            "present" -> {
+                val files = args?.get("files")
+                val n = runCatching { files?.jsonArray?.size }.getOrNull()
+                val first = runCatching {
+                    files?.jsonArray?.firstOrNull()
+                        ?.jsonObject?.get("path")?.jsonPrimitiveOrNull?.contentOrNull
+                }.getOrNull()
+                when {
+                    n == null -> null
+                    first.isNullOrBlank() -> "$n 个文件"
+                    n > 1 -> "$first 等 $n 个"
+                    else -> first
+                }
+            }
+
+            // 读图：路径
+            "workspace_read_image" -> arg("path")
+
+            // 工作目录：路径，没传就是「读取当前」
+            "working_directory" -> arg("path") ?: "当前目录"
+
             // 提问
             "ask_user", "ask_user_for_photo" -> {
                 val first = runCatching {
@@ -209,6 +241,8 @@ internal class ToolPresentation(
         private val CODE_SUMMARY_TOOLS = setOf(
             "workspace_shell", "workspace_read_file", "workspace_write_file",
             "workspace_edit_file", "workspace_grep", "workspace_glob",
+            // 路径类同样用等宽：一眼能看出层级和扩展名
+            "workspace_read_image", "present", "working_directory",
             "job_output", "job_kill", "job_list",
         )
 
@@ -225,12 +259,16 @@ internal class ToolPresentation(
          */
         fun toneOf(name: String): ToolTone = when (name) {
             "workspace_shell", "job_output", "job_list", "job_kill" -> ToolTone.Terminal
-            "workspace_read_file", "workspace_glob" -> ToolTone.Read
+            "workspace_read_file", "workspace_glob", "workspace_read_image" -> ToolTone.Read
             "workspace_write_file", "workspace_edit_file" -> ToolTone.Edit
+            // 交付文件归到 Read：它是「把已有的东西给你看」，不是产出
+            "present" -> ToolTone.Read
+            "working_directory" -> ToolTone.Read
             "workspace_grep" -> ToolTone.Search
             "search_web", "scrape_web", "http_request" -> ToolTone.Web
             "subagent" -> ToolTone.Agent
-            "todo_write", "ask_user", "ask_user_for_photo" -> ToolTone.Plan
+            "todo_write", "ask_user", "ask_user_for_photo",
+            "create_goal", "get_goal", "update_goal" -> ToolTone.Plan
             "image_generate" -> ToolTone.Media
             "use_skill", "create_skill", "update_skill" -> ToolTone.Plan
             else -> when {
@@ -257,6 +295,12 @@ internal class ToolPresentation(
             "scrape_web" -> "抓取网页"
             "http_request" -> "请求接口"
             "todo_write" -> "更新待办"
+            "create_goal" -> "设定目标"
+            "get_goal" -> "查看目标"
+            "update_goal" -> "更新目标"
+            "present" -> "交付文件"
+            "workspace_read_image" -> "查看图片"
+            "working_directory" -> "工作目录"
             "ask_user" -> "询问"
             "ask_user_for_photo" -> "请求照片"
             "subagent" -> "委派子任务"

@@ -174,6 +174,25 @@ data class MessageSegment(
             }
             "image" -> "[图片]"
             "flash" -> "[闪照]"
+            /*
+             * 交付文件：摘要里显示第一个文件名。
+             *
+             * 不写 "[文件]" 是因为对话列表的摘要就是用户找会话的线索——
+             * "report.md 等 3 个"比 "[文件]" 有用得多。
+             */
+            "present" -> run {
+                val n = runCatching { data["files"]?.jsonArray?.size }.getOrNull() ?: 0
+                val first = runCatching {
+                    data["files"]?.jsonArray?.firstOrNull()
+                        ?.jsonObject?.get("path")?.jsonPrimitive?.contentOrNull
+                        ?.substringAfterLast('/')
+                }.getOrNull()
+                when {
+                    first.isNullOrBlank() -> "[文件]"
+                    n > 1 -> "[$first 等 $n 个]"
+                    else -> "[$first]"
+                }
+            }
             "voice" -> "[语音]"
             "audio" -> {
                 val title = get("title")
@@ -472,6 +491,42 @@ object Segments {
      * 两者语义不同，不能合并——否则正常答完的消息也会挂一个「已终止」。
      */
     fun abort(reason: String) = seg("sys.abort", "reason" to reason)
+
+    /**
+     * 交付文件段（`present` 工具的产物）：在回答下方渲染成可点击的文件卡。
+     *
+     * # 为什么单独成段而不是复用 image/link
+     *
+     * 它表达的是「这是我给你的东西」，和「一张图」「一个链接」都不同：
+     *
+     *   · 不过滤：会一直留在回答里，不像工具行那样收进折叠区
+     *   · 可点：点了要在工作区里打开那个文件
+     *   · 带说明：每个文件可以有一句话解释它是什么
+     *
+     * # 为什么从工具段派生而不是让工具自己产出段
+     *
+     * 工具只能返回 [UIMessagePart]，没法直接造消息段。而 present 的
+     * 入参本身就是文件清单，收尾时从工具段的 input 解析出来即可——
+     * 不需要额外的传输通道，历史消息重放时也能重建。
+     *
+     * @param files 路径 → 说明（说明可空）
+     */
+    fun present(files: List<Pair<String, String>>): MessageSegment? {
+        if (files.isEmpty()) return null
+        return seg(
+            "present",
+            "files" to kotlinx.serialization.json.JsonArray(
+                files.map { (path, note) ->
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("path", kotlinx.serialization.json.JsonPrimitive(path))
+                        if (note.isNotBlank()) {
+                            put("description", kotlinx.serialization.json.JsonPrimitive(note))
+                        }
+                    }
+                }
+            ),
+        )
+    }
 
     /**
      * 「正在生成」标记段：只存在于占位气泡落库的那一版。

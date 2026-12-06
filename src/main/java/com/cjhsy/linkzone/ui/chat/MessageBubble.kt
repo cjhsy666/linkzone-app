@@ -179,6 +179,13 @@ fun MessageItemView(
      * 这里只带一段文字进输入框，用户接着写自己的问题。
      */
     onQuote: (String) -> Unit = {},
+    /**
+     * 打开交付文件（`present` 卡片点击）。参数是工作区相对路径。
+     *
+     * 与「点正文进入编辑」完全不同，所以单独一个回调。
+     * 云端 IM 会话不会有 present 段，传默认空实现即可。
+     */
+    onOpenFile: (String) -> Unit = {},
     onRegenerate: () -> Unit,
     /** 中断后「继续生成」回调；null 时不显示该按钮 */
     onContinue: (() -> Unit)? = null,
@@ -423,6 +430,7 @@ fun MessageItemView(
                             fallback = "",
                             isSelf = false,
                             baseUrl = baseUrl,
+                            onOpenFile = onOpenFile,
                             onMediaLongClick = { if (interactionsEnabled) menuOpen = true },
                             // 打字 pacing：只截取显示长度，其余原样传给渲染器。
                             // pacedText 为 null（非流式）时不做覆盖。

@@ -275,6 +275,13 @@ data class ChatUiState(
      */
      val todos: List<com.cjhsy.linkzone.data.ai.TodoItem> = emptyList(),
      /**
+      * 当前会话的目标（`create_goal` 设定，跨轮存活）。
+      *
+      * 与 [todos] 的区别：待办是这一轮的分步清单，目标是整段工作的意图。
+      * 同样必须和当前会话一起切换，否则切会话后会显示上一条目标。
+      */
+     val goal: com.cjhsy.linkzone.data.ai.SessionGoal? = null,
+     /**
       * 本轮生成的开始时间（毫秒）；0 = 未在生成。
       *
       * 单独存时间而不是让 UI 自己计时：切会话/重建时 UI 状态会重置，
@@ -371,6 +378,27 @@ class ChatViewModel(
             json,
         )
     }
+
+    /**
+     * 会话目标存取（`create_goal` / `update_goal`，跨轮持久）。
+     *
+     * 与 [todoStore] 同样按 convId 寻址：目标是「这段对话要达成什么」，
+     * 不同会话可能在做完全不同的事，共享一个目标会让两边都跑偏。
+     */
+    private val goalStore by lazy {
+        com.cjhsy.linkzone.data.ai.GoalStore(
+            com.cjhsy.linkzone.core.storage.LlmPrefs(appContext, json),
+            json,
+        )
+    }
+
+    /**
+     * `working_directory` 的当前目录（相对工作区根）。
+     *
+     * 按 convId 存内存：这是「这一轮模型站在哪」的临时视角，
+     * 跨会话无意义，也不值得落盘。切会话时各自独立。
+     */
+    private val workingDirs = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /**
      * 后台任务表（单例：要活过任意一次生成）。
@@ -2343,6 +2371,7 @@ class ChatViewModel(
                 toolApproval = pendingApprovalRequests[conv.id],
                 error = null,
                 todos = todoStore.load(conv.id),
+                goal = goalStore.load(conv.id),
             )
             // 先显本地缓存（秒开），再开 SSE 回放覆盖
             reloadHarnessMessages(conv.id)
@@ -2382,6 +2411,7 @@ class ChatViewModel(
                 toolApproval = pendingApprovalRequests[conv.id],
                 error = null,
                 todos = todoStore.load(conv.id),
+                goal = goalStore.load(conv.id),
             )
             loadHistory()
             // 切回一个仍在后台生成的会话：把占位气泡放回去，否则用户只看到
@@ -2403,6 +2433,7 @@ class ChatViewModel(
             generating = false,
             error = null,
             todos = todoStore.load(conv.id),
+            goal = goalStore.load(conv.id),
         )
         // QQ 式本地为主：缓存有消息则零等待渲染（不转圈），网络回来后静默覆盖
         val cached = cloudStore.loadMessagesPage(conv.id, before = null)
@@ -3657,6 +3688,32 @@ class ChatViewModel(
                 generatingChars = 0,
             )
         }
+
+        /*
+         * 目标轮次 +1：每跑一轮，目标的「已进行 N 轮」就该涨一次。
+         *
+         * # 为什么在生成开始时记，而不是结束时
+         *
+         * 用户看到轮次增长，是「这一轮开始了」的信号。放到结束时记，
+         * 长任务运行中数字一直不动，看起来像没在推进。
+         *
+         * # 为什么只对 active 目标累加
+         *
+         * done / abandoned 的目标不该再涨——它们已经结束了，涨数字
+         * 会让用户以为又被重新激活。
+         *
+         * # 为什么写库但不一定写 UI
+         *
+         * 非当前会话（后台生成）的轮次也要累加，否则切回来数字是错的。
+         * UI 只在当前会话时更新。
+         */
+        goalStore.load(convId)?.takeIf { it.isActive }?.let { g ->
+            val bumped = g.copy(rounds = g.rounds + 1)
+            goalStore.save(convId, bumped)
+            if (isCurrent()) {
+                _state.value = _state.value.copy(goal = bumped)
+            }
+        }
         // 前台服务与 running 标记由 startGeneration 统一持有，这里不再重复 acquire
 
         // 收尾（finally）要用到的状态：必须在 try 之外声明，否则异常路径里取不到。
@@ -4256,6 +4313,14 @@ class ChatViewModel(
             metaSegs = sysSegs,
             thinkingSeg = if (finalThinking.isNotBlank()) Segments.thinking(finalThinking, thinkingMs) else null,
             bodySeg = if (finalText.isNotBlank()) Segments.markdown(finalText) else null,
+            // 交付文件卡：插在正文之后、工具卡之前。
+            //
+            // # 为什么在工具卡之前
+            //
+            // present 的产物是**答案的一部分**，工具卡是过程。用户读完正文
+            // 最想看到的就是「东西在哪」，再往下才是「它做了哪些步骤」。
+            // 若放在工具卡之后，一长串工具行会把卡片推到屏幕外。
+            presentedSeg = presentToolFiles(toolSegs),
             toolSegs = toolSegs,
             trailing = buildList {
                 imageUrls.forEach { url -> add(Segments.image(url = url)) }
@@ -4624,6 +4689,23 @@ class ChatViewModel(
                     }
                 }
             )
+            /*
+             * 目标三件套：create_goal / get_goal / update_goal。
+             *
+             * 和 todo_write 一样无条件提供——它是「任务管理」而不是「文件操作」，
+             * 不依赖工作区。会话级：并存两个会话各自的目标互不影响。
+             */
+            addAll(
+                com.cjhsy.linkzone.data.ai.buildGoalTools(
+                    load = { goalStore.load(convId) },
+                    save = { goal ->
+                        goalStore.save(convId, goal)
+                        if (_state.value.currentConvId == convId) {
+                            _state.value = _state.value.copy(goal = goal)
+                        }
+                    },
+                )
+            )
             if (agent.enableMemory) {
                 addAll(
                     buildMemoryTools(
@@ -4686,6 +4768,40 @@ class ChatViewModel(
                 }
             }
             wsBackend?.let { addAll(createWorkspaceTools(it)) }
+            /*
+             * 工作区增强工具：读图 / 交付文件 / 工作目录。
+             *
+             * 与上面 createWorkspaceTools 分开是因为它们各有前提：
+             *
+             *   · read_image 需要模型支持图像输入（否则 provider 收到 Image
+             *     part 会直接 400）。这里用 supportsVision 判断
+             *   · present 需要能校验路径存在，所以同样挂在后端上
+             *   · working_directory 只读后端元信息，无需额外条件
+             */
+            wsBackend?.let { backend ->
+                if (supportsVision(model)) {
+                    add(com.cjhsy.linkzone.data.ai.buildReadImageTool(backend))
+                }
+                add(com.cjhsy.linkzone.data.ai.buildPresentTool { raw ->
+                    // 用 listDir 的父目录探测太绕；直接尝试读一个字节的元信息。
+                    // 更稳的做法是让后端暴露 exists，但那样要改接口——
+                    // 这里用 readBytes 的失败来判定，成本是一次 stat。
+                    runCatching {
+                        backend.readBytes(raw, maxBytes = 1L)
+                        raw
+                    }.getOrElse {
+                        // 目录或空文件也会走到这里；目录不该被 present
+                        runCatching { backend.listDir(raw) }
+                            .map { raw }
+                            .getOrNull()
+                    }
+                })
+                add(com.cjhsy.linkzone.data.ai.buildWorkingDirectoryTool(
+                    backend = backend,
+                    current = { workingDirs[convId].orEmpty() },
+                    setCurrent = { workingDirs[convId] = it },
+                ))
+            }
             mcpManager.getAllAvailableTools(agent.mcpServers).forEach { (serverId, serverName, tool) ->
                 add(
                     Tool(
@@ -4719,6 +4835,13 @@ class ChatViewModel(
     /** 子代理可用的工具：只保留只读的，且不含「问用户」这类会挂起的。 */
     private val subagentAllowedTools = setOf(
         "workspace_read_file", "workspace_glob", "workspace_grep",
+        /*
+         * 读图进白名单：子代理常需要看截图/图表才能答对。
+         * 不加 present —— 它把文件推给**用户**，子代理的产物应回到主代理，
+         * 由主代理统一交付。不加 goal —— 目标是主会话的意图，
+         * 子代理改它会污染跨轮状态。
+         */
+        "workspace_read_image", "working_directory",
         "recent_chats", "conversation_search",
         "memory_tool", "use_skill",
         "get_time_info", "device_info", "get_location",
@@ -5213,8 +5336,7 @@ class ChatViewModel(
     }
 
     /** 把工具系统提示（技能索引等）追加进首条 SYSTEM 消息 */
-    private fun mergeSystemPrompt(
-        messages: List<UIMessage>,
+    private fun mergeSystemPrompt(        messages: List<UIMessage>,
         extra: String
     ): List<UIMessage> {
         if (messages.isEmpty()) return listOf(UIMessage.system(extra).copy(isSynthetic = true))
@@ -5298,6 +5420,63 @@ class ChatViewModel(
             listOf(UIMessagePart.Text("{\"success\":true,\"output\":\"\"}"))
         }
         call.copy(output = nonEmptyOutput, approvalState = approvalState)
+    }
+
+    /**
+     * 记录「要在工作区打开的文件」，供工作区页进入时读取。
+     *
+     * 交付文件卡（`present`）点击后调用。跨页通道用 SharedPreferences：
+     * 两个页面各有自己的 ViewModel，中间隔着一次导航，没有共享状态可传。
+     */
+    fun requestOpenWorkspaceFile(path: String) {
+        if (path.isBlank()) return
+        llmPrefs.putPendingWorkspaceFile(path)
+    }
+
+    /**
+     * 从工具段里提取 `present` 声明的交付文件，变成一张产物卡。
+     *
+     * # 为什么从工具段派生
+     *
+     * 工具只能返回 [com.cjhsy.linkzone.ai.ui.UIMessagePart]，没法直接造消息段。
+     * 而 present 的入参本身就是文件清单，收尾时解析一次即可——
+     * 不需要额外的传输通道，历史消息重放时也能重建。
+     *
+     * # 为什么读 input 而不是 output
+     *
+     * output 只有 `{success, count}` 这样的回执；文件清单在 **input** 里
+     * （模型提交的 `files` 数组）。读 output 拿不到路径。
+     *
+     * # 失败的不算交付
+     *
+     * `ok=false` 的 present（路径不存在、被拒绝）不该画卡片——用户点开
+     * 会发现文件不存在，比不显示更糟。
+     */
+    private fun presentToolFiles(toolSegs: List<MessageSegment>): MessageSegment? {
+        val files = mutableListOf<Pair<String, String>>()
+        toolSegs.forEach { seg ->
+            if (seg.get("name") != "present") return@forEach
+            // 注意：Segments.tool 的 ok=true 时 seg() 会**省略**该字段
+            // （见 ChatModels 里 tool() 的注释「ok=false 时字段被 seg() 省略」）。
+            // 所以这里不能直接 getBool —— 那会把成功判成失败，
+            // 卡片永远不出现。显式排除失败态即可。
+            if (seg.get("status") == "denied") return@forEach
+            val okField = seg.data["ok"]
+            if (okField != null && !seg.getBool("ok")) return@forEach
+            val raw = seg.get("input")
+            val arr = runCatching {
+                json.parseToJsonElement(raw).jsonObject["files"]
+                    ?.jsonArray
+            }.getOrNull() ?: return@forEach
+            arr.forEach { el ->
+                val o = el as? kotlinx.serialization.json.JsonObject ?: return@forEach
+                val path = o["path"]?.jsonPrimitive?.contentOrNull?.trim()
+                if (path.isNullOrBlank()) return@forEach
+                val note = o["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                files.add(path to note)
+            }
+        }
+        return Segments.present(files)
     }
 
     private fun errorJson(message: String): String =

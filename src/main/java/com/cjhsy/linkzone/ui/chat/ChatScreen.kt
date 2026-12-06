@@ -79,6 +79,7 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -378,6 +379,12 @@ fun ChatScreen(
                     onModify = viewModel::startModifyMessage,
                     onRegenerate = viewModel::regenerateAt,
                     onQuote = viewModel::setQuoteSeed,
+                    onOpenFile = { path ->
+                        // 交付文件卡点击：记下待打开路径，再切到工作区。
+                        // 工作区页读这个标记自动展开/滚动到该文件。
+                        viewModel.requestOpenWorkspaceFile(path)
+                        onOpenWorkspace()
+                    },
                     onContinue = viewModel::continueGeneration,
                     onSelectVersion = viewModel::selectVersion,
                     modifier = Modifier.weight(1f),
@@ -560,6 +567,16 @@ fun ChatScreen(
                 // 否则任务做完了还挂在输入框上方，用户看不出「这一轮结束了没有」。
                 // dsh-go 的 TodoDockSummary.of(items, running: running) 就是把
                 // 「是否在跑」当参数传进来决定展示方式的。
+                /*
+                 * 目标条：跨轮目标，始终显示（含 done 态）。
+                 *
+                 * 与待办条不同，目标不随「是否在生成」收起——它描述的是
+                 * 整段工作的意图，生成间隙里用户也需要看到自己在做什么。
+                 * 只有 done 态的才在下一轮新目标出现前一直留着。
+                 */
+                goalBar = state.goal?.let { g ->
+                    { GoalBar(goal = g) }
+                },
                 todoBar = if (state.todos.isNotEmpty() &&
                     (state.generating || state.todos.any { !it.isDone })
                 ) {
@@ -993,6 +1010,8 @@ private fun MessageList(
     onRegenerate: (com.cjhsy.linkzone.data.model.MessageItem) -> Unit,
     /** 「选择文字」→「引用选中」：把片段交给输入框 */
     onQuote: (String) -> Unit = {},
+    /** 打开交付文件（present 卡片点击）：切到工作区打开该文件 */
+    onOpenFile: (String) -> Unit = {},
     onContinue: () -> Unit = {},
     onSelectVersion: (String, Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -1257,6 +1276,7 @@ private fun MessageList(
                         onModify = { onModify(msg) },
                         onRegenerate = { onRegenerate(msg) },
                         onQuote = onQuote,
+                        onOpenFile = onOpenFile,
                         onContinue = onContinue.takeIf { isLocal && !streaming },
                         userName = userName,
                         userAvatarUrl = userAvatarUrl,
@@ -1665,6 +1685,8 @@ internal fun ChatInputBar(
     /** 附件预上传：选中入列后立即调用，完成回调更新条目状态 */
     onUploadPending: (java.io.File, (Result<com.cjhsy.linkzone.data.model.UploadResponse>) -> Unit) -> Unit,
     /** 待办进度条：模型维护的清单（空列表时调用方应传 null） */
+    /** 会话目标条（跨轮目标，空时不显示） */
+    goalBar: (@Composable () -> Unit)? = null,
     todoBar: (@Composable () -> Unit)? = null,
     /** 后台任务条：工作区里正在跑的命令（没有运行中的任务时传 null） */
     jobBar: (@Composable () -> Unit)? = null,
@@ -2115,6 +2137,9 @@ internal fun ChatInputBar(
             }
 
             // 待办进度：紧贴输入胶囊上方（它回答「现在做到哪了」，最该被看见）。
+            if (goalBar != null) {
+                goalBar()
+            }
             if (todoBar != null) {
                 todoBar()
             }
@@ -3029,11 +3054,79 @@ private fun HighlightedSnippet(
  * 手绘一个 3dp 的圆角条更好控制，也和聊天页其他细线元素一致。
  */
 @Composable
+/**
+ * 会话目标条（`create_goal` 设定的跨轮目标）。
+ *
+ * # 和待办条的分工
+ *
+ * 待办条说「这一轮还剩几步」，目标条说「这段对话要达成什么」。
+ * 两者可以同时存在：目标在最上面（长期），待办在下面（当前）。
+ *
+ * # 为什么完成的目标也显示
+ *
+ * 目标标 done 是一个**事件**——用户靠它确认「这活儿完了，可以问别的了」。
+ * 如果标完立刻消失，用户会怀疑「是不是没生效」。这里让 done 态
+ * 保留显示（绿色），下一条 create_goal 才替换它。
+ *
+ * # 为什么没有进度
+ *
+ * 目标是一句话意图，不是可量化的清单。硬造一个百分比只会是假的。
+ */
+@Composable
+internal fun GoalBar(
+    goal: com.cjhsy.linkzone.data.ai.SessionGoal,
+    modifier: Modifier = Modifier,
+) {
+    val done = goal.isDone
+    val accent = if (done) {
+        com.cjhsy.linkzone.ui.theme.SuccessGreen
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    var expanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(accent.copy(alpha = 0.10f))
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = if (done) Icons.Filled.CheckCircle else Icons.Filled.Flag,
+            contentDescription = null,
+            tint = accent,
+            modifier = Modifier.size(15.dp),
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text = goal.text,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            // 折叠时两行：目标通常一句话，两行足够看出大意
+            maxLines = if (expanded) Int.MAX_VALUE else 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (goal.rounds > 0) {
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "${goal.rounds} 轮",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 internal fun TodoProgressBar(
     todos: List<com.cjhsy.linkzone.data.ai.TodoItem>,
     modifier: Modifier = Modifier,
-) {
-    var expanded by remember { mutableStateOf(false) }
+) {    var expanded by remember { mutableStateOf(false) }
     val done = todos.count { it.isDone }
     val total = todos.size
     val active = todos.firstOrNull { it.isActive }

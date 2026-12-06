@@ -40,6 +40,31 @@ class LlmPrefs(context: Context, @PublishedApi internal val json: Json) {
         prefs.edit().putInt(key, value).apply()
     }
 
+    /**
+     * 待在工作区打开的文件（工作区相对路径）。
+     *
+     * # 为什么要走 SharedPreferences 而不是共享 ViewModel 状态
+     *
+     * 点「交付文件卡」时聊天页与工作区页是两个独立的 ViewModel，
+     * 中间隔着一次导航。用一个持久化的「待打开路径」当信箱：
+     * 聊天页写、工作区页进入时读一次并清掉。
+     *
+     * 不用单例内存变量：进程被杀后重新进入工作区，用户其实也不
+     * 期待自动跳转；而 SharedPreferences 天然有「写了下一次才生效」
+     * 的语义，与这个场景吻合。
+     */
+    fun putPendingWorkspaceFile(path: String?) {
+        if (path.isNullOrBlank()) prefs.edit().remove(KEY_PENDING_WORKSPACE_FILE).apply()
+        else prefs.edit().putString(KEY_PENDING_WORKSPACE_FILE, path).apply()
+    }
+
+    /** 取走待打开的文件路径（取走即清除，避免下次进入又跳转一次）。 */
+    fun takePendingWorkspaceFile(): String? {
+        val path = getString(KEY_PENDING_WORKSPACE_FILE)
+        if (path != null) prefs.edit().remove(KEY_PENDING_WORKSPACE_FILE).apply()
+        return path
+    }
+
     fun getBoolean(key: String, defValue: Boolean = false): Boolean =
         runCatching { prefs.getBoolean(key, defValue) }.getOrDefault(defValue)
 
@@ -128,5 +153,8 @@ class LlmPrefs(context: Context, @PublishedApi internal val json: Json) {
 
         /** 回复偏好：回复语言（空=跟随模型/用户语言，其他值为指定语言标签） */
         const val KEY_REPLY_LANGUAGE = "llm_reply_language"
+
+        /** 待在工作区打开的文件（聊天页「交付文件卡」点击后写入，工作区页取走） */
+        const val KEY_PENDING_WORKSPACE_FILE = "llm_pending_workspace_file"
     }
 }

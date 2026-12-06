@@ -223,12 +223,17 @@ fun assembleAnswerSegments(
     metaSegs: List<MessageSegment> = emptyList(),
     thinkingSeg: MessageSegment? = null,
     bodySeg: MessageSegment? = null,
+    /** 交付文件卡（present 的产物）：排在正文之后、工具卡之前 */
+    presentedSeg: MessageSegment? = null,
     toolSegs: List<MessageSegment> = emptyList(),
     trailing: List<MessageSegment> = emptyList(),
 ): List<MessageSegment> = buildList {
     addAll(metaSegs)
     thinkingSeg?.let { add(it) }
     bodySeg?.let { add(it) }
+    // 产物卡在工具卡之前：工具是过程，产物是答案的一部分。
+    // 见 ChatViewModel 里 presentToolFiles 的说明。
+    presentedSeg?.let { add(it) }
     addAll(toolSegs)
     addAll(trailing)
 }
