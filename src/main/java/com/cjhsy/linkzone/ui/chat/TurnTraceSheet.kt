@@ -75,6 +75,7 @@ import java.util.Locale
  * 生成**，等待期间引擎时钟不推进，把它算进任何一段都会让时间轴说谎。
  * 等你的时间是真实存在的，但它显示在审批卡上——那才是等待的现场。
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun TurnTraceSheet(
     trace: TurnTrace,

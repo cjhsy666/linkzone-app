@@ -740,19 +740,29 @@ fun ChatScreen(
     if (showTrace) {
         TurnTraceSheet(
             trace = state.liveTrace,
+            /*
+             * spans / toolInputs 只依赖「最后一条助手消息」，用 state.messages
+             * 做 key 就够了。显式标注类型：runCatching + getOrDefault 的组合
+             * 在空列表时推不出 R（Kotlin 的 R 需要由 lambda 返回值确定，
+             * 而 emptyList() 的泛型参数无从推断）。
+             */
             spans = remember(state.messages) {
-                runCatching {
+                runCatching<List<StepSpan>> {
                     val last = state.messages.lastOrNull { !it.isSelf && it.segments != null }
                     parseTurnSpans(last)
                 }.getOrDefault(emptyList())
             },
-            toolInputs = remember(state.messages) { collectToolInputs(state.messages) },
-            fallbackTotalMs = remember(state.messages) { lastTurnTotalMs(state.messages) },
+            toolInputs = remember(state.messages) {
+                collectToolInputs(state.messages)
+            },
+            fallbackTotalMs = remember(state.messages) {
+                lastTurnTotalMs(state.messages)
+            },
             onDismiss = { showTrace = false },
         )
     }
 
-    // ---------- 本轮轨迹：从消息段重建历史数据 ----------
+// ---------- 本轮轨迹：从消息段重建历史数据 ----------
 
 /**
  * 从最后一条助手消息的 `sys.turn` 段解析出每步明细。
