@@ -1,6 +1,5 @@
 package com.cjhsy.linkzone.ui.chat
 
-import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -26,7 +25,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Dp
@@ -97,7 +95,7 @@ internal const val COPY_DONE_LABEL = "已复制"
  *
  * @param showCopyButtonState 该处是否有「图标变 ✓」这种原地反馈
  */
-internal fun shouldToast(showCopyButtonState: Boolean): Boolean = !showCopyButtonState
+internal fun shouldShowBriefNotice(showCopyButtonState: Boolean): Boolean = !showCopyButtonState
 
 /**
  * 复制文本 + 触感（可选底部提示）。
@@ -112,16 +110,17 @@ internal fun shouldToast(showCopyButtonState: Boolean): Boolean = !showCopyButto
 internal fun rememberCopyAction(toast: Boolean = false): (String) -> Unit {
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
-    val context = LocalContext.current
-    return remember(clipboard, haptic, context, toast) {
+    val notice = LocalBriefNotice.current
+    return remember(clipboard, haptic, notice, toast) {
         { text: String ->
             runCatching { haptic.performHapticFeedback(HapticFeedbackType.ContextClick) }
             clipboard.setText(AnnotatedString(text))
             if (toast) {
-                // 用系统 Toast 而不是 Snackbar：项目各页面没有统一的
-                // Scaffold/SnackbarHost，Toast 是不引入宿主就能用的最小方案，
-                // 且项目里已有「链接已复制」用 Toast 的先例。
-                Toast.makeText(context, COPY_DONE_LABEL, Toast.LENGTH_SHORT).show()
+                // 走页面级浮条（BriefNoticeBar），与 dsh-go 的
+                // showBriefNotice 一致：底部圆角浮条、1 秒淡出、可点掉。
+                // 不用系统 Toast —— 它不受应用主题控制，深色模式下
+                // 会在屏幕底部冒出一块突兀的浅色块。
+                notice(COPY_DONE_LABEL)
             }
         }
     }

@@ -33,22 +33,22 @@ class CopyFeedbackTest {
     fun `操作行有原地反馈时不弹提示`() {
         // 图标已经变了，再弹一条等于同一个动作报告两次；
         // 而且操作行就在指尖，底部提示反而要人抬眼去找。
-        assertFalse(shouldToast(showCopyButtonState = true))
+        assertFalse(shouldShowBriefNotice(showCopyButtonState = true))
     }
 
     @Test
     fun `菜单没有原地反馈时必须弹提示`() {
         // 长按菜单点完就关闭，界面上不留任何痕迹。
         // 不弹提示的话，用户只能靠「粘贴一下试试」才知道成没成。
-        assertTrue(shouldToast(showCopyButtonState = false))
+        assertTrue(shouldShowBriefNotice(showCopyButtonState = false))
     }
 
     @Test
     fun `两处反馈恰好互斥`() {
         // 不变量：不可能两边都有、也不可能两边都没有。
         // 将来若新增第三条复制路径，这条会失败，逼人明确它属于哪一类。
-        val hasState = shouldToast(showCopyButtonState = true)
-        val noState = shouldToast(showCopyButtonState = false)
+        val hasState = shouldShowBriefNotice(showCopyButtonState = true)
+        val noState = shouldShowBriefNotice(showCopyButtonState = false)
         assertFalse("两条路径都弹提示 = 双反馈", hasState && noState)
         assertTrue("两条路径都不给反馈", hasState != noState)
     }
