@@ -216,6 +216,16 @@ fun MessageItemView(
      * 云端 IM 会话不会有 present 段，传默认空实现即可。
      */
     onOpenFile: (String) -> Unit = {},
+    /**
+     * 打开本轮轨迹面板（消息尾部 `sys.turn` 脚注的「›」）。
+     *
+     * # 为什么这个入口是必须的
+     *
+     * 活动条只在生成中存在，生成一结束它就收走了 —— 那是界面上**唯一**
+     * 带 onOpenDetail 的组件。所以如果不给脚注接上入口，轨迹数据在
+     * 用户最需要看它的时候（刚跑完、想弄清慢在哪）恰好无处可点。
+     */
+    onOpenTrace: () -> Unit = {},
     onRegenerate: () -> Unit,
     /** 中断后「继续生成」回调；null 时不显示该按钮 */
     onContinue: (() -> Unit)? = null,
@@ -461,6 +471,7 @@ fun MessageItemView(
                             isSelf = false,
                             baseUrl = baseUrl,
                             onOpenFile = onOpenFile,
+                            onOpenTrace = onOpenTrace,
                             onMediaLongClick = { if (interactionsEnabled) menuOpen = true },
                             // 打字 pacing：只截取显示长度，其余原样传给渲染器。
                             // pacedText 为 null（非流式）时不做覆盖。
@@ -497,13 +508,14 @@ fun MessageItemView(
                     onClick = { },
                     onLongClick = { menuOpen = true }
                 ) {
-                    SegmentContent(
-                        segments = contentSegs.ifEmpty { null },
-                        fallback = message.content,
-                        isSelf = false,
-                        baseUrl = baseUrl,
-                        onMediaLongClick = { menuOpen = true }
-                    )
+                SegmentContent(
+                    segments = contentSegs.ifEmpty { null },
+                    fallback = message.content,
+                    isSelf = false,
+                    baseUrl = baseUrl,
+                    onOpenTrace = onOpenTrace,
+                    onMediaLongClick = { menuOpen = true }
+                )
                 }
             }
 

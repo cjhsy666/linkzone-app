@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -103,6 +104,13 @@ fun SegmentContent(
      */
     onOpenFile: ((String) -> Unit)? = null,
     /**
+     * 打开本轮轨迹面板（`sys.turn` 脚注右侧的「›」）。
+     *
+     * 与「详情」展开分开：详情是就地一行行读；面板是遮罩式的
+     * 「这一轮慢在哪」，看完就关。
+     */
+    onOpenTrace: (() -> Unit)? = null,
+    /**
      * 正文是否占满父容器宽：AI 文档流为 true；用户消息传 false，
      * 纯文本按内容收束贴右，块级元素仍可撑满限宽容器。
      */
@@ -169,6 +177,7 @@ fun SegmentContent(
                     onMediaLongClick = onMediaLongClick,
                     onTextClick = onTextClick,
                     onOpenFile = onOpenFile,
+                    onOpenTrace = onOpenTrace,
                     fillWidth = fillWidth,
                     textOverride = if (i == lastTextIdx) streamingTextOverride else null,
                 )
@@ -192,6 +201,7 @@ private fun SegmentView(
     onMediaLongClick: (() -> Unit)? = null,
     onTextClick: (() -> Unit)? = null,
     onOpenFile: ((String) -> Unit)? = null,
+    onOpenTrace: (() -> Unit)? = null,
     fillWidth: Boolean = true,
     /** 非 null 时替换本段正文（打字 pacing） */
     textOverride: String? = null,
@@ -345,18 +355,31 @@ private fun SegmentView(
         "sys.turn" -> {
             val steps = seg.getInt("steps")
             val ms = seg.getInt("ms")
-            var expanded by remember(seg) { mutableStateOf(false) }
-            // 逐步明细：只有多步时才值得展开（单步 = 总时长，没有信息增量）
             val spans = seg.data["spans"]?.let { el ->
                 runCatching { el.jsonArray }.getOrNull()
             }.orEmpty()
+            /*
+             * 有两个入口，分工不同：
+             *
+             *   · 「详情」展开 → 逐步一行文字（第 N 步 · 3.1 秒 · 2 个工具）
+             *   · 「›」   → 本轮轨迹面板（时间轴 + 构成条 + 用量）
+             *
+             * # 为什么要两个而不是只留面板
+             *
+             * 展开在这里是**就地**的：读完往前滚，那一行还在视线里。
+             * 面板是**遮罩**：看一眼就关，适合「这一轮到底慢在哪」这种
+             * 一次性追问，不适合放在对话流里常驻（它一开着就挡住回复）。
+             *
+             * 面板入口必须有：生成结束后活动条消失，那是**唯一**能打
+             * 开轨迹的地方。没有它，轨迹数据就只是存着没人看。
+             */
+            // 「›」只在有逐步数据时出现：单步的轨迹面板没有信息增量
+            // （一根满格条 = 总时长），点了等于白点。
+            val canOpenTrace = spans.isNotEmpty() && onOpenTrace != null
+            var expanded by remember(seg) { mutableStateOf(false) }
             Column {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable(
-                        enabled = spans.size > 1,
-                        onClick = { expanded = !expanded },
-                    ),
                 ) {
                     val metaParts = buildList {
                         if (ms > 0) add(formatTurnDuration(ms))
@@ -365,15 +388,41 @@ private fun SegmentView(
                     if (metaParts.isNotEmpty()) {
                         Text(
                             metaParts.joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall, color = muted
+                            style = MaterialTheme.typography.bodySmall, color = muted,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = spans.size > 1) { expanded = !expanded }
+                                .padding(vertical = 2.dp),
                         )
                     }
                     if (spans.size > 1) {
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text(
                             if (expanded) "收起" else "详情",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { expanded = !expanded }
+                                .padding(vertical = 2.dp),
+                        )
+                    }
+                    if (canOpenTrace) {
+                        Spacer(Modifier.width(6.dp))
+                        // 「›」而不是箭头图标：与 DSH 的「32 秒 · 5 步 ›」一致，
+                        // 且它比一个 16dp 图标更轻——这只是一行脚注。
+                        Text(
+                            "›",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = muted,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onOpenTrace?.invoke() }
+                                // 触控目标补到 32dp：一个字符宽的点击区太小，
+                                // 而脚注行高只有十几 dp。
+                                .padding(horizontal = 6.dp)
+                                .heightIn(min = 32.dp)
+                                .wrapContentHeight(Alignment.CenterVertically),
                         )
                     }
                 }
