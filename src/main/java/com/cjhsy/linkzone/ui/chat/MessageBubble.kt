@@ -1336,7 +1336,8 @@ private fun rememberPacedReveal(target: String): Int {
 private const val PACER_MAX_LAG = 0.35f
 private const val PACER_MIN_CPS = 24f
 
-
+/**
+ * 流式思考窗口的字符数。
  *
  * 取值依据：思考正文用 bodySmall + 18sp 行高、面板最多 280dp 高，
  * 约 15 行 × 平均 30 字 ≈ 450。留一点余量，让「快满屏」时还有一行缓冲，
