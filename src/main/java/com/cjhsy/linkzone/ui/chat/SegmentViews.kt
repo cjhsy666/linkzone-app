@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
@@ -72,10 +71,18 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.net.URI
 
 /**
- * 消息段渲染入口：
- * - [freeCopy] 为 true（自由复制模式）时文本/Markdown 段包在 [SelectionContainer] 里，长按出选区手柄；
- * - 任何内容（文本/Markdown/媒体）长按都经 [onMediaLongClick] 上抛（弹消息操作菜单）；
- *   自由复制模式下长按让位给文本选择，不上抛。
+ * 消息段渲染入口。
+ *
+ * 任何内容（文本/Markdown/媒体）长按都经 [onMediaLongClick] 上抛（弹消息操作菜单）。
+ *
+ * # 这里不再有「划选模式」
+ *
+ * 旧实现有一个 `freeCopy` 开关：为 true 时把整段内容包进 `SelectionContainer`，
+ * 长按让位给文本选择。它带来三个问题——状态在界面上看不见、退出方式是
+ * 「点空白」因而不可发现、并且和长按菜单抢同一个手势。
+ *
+ * 划选现在发生在独立的「选择文字」面板里（[com.cjhsy.linkzone.ui.chat.SelectTextSheet]），
+ * 原位交互完全不受影响。这里只负责正常渲染。
  */
 @Composable
 fun SegmentContent(
@@ -83,8 +90,8 @@ fun SegmentContent(
     fallback: String,
     isSelf: Boolean,
     baseUrl: String,
-    freeCopy: Boolean = false,
-    onMediaLongClick: (() -> Unit)? = null,    /** 点击文本/Markdown 非链接区域回调（编辑 / 退出自由复制） */
+    onMediaLongClick: (() -> Unit)? = null,
+    /** 点击文本/Markdown 非链接区域回调（编辑等） */
     onTextClick: (() -> Unit)? = null,
     /**
      * 正文是否占满父容器宽：AI 文档流为 true；用户消息传 false，
@@ -102,8 +109,6 @@ fun SegmentContent(
     // 自己气泡的前景色跟随主题 onPrimary（暗色主题 primary 是亮青，配深字；浅色紫配白字），
     // 不要硬编码白——暗色下亮青底白字完全看不清
     val onSurface = if (isSelf) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-    // 自由复制模式下长按 = 文本选择手势，不再上抛弹菜单
-    val longClick = if (freeCopy) null else onMediaLongClick
     val linkColor = if (isSelf) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
     if (segments.isNullOrEmpty()) {
         val plain: @Composable () -> Unit = {
@@ -111,14 +116,13 @@ fun SegmentContent(
                 markdown = fallback.ifBlank { " " },
                 textColor = onSurface,
                 linkColor = linkColor,
-                selectable = freeCopy,
-                onLongClick = longClick,
+                onLongClick = onMediaLongClick,
                 onTextClick = onTextClick,
                 baseUrl = baseUrl,
                 fillWidth = fillWidth,
             )
         }
-        if (freeCopy) SelectionContainer(content = plain) else plain()
+        plain()
         return
     }
     val content: @Composable () -> Unit = {
@@ -155,8 +159,7 @@ fun SegmentContent(
                     isSelf = isSelf,
                     baseUrl = baseUrl,
                     onSurface = onSurface,
-                    freeCopy = freeCopy,
-                    onMediaLongClick = longClick,
+                    onMediaLongClick = onMediaLongClick,
                     onTextClick = onTextClick,
                     fillWidth = fillWidth,
                     textOverride = if (i == lastTextIdx) streamingTextOverride else null,
@@ -165,7 +168,7 @@ fun SegmentContent(
             }
         }
     }
-    if (freeCopy) SelectionContainer(content = content) else content()
+    content()
 }
 
 // ============================================================================
@@ -178,7 +181,6 @@ private fun SegmentView(
     isSelf: Boolean,
     baseUrl: String,
     onSurface: Color,
-    freeCopy: Boolean = false,
     onMediaLongClick: (() -> Unit)? = null,
     onTextClick: (() -> Unit)? = null,
     fillWidth: Boolean = true,
@@ -203,7 +205,6 @@ private fun SegmentView(
             markdown = textOverride ?: seg.get(if (seg.type == "markdown") "content" else "text"),
             textColor = onSurface,
             linkColor = if (isSelf) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-            selectable = freeCopy,
             onLongClick = onMediaLongClick,
             onTextClick = onTextClick,
             baseUrl = baseUrl,

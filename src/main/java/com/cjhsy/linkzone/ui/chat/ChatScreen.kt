@@ -377,6 +377,7 @@ fun ChatScreen(
                     onEdit = viewModel::startEditMessage,
                     onModify = viewModel::startModifyMessage,
                     onRegenerate = viewModel::regenerateAt,
+                    onQuote = viewModel::setQuoteSeed,
                     onContinue = viewModel::continueGeneration,
                     onSelectVersion = viewModel::selectVersion,
                     modifier = Modifier.weight(1f),
@@ -598,6 +599,8 @@ fun ChatScreen(
                 },
                 draftSeed = skillDraft,
                 onDraftConsumed = { skillDraft = null },
+                quoteSeed = state.quoteSeed,
+                onQuoteConsumed = viewModel::consumeQuoteSeed,
             )
         }
     }
@@ -988,6 +991,8 @@ private fun MessageList(
     onEdit: (com.cjhsy.linkzone.data.model.MessageItem) -> Unit,
     onModify: (com.cjhsy.linkzone.data.model.MessageItem) -> Unit,
     onRegenerate: (com.cjhsy.linkzone.data.model.MessageItem) -> Unit,
+    /** 「选择文字」→「引用选中」：把片段交给输入框 */
+    onQuote: (String) -> Unit = {},
     onContinue: () -> Unit = {},
     onSelectVersion: (String, Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -1251,6 +1256,7 @@ private fun MessageList(
                         onEdit = { onEdit(msg) },
                         onModify = { onModify(msg) },
                         onRegenerate = { onRegenerate(msg) },
+                        onQuote = onQuote,
                         onContinue = onContinue.takeIf { isLocal && !streaming },
                         userName = userName,
                         userAvatarUrl = userAvatarUrl,
@@ -1677,6 +1683,15 @@ internal fun ChatInputBar(
     draftSeed: String? = null,
     /** 草稿已消费，调用方复位 draftSeed */
     onDraftConsumed: () -> Unit = {},
+    /**
+     * 「选择文字」→「引用选中」带过来的一段原文。
+     *
+     * 与 [draftSeed] 的区别：那是**替换**（技能草稿是全新内容），
+     * 这里是**追加**——用户可能已经写了一半，引用是补充而不是覆盖。
+     */
+    quoteSeed: String? = null,
+    /** 片段已插入，调用方复位 quoteSeed */
+    onQuoteConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var input by remember { mutableStateOf("") }
@@ -1687,6 +1702,34 @@ internal fun ChatInputBar(
         if (!draftSeed.isNullOrBlank()) {
             input = draftSeed
             onDraftConsumed()
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    /*
+     * 「选择文字」→「引用选中」：把片段作为引用块追加进输入框。
+     *
+     * # 为什么是追加而不是覆盖
+     *
+     * 用户可能已经写到一半再回去选一段引用。覆盖会把已写的字吞掉，
+     * 而用户完全看不出为什么（引用面板一关，输入框里只剩引用）。
+     *
+     * # 引用块用 Markdown 的 `>` 形式
+     *
+     * 输入框支持 markdown，`>` 在渲染后是引用样式，模型也读得懂
+     * 「这是引用而非我的原话」。用「」包裹同样容易被混淆成用户
+     * 自己说的话。
+     *
+     * # 光标位置
+     *
+     * 插入后请求焦点：用户下一步就是写自己的问题。不自动滚到最底部
+     * 也没关系——输入框 maxLines 有限，长引用时会自己滚。
+     */
+    LaunchedEffect(quoteSeed) {
+        val q = quoteSeed
+        if (!q.isNullOrBlank()) {
+            input = appendQuote(current = input, quote = q)
+            onQuoteConsumed()
             runCatching { focusRequester.requestFocus() }
         }
     }

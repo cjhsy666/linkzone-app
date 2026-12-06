@@ -37,7 +37,7 @@ private val LINKIFY_PATTERNS = listOf(
  * 邮箱拉起邮件客户端，电话拉起拨号盘）。
  *
  * 手势策略：单击命中链接注解打开链接；长按主动上报 [onLongClick] 弹消息菜单。
- * 自由复制模式下外层不传 onLongClick，长按交给外层 SelectionContainer 出选区手柄。
+ * 需要划选原文时走「选择文字」面板，不在原位上改手势。
  */
 @Composable
 fun AutoLinkText(
@@ -45,9 +45,9 @@ fun AutoLinkText(
     textColor: Color,
     linkColor: Color,
     modifier: Modifier = Modifier,
-    /** 长按文本（非链接处）回调（弹消息菜单）；自由复制模式下传 null 让位给外层选择手势 */
+    /** 长按文本（非链接处）回调（弹消息菜单） */
     onLongClick: (() -> Unit)? = null,
-    /** 点击非链接区域回调（编辑重发 / 退出自由复制）；点链接仍优先打开链接 */
+    /** 点击非链接区域回调（编辑重发等）；点链接仍优先打开链接 */
     onTextClick: (() -> Unit)? = null
 ) {
     val uriHandler = LocalUriHandler.current
@@ -101,7 +101,7 @@ fun AutoLinkText(
                         annotated.getStringAnnotations(tag = "link", start = it, end = it).firstOrNull()
                     }
                     if (ann == null) {
-                        // 点击非链接区域：上抛给外层气泡（编辑重发 / 退出自由复制），
+                        // 点击非链接区域：上抛给外层气泡（编辑重发等），
                         // 否则 detectTapGestures 吞掉点击后气泡永远收不到
                         onTextClick?.invoke()
                         return@detectTapGestures
