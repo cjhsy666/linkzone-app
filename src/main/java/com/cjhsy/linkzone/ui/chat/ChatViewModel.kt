@@ -1000,6 +1000,9 @@ class ChatViewModel(
         val req = _state.value.toolApproval ?: return
         val convId = _state.value.currentConvId
         val isRemote = com.cjhsy.linkzone.data.repository.HarnessChatStore.isRemoteConvId(convId)
+        // 卡片和 map 一起清：只清 `_state` 会在切走后留下一条旧请求，
+        // 下次进这个会话又弹一张已经点过的卡（点了没反应，因为服务端已裁决）。
+        pendingApprovalRequests.remove(convId)
         _state.value = _state.value.copy(toolApproval = null, generating = true)
         viewModelScope.launch {
             val outcome = if (approved) "allowed-once" else "rejected"
@@ -1721,9 +1724,35 @@ class ChatViewModel(
             com.cjhsy.linkzone.data.remote.HarnessEventKind.APPROVAL_ASKED -> {
                 setPending(convId, true, PendingSource.HARNESS)
                 localStore.bumpUnread(convId)
+                /*
+                 * 把审批请求按会话存下来。
+                 *
+                 * # 旧实现只打 pending 标记，后果是「切回来什么都没有」
+                 *
+                 * 用户切到别的会话（或 App 进后台），这条后台流收到
+                 * APPROVAL_ASKED 时只调了 setPending —— 抽屉里能看到「待确认」
+                 * 小点，但点进来**卡片不出现**：审批请求本身没存，`_state` 里
+                 * 也没有它（后台流不碰 UI 状态）。
+                 *
+                 * 而这张卡是唯一的入口：annotation 在服务端等着回传，
+                 * 界面上没有任何按钮能让它继续 —— 用户看到的就是「说要点我，
+                 * 点进来却什么都没有」，这一轮永远停住。
+                 *
+                 * 存进 pendingApprovalRequests 后，openConv 的服务端分支
+                 * 会像本地分支那样把它放回 `_state.toolApproval`。
+                 */
+                pendingApprovalRequests[convId] = ToolApprovalRequest(
+                    toolCallId = e.approvalId,
+                    toolName = e.toolName.ifBlank { "工具调用" },
+                    summary = e.reason.ifBlank { e.input.take(120) },
+                    input = e.input,
+                )
             }
             com.cjhsy.linkzone.data.remote.HarnessEventKind.APPROVAL_DECIDED -> {
                 setPending(convId, false, PendingSource.HARNESS)
+                // 服务端已裁决（可能超时自动放行/拒绝）：本地这份请求作废，
+                // 否则切回来会弹一张点了没反应的旧卡。
+                pendingApprovalRequests.remove(convId)
             }
             else -> Unit
         }
@@ -1906,18 +1935,24 @@ class ChatViewModel(
                             com.cjhsy.linkzone.data.remote.HarnessEventKind.APPROVAL_ASKED -> {
                                 setPending(convId, true, PendingSource.HARNESS)
                                 // 审批卡挂在界面上，不进历史。带上 approvalId 供回传。
-                                _state.value = _state.value.copy(
-                                    toolApproval = ToolApprovalRequest(
-                                        toolCallId = e.approvalId,
-                                        toolName = e.toolName.ifBlank { "工具调用" },
-                                        summary = e.reason.ifBlank { e.input.take(120) },
-                                        input = e.input,
-                                    )
+                                //
+                                // 同时写进 pendingApprovalRequests：这张卡可能
+                                // 因为用户切走而被清掉（`_state` 是当前会话的），
+                                // 存一份才能在切回来时恢复。后台流走的是同一个
+                                // map，两条路径的恢复逻辑才对得上。
+                                val req = ToolApprovalRequest(
+                                    toolCallId = e.approvalId,
+                                    toolName = e.toolName.ifBlank { "工具调用" },
+                                    summary = e.reason.ifBlank { e.input.take(120) },
+                                    input = e.input,
                                 )
+                                pendingApprovalRequests[convId] = req
+                                _state.value = _state.value.copy(toolApproval = req)
                             }
 
                             com.cjhsy.linkzone.data.remote.HarnessEventKind.APPROVAL_DECIDED -> {
                                 setPending(convId, false, PendingSource.HARNESS)
+                                pendingApprovalRequests.remove(convId)
                                 _state.value = _state.value.copy(toolApproval = null)
                             }
 
@@ -2282,6 +2317,17 @@ class ChatViewModel(
                 ready = true,
                 hasMore = false,
                 generating = isGenerating(conv.id),
+                /*
+                 * 切回一个「服务端在等你审批」的会话：卡片必须恢复。
+                 *
+                 * 漏了这句就是用户报的那个 bug —— 后台流收到了 APPROVAL_ASKED
+                 * （抽屉也打了「待确认」点），但审批请求只进了 map、没进
+                 * `_state`，于是切进来看到的是一张空界面：没有卡片，也就没有
+                 * 任何按钮能让服务端那一轮继续。
+                 *
+                 * 这里与本地分支用同一个 map、同一句恢复，两条路径不再有分叉。
+                 */
+                toolApproval = pendingApprovalRequests[conv.id],
                 error = null,
                 todos = todoStore.load(conv.id),
             )
@@ -3872,10 +3918,42 @@ class ChatViewModel(
                         updateLocalBotBubble(convId, botMsgId, latestText, latestThinking)
                     }
                     is com.cjhsy.linkzone.ai.exec.ExecutionEvent.ToolsStreaming -> {
-                        // 参数在长 / 工具在跑：更新对应卡片并刷新气泡。
-                        // 不再同时显示 statusHint——卡片本身已经表达了状态，
-                        // 两处并存会让「⚙ 正在调用」和卡片重复说同一件事。
+                        /*
+                         * 「每次调用整理一次」：只为**新出现的工具**和**状态跃迁**
+                         * 建卡，参数增长本身不重建。
+                         *
+                         * # 旧实现为什么卡
+                         *
+                         * 引擎在参数生成期每 40ms 推一帧 ToolsStreaming（参数在变长）。
+                         * 旧实现每帧都重建工具段 + 整条气泡：
+                         *
+                         *     Segments.tool(input = previewText(t.input, 512))   ← 每帧造新段
+                         *     updateLocalBotBubble(toolSegs = 全量)               ← 每帧写 _state
+                         *     → remember(message.segments) 失效
+                         *     → visibleSegments() 重跑
+                         *     → 整条消息重组，Markdown 重渲染
+                         *
+                         * 一个 3KB 的参数能推送几十帧，等于几十次全量重建。这就是
+                         * 「一调用工具就卡」的直接原因。
+                         *
+                         * # 现在的粒度
+                         *
+                         * 一次工具调用只产生 3 次卡片更新：
+                         *
+                         *     参数开始生成 → 建卡（streaming，参数截断预览）
+                         *     开始执行     → 改 status（running）
+                         *     执行完成     → 终态（ToolsExecuted 分支）
+                         *
+                         * 中间参数怎么长都不碰 UI。用户看到的仍然是「它在写哪个
+                         * 文件」，只是不再逐字刷新那一行 —— 而那一行本来也读不过来。
+                         */
+                        var dirty = false
                         event.calls.forEach { t ->
+                            val prev = liveToolCards[t.callId]
+                            // 已建过卡、且状态没变：保持原段不动。
+                            // 这里刻意不刷新 input —— 参数在终态（ToolsExecuted）
+                            // 会拿到完整版本，中间态的半截参数没有更新价值。
+                            if (prev != null && prev.get("status") == t.status) return@forEach
                             liveToolCards[t.callId] = Segments.tool(
                                 callId = t.callId,
                                 name = t.name.ifBlank { "工具" },
@@ -3884,11 +3962,15 @@ class ChatViewModel(
                                 ok = t.status != "failed",
                                 status = t.status,
                             )
+                            dirty = true
                         }
-                        updateLocalBotBubble(
-                            convId, botMsgId, latestText, latestThinking,
-                            toolSegs = liveToolCards.values.toList(),
-                        )
+                        // 纯参数增长（没有新工具、没有状态跃迁）：本帧不必刷新界面
+                        if (dirty) {
+                            updateLocalBotBubble(
+                                convId, botMsgId, latestText, latestThinking,
+                                toolSegs = liveToolCards.values.toList(),
+                            )
+                        }
                     }
                     is com.cjhsy.linkzone.ai.exec.ExecutionEvent.ToolsPending -> {
                         // 即时提示只在还没有可视卡片时兜底（例如 provider 不逐块给参数，
@@ -4151,49 +4233,57 @@ class ChatViewModel(
         // 续写时若本轮没有新的联网来源，沿用气泡上已有的 sources 段
         val sourceSeg = if (sources.isNotEmpty()) Segments.sources(sources)
         else placeholderSegs?.firstOrNull { it.type == "sources" }
-        val segments = buildList {
-            addAll(sysSegs)
-            if (finalThinking.isNotBlank()) add(Segments.thinking(finalThinking, thinkingMs))
-            addAll(toolSegs)
-            if (finalText.isNotBlank()) add(Segments.markdown(finalText))
-            imageUrls.forEach { url -> add(Segments.image(url = url)) }
-            sourceSeg?.let { add(it) }
-            // 用户主动中断：在尾部追加"已中断"标记（正文保留不撤回），
-            // 消息行上会出现「继续生成」按钮；落库后重启仍可见
-            if (interrupted) {
-                add(
-                    MessageSegment(
-                        type = "sys.stop",
-                        data = mapOf("reason" to JsonPrimitive("user"))
+        /*
+         * 段顺序由 [assembleAnswerSegments] 统一给出：元数据 → 思考 → 正文 → 工具卡 → 尾部。
+         *
+         * 与 buildStreamingSegments 用的是**同一个函数**，所以不会再出现
+         * 「流式一个顺序、收尾另一个顺序」导致结束时整条消息重排。
+         */
+        val segments = assembleAnswerSegments(
+            metaSegs = sysSegs,
+            thinkingSeg = if (finalThinking.isNotBlank()) Segments.thinking(finalThinking, thinkingMs) else null,
+            bodySeg = if (finalText.isNotBlank()) Segments.markdown(finalText) else null,
+            toolSegs = toolSegs,
+            trailing = buildList {
+                imageUrls.forEach { url -> add(Segments.image(url = url)) }
+                sourceSeg?.let { add(it) }
+                // 用户主动中断：在尾部追加"已中断"标记（正文保留不撤回），
+                // 消息行上会出现「继续生成」按钮；落库后重启仍可见
+                if (interrupted) {
+                    add(
+                        MessageSegment(
+                            type = "sys.stop",
+                            data = mapOf("reason" to JsonPrimitive("user"))
+                        )
                     )
-                )
-            }
-            // 中止原因（步数超限等）：渲染为「已终止：<原因>」，与用户中断区分开。
-            // 两者可以同时存在——用户中断后引擎也会带 interrupted 标记。
-            abortText?.let { reason ->
-                add(Segments.abort(reason))
-            }
-            // 上下文压缩：先于执行摘要出现——它改变的是「这一轮看到了什么」，
-            // 解释了后续为什么可能「不记得」更早的内容。
-            // 降级（summary 为空）也要写，并明确标出是硬截断。
-            compactInfo?.let { c ->
-                add(
-                    Segments.compact(
-                        count = c.count,
-                        summary = if (c.degraded) "" else c.summary,
-                    )
-                )
-                if (c.degraded) {
-                    add(Segments.abort("上下文压缩失败，已直接截断早期消息"))
                 }
-            }
-            // 执行摘要（用时 · 步数）：始终追加。
-            // 不只在"异常"时加——正常答完也需要，否则无法区分
-            // 「模型认为做完了」和「撞步数上限被掐断」。
-            if (turnSteps > 0) {
-                add(Segments.turnMeta(steps = turnSteps, durationMs = turnDurationMs, spans = stepSpans))
-            }
-        }
+                // 中止原因（步数超限等）：渲染为「已终止：<原因>」，与用户中断区分开。
+                // 两者可以同时存在——用户中断后引擎也会带 interrupted 标记。
+                abortText?.let { reason ->
+                    add(Segments.abort(reason))
+                }
+                // 上下文压缩：先于执行摘要出现——它改变的是「这一轮看到了什么」，
+                // 解释了后续为什么可能「不记得」更早的内容。
+                // 降级（summary 为空）也要写，并明确标出是硬截断。
+                compactInfo?.let { c ->
+                    add(
+                        Segments.compact(
+                            count = c.count,
+                            summary = if (c.degraded) "" else c.summary,
+                        )
+                    )
+                    if (c.degraded) {
+                        add(Segments.abort("上下文压缩失败，已直接截断早期消息"))
+                    }
+                }
+                // 执行摘要（用时 · 步数）：始终追加。
+                // 不只在"异常"时加——正常答完也需要，否则无法区分
+                // 「模型认为做完了」和「撞步数上限被掐断」。
+                if (turnSteps > 0) {
+                    add(Segments.turnMeta(steps = turnSteps, durationMs = turnDurationMs, spans = stepSpans))
+                }
+            },
+        )
         if (_state.value.currentConvId == convId) {
             _state.value = _state.value.copy(
                 messages = _state.value.messages.map { m ->
@@ -4368,8 +4458,21 @@ class ChatViewModel(
     }
 
     /**
-     * 流式气泡的段结构：保留版本/分支元数据段，思考 → 工具 → 正文。
+     * 流式气泡的段结构：保留版本/分支元数据段，思考 → 正文 → 工具卡。
      * 当前会话与「已切走」两条刷新路径共用，保证切回来看到的内容一致。
+     *
+     * # 为什么工具卡在正文**之后**（旧实现在前）
+     *
+     * 旧顺序 `thinking → tool → markdown` 让工具卡长在消息顶部。一次工具有
+     * 几十帧参数更新，每帧都可能把顶部撑高，于是用户看到的是「内容在跳」，
+     * 而末尾的正文反而被推得看不见。
+     *
+     * 工具卡是**过程**，不是答案。放在正文之后有两个好处：
+     *
+     *   · 正文永远从消息顶部开始写，流式时只是「往下长」，不会推走已读内容
+     *   · 工具卡按执行顺序堆在下面，读法变成「先看它答了什么，再看它做了什么」
+     *
+     * 与 dsh-go 的语义一致：它的 `foldTurns` 也是把工具折进正文之后的过程区。
      */
     private fun buildStreamingSegments(
         baseSegs: List<MessageSegment>?,
@@ -4377,17 +4480,15 @@ class ChatViewModel(
         toolSegs: List<MessageSegment>,
         markdown: String,
         statusHint: String? = null,
-    ): List<MessageSegment> = buildList {
-        // 保留版本/分支元数据段（sys.ver / sys.br），流式刷新不丢失
-        addAll(baseSegs?.filter {
+    ): List<MessageSegment> = assembleAnswerSegments(
+        metaSegs = baseSegs?.filter {
             it.type == VERSION_SEG || it.type == BRANCH_SEG
-        }.orEmpty())
-        if (thinking.isNotBlank()) add(Segments.thinking(thinking))
-        // 工具卡排在思考之后、正文之前：与模型产出的顺序一致（先想 → 再调工具 → 再写答案）
-        addAll(toolSegs)
-        if (markdown.isNotBlank()) add(Segments.markdown(markdown))
-        if (!statusHint.isNullOrBlank()) add(Segments.markdown(statusHint))
-    }
+        }.orEmpty(),
+        thinkingSeg = if (thinking.isNotBlank()) Segments.thinking(thinking) else null,
+        bodySeg = if (markdown.isNotBlank()) Segments.markdown(markdown) else null,
+        toolSegs = toolSegs,
+        trailing = if (!statusHint.isNullOrBlank()) listOf(Segments.markdown(statusHint)) else emptyList(),
+    )
 
     /**
      * 流式快照节流落库（约 1 秒一次）。
