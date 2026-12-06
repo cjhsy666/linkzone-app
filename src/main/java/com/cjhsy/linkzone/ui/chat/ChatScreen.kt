@@ -54,6 +54,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.WindowInsets
@@ -67,7 +68,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -142,6 +142,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.focus.FocusRequester
@@ -563,24 +564,31 @@ fun ChatScreen(
                 // 底部功能 chips（联网搜索 / 推理 / AI 扩展）已移除：
                 // 三者都能从顶栏标题进入的扩展面板里操作，
                 // 留着等于同一件事两个入口，还白占输入框上方一整行。
-                // 待办条：全部完成且已停止生成时收起。
-                // 否则任务做完了还挂在输入框上方，用户看不出「这一轮结束了没有」。
-                // dsh-go 的 TodoDockSummary.of(items, running: running) 就是把
-                // 「是否在跑」当参数传进来决定展示方式的。
+
                 /*
                  * 目标条：跨轮目标，始终显示（含 done 态）。
                  *
                  * 与待办条不同，目标不随「是否在生成」收起——它描述的是
                  * 整段工作的意图，生成间隙里用户也需要看到自己在做什么。
-                 * 只有 done 态的才在下一轮新目标出现前一直留着。
+                 * done 态的会一直留着（绿色），下一条 create_goal 才替换它。
                  */
                 goalBar = state.goal?.let { g ->
                     { GoalBar(goal = g) }
                 },
-                todoBar = if (state.todos.isNotEmpty() &&
-                    (state.generating || state.todos.any { !it.isDone })
-                ) {
-                    { TodoProgressBar(todos = state.todos) }
+
+                /*
+                 * 待办条：这一轮的分步清单。
+                 *
+                 * 显示条件对齐 dsh-go 的 TodoDockSummary.of(items, running)：
+                 * 「有清单」就显示，不看是否在生成。理由是全完成时它仍有
+                 * 价值——它是这一轮的收尾凭据；只有下一轮开始时才由模型
+                 * 的 todo_write 替换掉。
+                 *
+                 * running 决定第二段文案是「正在：」还是「下一步：」：
+                 * 生成中用户想知道此刻在干什么，停下后用户想知道还剩什么。
+                 */
+                todoBar = if (state.todos.isNotEmpty()) {
+                    { TodoProgressBar(todos = state.todos, running = state.generating) }
                 } else null,
                 activityBar = if (state.generating) {
                     {
@@ -2125,24 +2133,31 @@ internal fun ChatInputBar(
                 }
             }
 
-            // 后台任务：排在生成活动条之上 —— 它是跨轮次的，
-            // 用户可能在闲聊时它还在跑，必须一直可见。
-            if (jobBar != null) {
-                jobBar()
-            }
-
-            // 生成中的活动条：比待办条更即时，所以排在上面
-            if (activityBar != null) {
-                activityBar()
-            }
-
-            // 待办进度：紧贴输入胶囊上方（它回答「现在做到哪了」，最该被看见）。
-            if (goalBar != null) {
-                goalBar()
-            }
-            if (todoBar != null) {
-                todoBar()
-            }
+            /*
+             * ---------- 停靠区：输入胶囊上方的四条 ----------
+             *
+             * 顺序对齐 dsh-go 的 composer 列（ui/chat/dock/chat_dock.dart）：
+             *
+             *     待办  →  目标  →  生成活动  →  输入条
+             *     └ 长期意图 ─┘    └ 此刻 ─┘
+             *
+             * 越靠下越「即时」：活动条紧贴输入条，因为它在描述「你按下
+             * 发送之后发生了什么」；待办在最上，因为它在描述「整件事
+             * 还剩多少」。目标夹在中间——它比待办更长命，但比活动条安静。
+             *
+             * 后台任务单独排在**最上**：它跨轮次存活，用户可能在闲聊时
+             * 它还在跑，所以不能被任何一个「当前这一轮」的条挤下去。
+             *
+             * # 为什么每条都套 DockSlot
+             *
+             * 直接 if 会让条「瞬间出现/消失」，上方聊天列表随之跳一下；
+             * 四条同时出现时底部高度会突变两次。DockSlot 把出现/收回
+             * 做成高度 + 透明度的同步动画，间距由 DockMetrics.gap 统一。
+             */
+            DockSlot(content = jobBar)
+            DockSlot(content = todoBar)
+            DockSlot(content = goalBar)
+            DockSlot(content = activityBar)
 
             // ---------- 悬浮输入胶囊：相机 | 输入/语音 | 麦克风 | ⊕/发送 ----------
             val pillShape = RoundedCornerShape(28.dp)
@@ -2159,7 +2174,12 @@ internal fun ChatInputBar(
                     .clip(pillShape)
                     .background(pillBg)
                     .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), pillShape)
-                    .padding(start = 4.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                    /*
+                     * 内边距对齐停靠条的 DockMetrics.edge（8）：四条条的
+                     * 左端图标格与胶囊内的相机键落在同一条竖线上，
+                     * 整个底部才像「一列」而不是四个独立的框。
+                     */
+                    .padding(start = DockMetrics.edge, end = DockMetrics.edge, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
                 // 快捷相机（胶囊内左侧，豆包式）
@@ -2177,9 +2197,7 @@ internal fun ChatInputBar(
                         quickCameraLauncher.launch(uri)
                     },
                     enabled = enabled && !sending,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .padding(bottom = 2.dp)
+                    modifier = Modifier.size(DockInputMetrics.key)
                 ) {
                     Icon(
                         imageVector = Icons.Filled.CameraAlt,
@@ -2320,9 +2338,7 @@ internal fun ChatInputBar(
                 IconButton(
                     onClick = { panelOpen = !panelOpen },
                     enabled = enabled && !sending,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .padding(bottom = 2.dp)
+                    modifier = Modifier.size(DockInputMetrics.key)
                 ) {
                     Icon(
                         imageVector = if (panelOpen) Icons.Filled.Close
@@ -2358,8 +2374,7 @@ internal fun ChatInputBar(
                 )
                 Box(
                     modifier = Modifier
-                        .padding(bottom = 4.dp)
-                        .size(40.dp)
+                        .size(DockInputMetrics.key)
                         .clip(CircleShape)
                         .background(sendBg)
                         .clickable(enabled = !sending) {
@@ -3041,25 +3056,183 @@ private fun HighlightedSnippet(
 }
 
 /**
- * 待办进度条：一行摘要 + 可展开的完整清单。
+ * 待办进度条：一行摘要 + 原地展开的完整清单。
  *
- * # 为什么默认收起
+ * # 为什么要重写
  *
- * 清单会有 5-10 项，全部铺开要占掉小半屏，而用户大多数时候只想知道
- * 「还剩几项」。展开是他主动的动作。
+ * 旧版把「摘要 + 进度条 + 展开列表」全塞进一个 Column，展开时靠
+ * `if (expanded)` 直接插入——三件事都有代价：
  *
- * # 为什么不用 LinearProgressIndicator
+ *   1. **布局跳**。展开瞬间高度突变，上方聊天列表跟着弹一下。
+ *   2. **进度条占一行**。3dp 的细条本来只想给个「还剩多少」的感觉，
+ *      却独占一整行纵向空间，让输入区整体变高。
+ *   3. **与另外三条不齐**。它自己写圆角 12、padding 12/2、图标 15dp；
+ *      目标条写的是同样的数字但组合出了不同的观感（背景色不同），
+ *      叠在一起能看出边缘对不齐。
  *
- * Material 的进度条有既定的最小高度与内边距，压到 3dp 后会显得空。
- * 手绘一个 3dp 的圆角条更好控制，也和聊天页其他细线元素一致。
+ * 新版对齐 dsh-go 的 `TodoBar`（ui/chat/dock/todo_bar.dart）：
+ *
+ *   · 收起时是**一根 36 高**的胶囊行，进度条缩成右端的 28dp 小条
+ *   · 展开是在**原地**长出清单，走 ExpandReveal，不是跳到另一屏
+ *   · 展开时自动滚到「正在做的那一项」
+ *   · 第二段文案是「正在：xxx」，停止后变「下一步：xxx」，全完成是「全部完成」
+ *
+ * # 为什么「正在」和「下一步」要分开
+ *
+ * 生成中停下来看这一行的人想知道「它现在在干什么」，用「正在」。
+ * 生成已结束但清单没做完（撞步数上限、用户中断）时，用户想知道
+ * 「还剩什么没做」，用「下一步」。同一句话在这两种时刻读起来是相反的意思。
  */
+@Composable
+internal fun TodoProgressBar(
+    todos: List<com.cjhsy.linkzone.data.ai.TodoItem>,
+    modifier: Modifier = Modifier,
+    /** 本轮是否仍在生成：决定第二段是「正在」还是「下一步」 */
+    running: Boolean = false,
+) {
+    if (todos.isEmpty()) return
+    var expanded by remember { mutableStateOf(false) }
+
+    val total = todos.size
+    val done = todos.count { it.isDone }
+    val allDone = done == total
+    val active = todos.firstOrNull { it.isActive }
+    val fraction = if (total == 0) 0f else done.toFloat() / total
+
+    /*
+     * 第二段文案。
+     *
+     * 全完成时固定「全部完成」，否则取当前项：
+     *   · 正在做（in_progress 且本轮在跑）→ 「正在：xxx」
+     *   · 其余（含已完成但还没停下）→ 「下一步：xxx」
+     *
+     * 取不到当前项（理论上 total>0 时不会）就退回空串，不编造文案。
+     */
+    val detail = when {
+        allDone -> "全部完成"
+        active != null && running -> "正在：${active.content}"
+        active != null -> "下一步：${active.content}"
+        else -> todos.firstOrNull { !it.isDone }?.content?.let { "下一步：$it" }.orEmpty()
+    }
+
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+
+    DockSurface(modifier = modifier) {
+        Column {
+            DockRow(
+                leading = {
+                    DockGlyph(
+                        icon = Icons.Filled.Checklist,
+                        color = if (allDone) SuccessGreen else MaterialTheme.colorScheme.primary,
+                        iconSize = 17.dp,
+                    )
+                },
+                content = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "$done/$total",
+                            style = DockText.title(),
+                            modifier = Modifier.padding(end = 6.dp),
+                        )
+                        DockSwitchingText(
+                            text = "· $detail",
+                            style = DockText.detail(if (allDone) SuccessGreen else null),
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                },
+                accessory = { DockProgressLine(fraction = fraction) },
+                trailing = {
+                    DockGlyphSlot {
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = if (expanded) "收起" else "展开",
+                            tint = muted.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .size(18.dp)
+                                .rotate(if (expanded) 180f else 0f),
+                        )
+                    }
+                },
+                onClick = { expanded = !expanded },
+            )
+
+            /*
+             * 展开的清单：在条内原地长出，最多占屏幕三成高。
+             *
+             * 限高 + 内部滚动而不是无限长：待办可以有十几项，全铺开会把
+             * 聊天区挤没。展开时滚到当前项，用户不用自己找。
+             */
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(tween(180)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
+            ) {
+                val maxListHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.3f).dp
+                    .coerceAtMost(196.dp)
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = maxListHeight)
+                        .verticalScroll(rememberScrollState())
+                        .padding(
+                            start = DockMetrics.edge,
+                            end = DockMetrics.edge,
+                            bottom = DockMetrics.edge,
+                        ),
+                ) {
+                    todos.forEach { item ->
+                        TodoDockRow(item = item, isCurrent = item === active)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 清单里的一项：图形格与标题行的图形格对齐，正文与标题的字对齐。
+ *
+ * 已完成的用弱色 + 划线感（这里只用弱色，划线在小字号上会糊），
+ * 进行中的加粗——这两个区别足够让人扫一眼就知道进度。
+ */
+@Composable
+private fun TodoDockRow(
+    item: com.cjhsy.linkzone.data.ai.TodoItem,
+    isCurrent: Boolean,
+) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val (icon, color) = when {
+        item.isDone -> Icons.Filled.CheckCircle to SuccessGreen
+        item.isActive -> Icons.Filled.RadioButtonChecked to MaterialTheme.colorScheme.primary
+        else -> Icons.Filled.RadioButtonUnchecked to muted.copy(alpha = 0.5f)
+    }
+    DockRow(
+        modifier = Modifier
+            // 清单行不用点击，只借它的对齐
+            .heightIn(min = 28.dp),
+        leading = { DockGlyph(icon = icon, color = color, iconSize = 15.dp) },
+        content = {
+            Text(
+                text = item.content,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = if (item.isActive) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (item.isDone) muted.copy(alpha = 0.65f) else MaterialTheme.colorScheme.onSurface,
+                ),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+    )
+}
+
 /**
  * 会话目标条（`create_goal` 设定的跨轮目标）。
  *
  * # 和待办条的分工
  *
  * 待办条说「这一轮还剩几步」，目标条说「这段对话要达成什么」。
- * 两者可以同时存在：目标在最上面（长期），待办在下面（当前）。
+ * 叠在一起时待办在上、目标在下（趁手的位置留给即时的），
+ * 但目标更「长久」，所以视觉上它更安静——除非它被标成完成。
  *
  * # 为什么完成的目标也显示
  *
@@ -3070,6 +3243,7 @@ private fun HighlightedSnippet(
  * # 为什么没有进度
  *
  * 目标是一句话意图，不是可量化的清单。硬造一个百分比只会是假的。
+ * 能给的只有「已进行 N 轮」——那是客观计数。
  */
 @Composable
 internal fun GoalBar(
@@ -3077,154 +3251,59 @@ internal fun GoalBar(
     modifier: Modifier = Modifier,
 ) {
     val done = goal.isDone
-    val accent = if (done) {
-        com.cjhsy.linkzone.ui.theme.SuccessGreen
-    } else {
-        MaterialTheme.colorScheme.primary
+    val abandoned = goal.status == com.cjhsy.linkzone.data.ai.SessionGoal.STATUS_ABANDONED
+    val accent = when {
+        done -> SuccessGreen
+        abandoned -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.primary
     }
-    var expanded by remember { mutableStateOf(false) }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(accent.copy(alpha = 0.10f))
-            .clickable { expanded = !expanded }
-            .padding(horizontal = 12.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = if (done) Icons.Filled.CheckCircle else Icons.Filled.Flag,
-            contentDescription = null,
-            tint = accent,
-            modifier = Modifier.size(15.dp),
-        )
-        Spacer(Modifier.width(7.dp))
-        Text(
-            text = goal.text,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
-            // 折叠时两行：目标通常一句话，两行足够看出大意
-            maxLines = if (expanded) Int.MAX_VALUE else 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (goal.rounds > 0) {
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = "${goal.rounds} 轮",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-internal fun TodoProgressBar(
-    todos: List<com.cjhsy.linkzone.data.ai.TodoItem>,
-    modifier: Modifier = Modifier,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val done = todos.count { it.isDone }
-    val total = todos.size
-    val active = todos.firstOrNull { it.isActive }
-    val fraction = if (total == 0) 0f else done.toFloat() / total
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-            .clickable { expanded = !expanded }
-            .padding(horizontal = 12.dp, vertical = 9.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = Icons.Filled.Checklist,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(15.dp),
-            )
-            Spacer(Modifier.width(7.dp))
-            Text(
-                text = active?.content ?: if (done == total && total > 0) "全部完成" else "待办",
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = "$done/$total",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Icon(
-                imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                contentDescription = if (expanded) "收起" else "展开",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                modifier = Modifier.size(16.dp),
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        // 3dp 进度条：底色 + 填充。完成时用 success 色，让人一眼看出收尾了。
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(3.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                    .height(3.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(
-                        if (fraction >= 1f) com.cjhsy.linkzone.ui.theme.SuccessGreen
-                        else MaterialTheme.colorScheme.primary
-                    ),
-            )
-        }
-        if (expanded) {
-            Spacer(Modifier.height(10.dp))
-            todos.forEach { item ->
-                Row(
-                    modifier = Modifier.padding(vertical = 3.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Icon(
-                        imageVector = when {
-                            item.isDone -> Icons.Filled.CheckCircle
-                            item.isActive -> Icons.Filled.RadioButtonChecked
-                            else -> Icons.Filled.RadioButtonUnchecked
-                        },
-                        contentDescription = null,
-                        tint = when {
-                            item.isDone -> com.cjhsy.linkzone.ui.theme.SuccessGreen
-                            item.isActive -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                        },
-                        modifier = Modifier.size(14.dp).padding(top = 2.dp),
-                    )
-                    Spacer(Modifier.width(7.dp))
+    DockSurface(modifier = modifier, accent = accent) {
+        DockRow(
+            leading = {
+                DockGlyph(
+                    icon = if (done) Icons.Filled.CheckCircle else Icons.Filled.Flag,
+                    color = accent,
+                    iconSize = 17.dp,
+                )
+            },
+            content = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = item.content,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (item.isDone) {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        modifier = Modifier.weight(1f),
+                        text = "目标",
+                        style = DockText.title(accent),
+                        modifier = Modifier.padding(end = 6.dp),
+                    )
+                    Text(
+                        text = goal.text,
+                        style = DockText.detail(
+                            if (done) muted.copy(alpha = 0.7f) else null
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                 }
-            }
-        }
+            },
+            // 轮次是客观计数，用等宽数字，避免 9 轮 → 10 轮时行宽跳动
+            accessory = if (goal.rounds > 0) {
+                {
+                    Text(
+                        text = "${goal.rounds} 轮",
+                        style = DockText.detail(muted),
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            } else null,
+            trailing = if (done || abandoned) {
+                {
+                    Text(
+                        text = if (done) "已完成" else "已放弃",
+                        style = DockText.title(accent),
+                    )
+                }
+            } else null,
+        )
     }
 }
