@@ -18,10 +18,11 @@ import java.io.File
 /**
  * 工作区工具集 —— 本地与 SSH 完全同一套工具名与参数。
  *
- * 智能体绑定工作区（本地目录或 SSH 远端）后注入四个工具：
+ * 智能体绑定工作区（本地目录或 SSH 远端）后注入这些工具：
  * - workspace_read_file：读 UTF-8 文本文件（二进制拒绝），返回纯文本
  * - workspace_write_file：写入/覆盖文件（自动建父目录）
  * - workspace_edit_file：局部替换（精确 → 忽略空白行级 → 报错）
+ * - apply_patch：一次审批内批量「改 / 建 / 删 / 移」
  * - workspace_shell：在工作区执行命令（本地 sh/PRoot 或远端 SSH exec）
  * - workspace_glob：按路径模式找文件（** / * / ?）
  * - workspace_grep：按正则搜索文件内容，返回路径 + 行号
@@ -35,6 +36,10 @@ fun createWorkspaceTools(backend: WorkspaceBackend): List<Tool> = listOf(
     buildReadFileTool(backend),
     buildWriteFileTool(backend),
     buildEditFileTool(backend),
+    // 批量 / 删除 / 移动：一次审批覆盖一组操作。
+    // 在这之前「删一个文件」只能走 workspace_shell("rm x")，用户看到的是
+    // 「要跑一条 shell 命令」而不是「要删除这个文件」——审批语义对不上。
+    buildApplyPatchTool(backend),
     buildShellTool(backend),
     // 只读搜索：不需要审批，所以在 shell 之外单独提供
     buildGlobTool(backend),
