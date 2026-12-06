@@ -84,9 +84,6 @@ internal object DockMetrics {
     /** 正文与右端件之间的间距 */
     val trailingGap: Dp = 8.dp
 
-    /** 上下相邻两根条之间的间距 */
-    val gap: Dp = 6.dp
-
     val shape: RoundedCornerShape = RoundedCornerShape(radius)
 }
 
@@ -202,55 +199,92 @@ internal fun DockRow(
 }
 
 /**
- * 条的外观：一层实色 surface + 一圈低调的边线。
+ * 停靠区底板：四根条**共用**的一层底 + 一圈边。
  *
- * # 为什么不用「淡色 + 描边」
+ * # 为什么必须有这个，而不是让每根条各画一层
  *
- * 上一版是 `surfaceVariant.copy(alpha = 0.40f)` 加
- * `outlineVariant.copy(alpha = 0.35f)`。暗色下这两个色值分别是
- * `#1E293B` 和 `#243044`，而页面背景是 `#0B1120`：
+ * 上一版每根条自己画 `background + border + 全圆端盖`，再用 6dp 间距
+ * 隔开。结果它们看起来是**两张独立的卡片**（用户原话：「为什么会有气泡」）
+ * —— 因为间距处露出了页面背景，把一整块切成了两个各自闭合的形状。
  *
- *   填充：0x1E293B 叠 40% 到 0x0B1120 → #131B2B，和背景只差 8~11 级
- *   描边：#243044 叠 35% → 几乎与填充同色
+ * dsh-go 从不这么做：它的两根条在同一个 `BackdropGroup` 里，
+ * `chat_dock.dart` 的注释是 “Both bars blur the same backdrop and never
+ * overlap: one sample” —— **共用同一份背景**。间距处露出的还是同一层，
+ * 所以读起来是一块面板分了两行。
  *
- * 两层同时失效，条就「散进背景」了 —— 只剩文字浮在页面上。
+ * Compose 没有 `BackdropGroup`（也没有廉价的实时模糊），等效做法就是
+ * 只画一个底板、条本身不画底。
  *
- * dsh-go 敢用这么淡的填充，是因为它底下是 `GlassSurface`，有**真实的
- * 背景模糊**；淡色也能读出一层玻璃。Compose 没有廉价的实时模糊
- * （RenderEffect 在低端机是掉帧源），照抄透明度等于照抄一个
- * 不存在的前提。所以这里换依据：**用 surface 本身的实色，让填充
- * 与背景的色差承担分层，边线只负责收边。**
+ * # 为什么用透明度而不是高度做进出
  *
- * # 为什么和下方的输入胶囊几乎同色
+ * 高度已经由各条自己的 `DockSlot`（expandVertically）驱动，底板只是
+ * 被内容撑开。若再给底板套一层高度动画，它会二次计量目标高度 ——
+ * 表现为「底板先弹到满高，里面的字才慢慢长出来」。
  *
- * 胶囊是 `surface` 全实色 + 16dp 投影，条是 `surface` 92% + 细边。
- * 两者同属「底部浮起的一列」，材质应当一致；胶囊因为投影更重，
- * 自然浮在上面。让它们用不同底色反而会让这一列看起来是两种东西。
+ * 所以这里只淡底和边。内容没有了，高度自然归零，底板也就看不见了。
+ *
+ * @param visible 四根条里是否至少有一条要显示
  */
 @Composable
-internal fun DockSurface(
+internal fun DockDeck(
+    visible: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
+    /*
+     * 留住「曾经有过内容」这件事：退出动画期间底板还得在。
+     *
+     * 若直接 `if (!visible) return`，条在收缩的 140ms 里底已经没了 ——
+     * 会看到字浮在页面背景上往下缩，比不播动画更难看。
+     */
+    val holder = remember { booleanArrayOf(false) }
+    if (visible) holder[0] = true
+    if (!holder[0]) return
+
     val scheme = MaterialTheme.colorScheme
+    val plate by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(160),
+        label = "dockPlate",
+    )
     Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(DockMetrics.shape)
             /*
-             * 0.92 而不是 1.0：留一点背景透出来，让条「贴」在页面上而不是
-             * 独立的一块板。这个数值不能再低 —— 暗色下 surface 与 background
-             * 本来只有十几级差，降到 0.8 左右就又散进背景了。
+             * 0.94 而不是 1.0：留一点背景透出来，让底板「贴」在页面上
+             * 而不是一块独立悬空的板。不能再低 —— 暗色下 surface 与
+             * background 本来只差十几级，降到 0.8 就又散进背景了。
              */
-            .background(scheme.surface.copy(alpha = 0.92f))
+            .background(scheme.surface.copy(alpha = 0.94f * plate))
             .border(
                 // 用 onSurface 而不是 outlineVariant：后者在这个主题里
-                // 和填充几乎同色（见上方注释），起不到收边作用。
+                // 与填充几乎同色（#243044 vs #151E31），起不到收边作用。
                 width = 0.8.dp,
-                color = scheme.onSurface.copy(alpha = 0.08f),
+                color = scheme.onSurface.copy(alpha = 0.08f * plate),
                 shape = DockMetrics.shape,
             ),
     ) {
+        content()
+    }
+}
+
+/**
+ * 一根条的外框 —— **不画任何视觉**。
+ *
+ * 名字里的「surface」是历史遗留：上一版这里自己画底色和描边，于是每根
+ * 条成了一个独立气泡。现在视觉统一由 [DockDeck] 提供，这里只负责
+ * 占满宽度、规范内边距。
+ *
+ * 保留这一层而不是让调用方直接写 `Column`：条内部的展开区（待办清单、
+ * 任务详情）需要以「整根条」为单位留边，这些逻辑不该散到四个调用点。
+ */
+@Composable
+internal fun DockBarFrame(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Box(modifier = modifier.fillMaxWidth()) {
         content()
     }
 }
@@ -337,7 +371,7 @@ internal fun DockSlot(
     if (content != null) holder[0] = content
     val shown = content ?: holder[0]
 
-    // 第一帧就没有内容时不留空槽（首屏不该多出 6dp）
+    // 第一帧就没有内容时不留空槽（首屏不该多出高度）
     if (shown == null) return
 
     AnimatedVisibility(
@@ -346,8 +380,12 @@ internal fun DockSlot(
         enter = expandVertically(animationSpec = tween(180)) + fadeIn(animationSpec = tween(180)),
         exit = shrinkVertically(animationSpec = tween(140)) + fadeOut(animationSpec = tween(100)),
     ) {
-        // 退出期间 content 已是 null，但 shown 还指着旧内容
-        Box(modifier = Modifier.padding(bottom = DockMetrics.gap)) { shown() }
+        // 退出期间 content 已是 null，但 shown 还指着旧内容。
+        //
+        // 不留 bottom gap：上一版每根条是独立卡片，用 6dp 间隔彼此分开；
+        // 现在四条共用 DockDeck 的一层底板，留间距会把同一块板切成几片，
+        // 又变回「气泡」。
+        shown()
     }
 }
 

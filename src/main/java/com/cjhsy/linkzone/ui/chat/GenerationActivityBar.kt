@@ -58,7 +58,8 @@ import kotlinx.coroutines.delay
  * # 和旧版的差别
  *
  * 旧版自己写了一套样式（圆角 12、padding 12/2、surfaceVariant 0.35、7dp 圆点）。
- * 现在改用 [DockSurface] + [DockRow]：高度、圆角、左右边距与其它三条完全一致，
+ * 现在改用 [DockBarFrame] + [DockRow]，并由 [DockDeck] 统一提供底板：高度、
+ * 左右边距与其它三条完全一致，
  * 叠起来是一条干净的分栏而不是四块不同的砖。
  *
  * 左端的「呼吸圆点」仍保留但放进 [DockGlyphSlot] 的 20dp 格子里——这样
@@ -105,7 +106,7 @@ internal fun GenerationActivityBar(
     // 有清单时优先显示「正在做的那一项」——它比「生成中」有用得多。
     val label = activeTodo?.content?.takeIf { it.isNotBlank() } ?: "生成中"
 
-    DockSurface(modifier = modifier) {
+    DockBarFrame(modifier = modifier) {
         DockRow(
             leading = {
                 DockGlyphSlot {
