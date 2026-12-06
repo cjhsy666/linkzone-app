@@ -61,7 +61,7 @@ import kotlinx.coroutines.delay
  *
  * 旧版用 `tertiaryContainer` 做底色、圆角 12、图标 18dp、展开区里塞
  * TextButton。现在：
- *   · 底色不再自己画：四根条共用 [DockDeck] 的一层底板，
+ *   · 每条由 [DockBarFrame] 画独立玻璃背景，[DockDeck] 负责多卡折叠；
  *     类别差异只体现在左端图标颜色上——一屏四条各不相同会显得吵
  *   · 展开区与待办条同一套（限高 + 内部滚动 + 走 ExpandReveal）
  *   · 「中止」从 TextButton 收成一个 26dp 的圆形按钮：它是条内的

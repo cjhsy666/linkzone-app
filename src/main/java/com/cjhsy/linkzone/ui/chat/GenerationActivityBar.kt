@@ -1,87 +1,60 @@
 package com.cjhsy.linkzone.ui.chat
 
-import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cjhsy.linkzone.data.ai.TodoItem
+import com.cjhsy.linkzone.data.model.MessageItem
+import com.cjhsy.linkzone.data.model.MessageSegment
 import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.sin
 
 /**
- * 生成中的活动条（输入栏上方）。
+ * dshgo ActivityStrip 的 Compose 版本。
  *
- * # 为什么需要它
- *
- * 生成一次可能要几十秒（深度思考、多步工具）。这期间界面上只有一个「停止」按钮，
- * 用户不知道：
- *   · 它在跑还是在卡住
- *   · 跑到第几步了
- *   · 已经花了多久
- *
- * 没有这些信息，人会以为应用死了，然后去点停止 —— 把一次本可完成的生成打断。
- *
- * # 与待办条的关系
- *
- * 两者回答不同问题：
- *   · 待办条（TodoProgressBar）：「任务整体还剩几项」
- *   · 活动条（本组件）：「这一轮正在干什么、跑了多久」
- *
- * 同时存在时活动条在最下（紧贴输入条，因为它是「此刻」），待办条在它之上。
- * dsh-go 的顺序是待办 → 目标 → 活动胶囊 → 输入条，这里对齐：待办 → 目标 →
- * 活动 → 输入条。
- *
- * # 和旧版的差别
- *
- * 旧版自己写了一套样式（圆角 12、padding 12/2、surfaceVariant 0.35、7dp 圆点）。
- * 现在改用 [DockBarFrame] + [DockRow]，并由 [DockDeck] 统一提供底板：高度、
- * 左右边距与其它三条完全一致，
- * 叠起来是一条干净的分栏而不是四块不同的砖。
- *
- * 左端的「呼吸圆点」仍保留但放进 [DockGlyphSlot] 的 20dp 格子里——这样
- * 首字位置和别的条对齐，而不是被一个 7dp 的点带偏。
- *
- * @param startedAt 本轮开始时间（毫秒）；用于每秒刷新已用时长
- * @param chars 已产出的正文字数（用于估算实时输出速度）
- * @param activeTodo 当前进行中的待办项（有清单时显示它，比「生成中」具体）
- * @param onOpenDetail 点内容区查看本轮运行轨迹
- * @param onStop 点右侧方块停止
+ * 独立玻璃胶囊：鲸尾 + 主状态 + 次级说明 + 本轮时间。
+ * 短按打开本轮轨迹，长按临时显示速度；停止操作留在输入框，不挤进状态条。
  */
 @Composable
 internal fun GenerationActivityBar(
     startedAt: Long,
     chars: Int,
+    messages: List<MessageItem>,
     activeTodo: TodoItem?,
     onOpenDetail: () -> Unit,
-    onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // 每 500ms 刷新一次。用 500 而不是 1000：秒数跳变看起来更及时，
-    // 而重组代价很小（这行文字没有布局复杂度）。
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(startedAt) {
         if (startedAt <= 0L) return@LaunchedEffect
@@ -91,106 +64,192 @@ internal fun GenerationActivityBar(
         }
     }
     val elapsedMs = if (startedAt > 0L) (now - startedAt).coerceAtLeast(0L) else 0L
-    val charsPerSecond = if (chars > 0 && elapsedMs >= 500L) {
-        chars * 1000f / elapsedMs
-    } else {
-        0f
+    val charsPerSecond = if (chars > 0 && elapsedMs >= 500L) chars * 1000f / elapsedMs else 0f
+    val activity = remember(messages, chars > 0, activeTodo) {
+        activityCopyOf(messages, chars > 0, activeTodo)
     }
 
-    // 呼吸圆点：静止的圆点读起来像「已暂停」，动起来才是「在跑」。
-    val breathe = rememberInfiniteTransition(label = "activityBreathe")
-    val dotAlpha by breathe.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "dotAlpha",
-    )
+    var showStats by remember { mutableStateOf(false) }
+    LaunchedEffect(showStats) {
+        if (!showStats) return@LaunchedEffect
+        delay(4_000)
+        showStats = false
+    }
 
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    // 有清单时优先显示「正在做的那一项」——它比「生成中」有用得多。
-    val label = activeTodo?.content?.takeIf { it.isNotBlank() } ?: "生成中"
+    val whaleColor = when {
+        activity.waiting -> Color(0xFFE5A94F)
+        isSystemInDarkTheme() -> Color(0xFF7A98FB)
+        else -> Color(0xFF4D6BFE)
+    }
+    val clock = formatActivityElapsed(elapsedMs)
 
-    DockBarFrame(modifier = modifier) {
-        DockRow(
-            leading = {
-                DockGlyphSlot {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = dotAlpha)),
-                    )
-                }
-            },
-            content = {
-                DockSwitchingText(
-                    text = label,
+    DockBarFrame(
+        modifier = modifier,
+        onClick = onOpenDetail,
+        onLongClick = { showStats = true },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = DockMetrics.height)
+                .padding(start = 9.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            WhaleTailIndicator(
+                color = whaleColor,
+                speed = charsPerSecond,
+                waiting = activity.waiting,
+            )
+            Spacer(Modifier.width(6.dp))
+            if (showStats) {
+                Text(
+                    text = "运行统计",
                     style = DockText.title(),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.padding(end = 6.dp),
                 )
+                Text(
+                    text = "本轮 $clock · " + if (charsPerSecond >= 1f) {
+                        "${formatActivitySpeed(charsPerSecond)} 字/s"
+                    } else {
+                        "等待出字"
+                    },
+                    style = DockText.detail(),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Text(
+                    text = activity.title,
+                    style = DockText.title(if (activity.waiting) whaleColor else null),
+                    modifier = Modifier.padding(end = 6.dp),
+                    maxLines = 1,
+                )
+                DockSwitchingText(
+                    text = activity.detail,
+                    style = DockText.detail().copy(
+                        fontFamily = if (activity.detailIsCode) FontFamily.Monospace else FontFamily.Default,
+                    ),
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = clock,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    ),
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+        }
+    }
+}
+
+private data class ActivityCopy(
+    val title: String,
+    val detail: String,
+    val detailIsCode: Boolean = false,
+    val waiting: Boolean = false,
+)
+
+/** 从真实流式段推导状态：等待确认 > 运行工具 > 回复正文 > 思考。 */
+private fun activityCopyOf(
+    messages: List<MessageItem>,
+    hasText: Boolean,
+    activeTodo: TodoItem?,
+): ActivityCopy {
+    var activeTool: MessageSegment? = null
+    for (messageIndex in messages.indices.reversed()) {
+        val segments = messages[messageIndex].segments.orEmpty()
+        for (segmentIndex in segments.indices.reversed()) {
+            val segment = segments[segmentIndex]
+            if (segment.type == "tool" && segment.toolIsActive()) {
+                activeTool = segment
+                break
+            }
+        }
+        if (activeTool != null) break
+    }
+
+    activeTool?.let { segment ->
+        val view = segment.toolPresentation()
+        val awaiting = segment.get("status") == "awaiting"
+        return ActivityCopy(
+            title = if (awaiting) "等待确认" else view.verb,
+            detail = view.summary.ifBlank {
+                if (segment.get("status") == "streaming") "正在生成参数" else "正在执行"
             },
-            // 输出速度与时长并排；等宽字体避免数字变化时左右抖动。
-            accessory = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (chars > 0) {
-                        Text(
-                            text = if (charsPerSecond > 0f) {
-                                "${formatActivitySpeed(charsPerSecond)} 字/s"
-                            } else {
-                                "${formatActivityChars(chars)} 字"
-                            },
-                            style = DockText.detail(muted),
-                            fontFamily = FontFamily.Monospace,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(
-                        text = formatActivityElapsed(elapsedMs),
-                        style = DockText.detail(muted),
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
-            },
-            trailing = {
-                // 停止键只消费自己的点击；点其余区域进入运行轨迹。
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onStop),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(MaterialTheme.colorScheme.error),
-                    )
-                }
-            },
-            onClick = onOpenDetail,
+            detailIsCode = view.summaryIsCode,
+            waiting = awaiting,
         )
     }
-}
 
-/** 已用时长：<1 分钟显示秒，否则分:秒 */
-private fun formatActivityElapsed(ms: Long): String {
-    val totalSec = ms / 1000
-    return if (totalSec < 60) {
-        "${totalSec}s"
+    val todo = activeTodo?.content?.takeIf { it.isNotBlank() }
+    return if (hasText) {
+        ActivityCopy(title = "回复中", detail = todo ?: "正在输出答案")
     } else {
-        val m = totalSec / 60
-        val s = totalSec % 60
-        "$m:${s.toString().padStart(2, '0')}"
+        ActivityCopy(title = "思考中", detail = todo ?: "等它开口…")
     }
 }
 
-/** 字数：超过 1000 显示 1.2k，省得数字跳得太长 */
-private fun formatActivityChars(chars: Int): String =
-    if (chars < 1000) chars.toString() else "%.1fk".format(chars / 1000f)
+/** 小幅摆动的鲸尾：仅 Canvas 自己重绘，速度随出字速度变化。 */
+@Composable
+private fun WhaleTailIndicator(color: Color, speed: Float, waiting: Boolean) {
+    val duration = when {
+        waiting -> 2200
+        speed >= 35f -> 650
+        speed >= 8f -> 950
+        else -> 1500
+    }
+    val transition = rememberInfiniteTransition(label = "activityWhale")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(duration, easing = LinearEasing)),
+        label = "activityWhalePhase",
+    )
+    val sway = sin(phase * 2 * PI).toFloat()
+    Canvas(
+        Modifier
+            .size(25.dp, 20.dp)
+            .graphicsLayer { rotationZ = sway * 7f },
+    ) {
+        val w = size.width
+        val h = size.height
+        val cx = w / 2f
+        val topX = cx + sway * w * 0.055f
+        drawLine(
+            color = color,
+            start = Offset(cx, h * 0.9f),
+            end = Offset(topX, h * 0.47f),
+            strokeWidth = h * 0.12f,
+            cap = StrokeCap.Round,
+        )
+        val left = Path().apply {
+            moveTo(topX, h * 0.51f)
+            cubicTo(w * 0.40f, h * 0.45f, w * 0.24f, h * 0.12f, w * 0.08f, h * 0.16f)
+            cubicTo(w * 0.12f, h * 0.43f, w * 0.31f, h * 0.58f, topX, h * 0.51f)
+            close()
+        }
+        val right = Path().apply {
+            moveTo(topX, h * 0.51f)
+            cubicTo(w * 0.60f, h * 0.45f, w * 0.76f, h * 0.12f, w * 0.92f, h * 0.16f)
+            cubicTo(w * 0.88f, h * 0.43f, w * 0.69f, h * 0.58f, topX, h * 0.51f)
+            close()
+        }
+        drawPath(left, color)
+        drawPath(right, color)
+    }
+}
+
+/** 与 dshgo formatClock 一致：0:07 / 12:45 / 1:02:05。 */
+private fun formatActivityElapsed(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0L)
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = (total % 60).toString().padStart(2, '0')
+    return if (h > 0) "$h:${m.toString().padStart(2, '0')}:$s" else "$m:$s"
+}
 
 private fun formatActivitySpeed(charsPerSecond: Float): String =
-    if (charsPerSecond < 10f) "%.1f".format(charsPerSecond) else charsPerSecond.toInt().toString()
+    if (charsPerSecond < 9.95f) "%.1f".format(charsPerSecond) else charsPerSecond.toInt().toString()

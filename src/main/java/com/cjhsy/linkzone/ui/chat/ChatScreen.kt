@@ -634,6 +634,7 @@ fun ChatScreen(
                         GenerationActivityBar(
                             startedAt = state.generatingStartedAt,
                             chars = state.generatingChars,
+                            messages = state.messages,
                             activeTodo = state.todos.firstOrNull { it.isActive },
                             // 点活动条看「本轮轨迹」：接着用户在活动条上看到的
                             // 「跑了多久」，回答他真正想问的下一个问题——
@@ -645,7 +646,6 @@ fun ChatScreen(
                             // 弹的是半屏轨迹（trajectory_sheet.dart），
                             // 用户能一边看轨迹一边看着回复。
                             onOpenDetail = { showTrace = true },
-                            onStop = viewModel::stopGenerating,
                         )
                     }
                 } else null,
@@ -2301,26 +2301,15 @@ internal fun ChatInputBar(
              *
              * # 为什么外面要套 DockDeck
              *
-             * 上一版每根条自己画底色 + 圆角 + 描边，结果是几个互不相接
-             * 的「气泡」。dsh-go 的两根条在同一个 BackdropGroup 里共用
-             * 一份背景，间距处露出的还是同一层玻璃 —— 读起来是一块面板
-             * 分两行。这里用 DockDeck 承担那层共用底板，四条本身不画底。
+             * DockDeck 对齐 dshgo DockStack：每条是独立玻璃胶囊；多卡时
+             * 默认折叠，只露出后卡边缘，点按展开，避免长期占满输入区。
              *
              * # 为什么每条都套 DockSlot
              *
              * 直接 if 会让条「瞬间出现/消失」，上方聊天列表随之跳一下。
              * DockSlot 把出现/收回做成高度 + 透明度的同步动画。
              */
-            DockDeck(
-                visible = jobBar != null || todoBar != null || goalBar != null || activityBar != null,
-            ) {
-                Column {
-                    DockSlot(content = jobBar)
-                    DockSlot(content = todoBar)
-                    DockSlot(content = goalBar)
-                    DockSlot(content = activityBar)
-                }
-            }
+            DockDeck(cards = listOf(jobBar, todoBar, goalBar, activityBar))
 
             // ---------- 悬浮输入胶囊：相机 | 输入/语音 | 麦克风 | ⊕/发送 ----------
             val pillShape = RoundedCornerShape(28.dp)
@@ -3254,7 +3243,7 @@ internal fun TodoProgressBar(
     running: Boolean = false,
 ) {
     if (todos.isEmpty()) return
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
 
     val total = todos.size
     val done = todos.count { it.isDone }

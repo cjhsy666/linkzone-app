@@ -5,30 +5,41 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.matchParentSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -199,92 +210,113 @@ internal fun DockRow(
 }
 
 /**
- * 停靠区底板：四根条**共用**的一层底 + 一圈边。
- *
- * # 为什么必须有这个，而不是让每根条各画一层
- *
- * 上一版每根条自己画 `background + border + 全圆端盖`，再用 6dp 间距
- * 隔开。结果它们看起来是**两张独立的卡片**（用户原话：「为什么会有气泡」）
- * —— 因为间距处露出了页面背景，把一整块切成了两个各自闭合的形状。
- *
- * dsh-go 从不这么做：它的两根条在同一个 `BackdropGroup` 里，
- * `chat_dock.dart` 的注释是 “Both bars blur the same backdrop and never
- * overlap: one sample” —— **共用同一份背景**。间距处露出的还是同一层，
- * 所以读起来是一块面板分了两行。
- *
- * Compose 没有 `BackdropGroup`（也没有廉价的实时模糊），等效做法就是
- * 只画一个底板、条本身不画底。
- *
- * # 为什么用透明度而不是高度做进出
- *
- * 高度已经由各条自己的 `DockSlot`（expandVertically）驱动，底板只是
- * 被内容撑开。若再给底板套一层高度动画，它会二次计量目标高度 ——
- * 表现为「底板先弹到满高，里面的字才慢慢长出来」。
- *
- * 所以这里只淡底和边。内容没有了，高度自然归零，底板也就看不见了。
- *
- * @param visible 四根条里是否至少有一条要显示
+ * dshgo DockStack：多张状态卡默认叠起，最下面（最即时）的一张在前。
+ * 点折叠组展开；展开后最上方的圆键重新折起。只有一张时与普通胶囊无异。
  */
 @Composable
 internal fun DockDeck(
-    visible: Boolean,
+    cards: List<(@Composable () -> Unit)?>,
     modifier: Modifier = Modifier,
+) {
+    var folded by rememberSaveable { mutableStateOf(true) }
+    val shown = cards.count { it != null }
+    if (shown < 2) {
+        Column(modifier = modifier.fillMaxWidth().animateContentSize(tween(180))) {
+            cards.forEach { DockSlot(content = it) }
+        }
+        return
+    }
+
+    if (folded) {
+        val front = cards.indexOfLast { it != null }
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp)
+                .animateContentSize(tween(180)),
+        ) {
+            // 两层 6dp 的露出边缘：后面还有状态，不需要额外写一行“更多”。
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .height(20.dp)
+                    .clip(DockMetrics.shape)
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.42f)),
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 6.dp, end = 6.dp, top = 6.dp)
+                    .height(20.dp)
+                    .clip(DockMetrics.shape)
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.68f)),
+            )
+            Box(Modifier.padding(top = 12.dp)) {
+                DockSlot(content = cards[front])
+            }
+            // 与 dshgo 一致：折叠态先展开，不误触卡片自身的按钮。
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .clip(DockMetrics.shape)
+                    .clickable { folded = false },
+            )
+        }
+    } else {
+        Column(modifier = modifier.fillMaxWidth().animateContentSize(tween(180))) {
+            val first = cards.indexOfFirst { it != null }
+            cards.forEachIndexed { index, card ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { DockSlot(content = card) }
+                    if (index == first) {
+                        Spacer(Modifier.width(8.dp))
+                        DockBarFrame(
+                            onClick = { folded = true },
+                            modifier = Modifier
+                                .padding(bottom = 6.dp)
+                                .size(DockMetrics.height),
+                        ) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.KeyboardArrowUp,
+                                    contentDescription = "折叠状态卡",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 单张玻璃胶囊：与 dshgo GlassSurface 相同的填充、细边和全圆端盖。 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun DockBarFrame(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    /*
-     * 留住「曾经有过内容」这件事：退出动画期间底板还得在。
-     *
-     * 若直接 `if (!visible) return`，条在收缩的 140ms 里底已经没了 ——
-     * 会看到字浮在页面背景上往下缩，比不播动画更难看。
-     */
-    val holder = remember { booleanArrayOf(false) }
-    if (visible) holder[0] = true
-    if (!holder[0]) return
-
     val scheme = MaterialTheme.colorScheme
-    val plate by animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(160),
-        label = "dockPlate",
-    )
     Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(DockMetrics.shape)
-            /*
-             * 0.94 而不是 1.0：留一点背景透出来，让底板「贴」在页面上
-             * 而不是一块独立悬空的板。不能再低 —— 暗色下 surface 与
-             * background 本来只差十几级，降到 0.8 就又散进背景了。
-             */
-            .background(scheme.surface.copy(alpha = 0.94f * plate))
-            .border(
-                // 用 onSurface 而不是 outlineVariant：后者在这个主题里
-                // 与填充几乎同色（#243044 vs #151E31），起不到收边作用。
-                width = 0.8.dp,
-                color = scheme.onSurface.copy(alpha = 0.08f * plate),
-                shape = DockMetrics.shape,
-            ),
+            .then(
+                if (onClick != null) {
+                    Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                } else {
+                    Modifier
+                }
+            )
+            .background(scheme.surface.copy(alpha = 0.94f))
+            .border(0.8.dp, scheme.onSurface.copy(alpha = 0.08f), DockMetrics.shape),
     ) {
-        content()
-    }
-}
-
-/**
- * 一根条的外框 —— **不画任何视觉**。
- *
- * 名字里的「surface」是历史遗留：上一版这里自己画底色和描边，于是每根
- * 条成了一个独立气泡。现在视觉统一由 [DockDeck] 提供，这里只负责
- * 占满宽度、规范内边距。
- *
- * 保留这一层而不是让调用方直接写 `Column`：条内部的展开区（待办清单、
- * 任务详情）需要以「整根条」为单位留边，这些逻辑不该散到四个调用点。
- */
-@Composable
-internal fun DockBarFrame(
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
-) {
-    Box(modifier = modifier.fillMaxWidth()) {
         content()
     }
 }
@@ -380,12 +412,8 @@ internal fun DockSlot(
         enter = expandVertically(animationSpec = tween(180)) + fadeIn(animationSpec = tween(180)),
         exit = shrinkVertically(animationSpec = tween(140)) + fadeOut(animationSpec = tween(100)),
     ) {
-        // 退出期间 content 已是 null，但 shown 还指着旧内容。
-        //
-        // 不留 bottom gap：上一版每根条是独立卡片，用 6dp 间隔彼此分开；
-        // 现在四条共用 DockDeck 的一层底板，留间距会把同一块板切成几片，
-        // 又变回「气泡」。
-        shown()
+        // 退出期间仍画最后内容；6dp 与 dshgo DockMetrics.gap 一致。
+        Box(Modifier.padding(bottom = 6.dp)) { shown() }
     }
 }
 
