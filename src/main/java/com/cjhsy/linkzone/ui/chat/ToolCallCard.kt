@@ -1,0 +1,543 @@
+package com.cjhsy.linkzone.ui.chat
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Today
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.cjhsy.linkzone.data.model.MessageSegment
+
+/**
+ * 一次工具调用的**单行**行（学 dsh-go 的 ToolRow）。
+ *
+ * ```
+ * ▣ 运行 · flutter test test/auth        ◌
+ * ▣ 编辑 · lib/auth/login_controller.dart
+ * ```
+ *
+ * # 相对旧 ToolBlock 的改动
+ *
+ * | | 旧 | 新 |
+ * |---|---|---|
+ * | 标题 | `workspace_read_file` | `读取 · notes/todo.md` |
+ * | 图标 | 一个 Build 图标 | 按类别分色分图标 |
+ * | 高度 | 至少两行（名字 + 状态） | 单行 32dp |
+ * | 状态 | 常驻文字（"成功"） | 成功时静默，只在过程中出现 |
+ *
+ * # 为什么成功状态要静默
+ *
+ * 旧实现里成功的工具永远挂着一个"成功"，一行 20 条工具就有 20 个"成功"——
+ * 全是噪音。用户真正关心的是**异常**：失败、被拒、还在跑。dsh-go 的做法是
+ * 成功后什么都不显示，失败才出红叉；点开就能看结果。信息密度反而更高。
+ */
+@Composable
+internal fun ToolCallRow(
+    seg: MessageSegment,
+    onSurface: Color,
+    /** 分组内缩进用，独立显示时为 0 */
+    indent: androidx.compose.ui.unit.Dp = 0.dp,
+) {
+    val p = remember(seg.get("name"), seg.get("input")) { seg.toolPresentation() }
+    val status = seg.get("status")
+    val ok = seg.getBool("ok")
+    val streaming = status == "streaming"
+    val running = status == "running"
+    val awaiting = status == "awaiting"
+    val settled = !streaming && !running && !awaiting
+
+    // 展开状态：参数生成中与等确认时强制展开（那时内容就是全部价值），
+    // 终态默认收起，用户点开才看细节。
+    //
+    // 用 remember 无 key 而不是 remember(seg)：seg 每帧都是新对象（参数在长），
+    // 带 key 会把用户手动折叠的动作每帧重置回展开。
+    var expanded by remember { mutableStateOf(streaming || awaiting) }
+    LaunchedEffect(settled) { if (settled) expanded = false }
+
+    val muted = onSurface.copy(alpha = 0.62f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = indent)
+    ) {
+        // ---------- 单行：图标 + 动词 + 摘要 + 状态 ----------
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                // 参数生成中也允许点：用户可以主动折叠，不用等它跑完
+                .clickable { expanded = !expanded }
+                .padding(vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ToolGlyph(p.tone, if (awaiting) onSurface.copy(alpha = 0.9f) else muted)
+
+            Spacer(Modifier.width(8.dp))
+
+            Text(
+                text = p.verb,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = if (failedOrDenied(seg)) MaterialTheme.colorScheme.error else onSurface,
+                maxLines = 1,
+            )
+
+            if (p.summary.isNotBlank()) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "·",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = muted.copy(alpha = 0.5f),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = p.summary,
+                    style = if (p.summaryIsCode) {
+                        MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+                    } else {
+                        MaterialTheme.typography.labelSmall
+                    },
+                    color = if (failedOrDenied(seg)) {
+                        MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
+                    } else {
+                        muted
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            ToolStatusTrail(seg, muted)
+
+            if (settled) {
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
+                    contentDescription = if (expanded) "收起" else "展开",
+                    tint = muted.copy(alpha = 0.6f),
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+
+        // ---------- 详情：代码井，分区 + 限高 ----------
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(160)) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(120)) + fadeOut(tween(120)),
+        ) {
+            ToolDetailWell(seg, onSurface)
+        }
+    }
+}
+
+/**
+ * 详情区：输入 / 输出两栏，各自限高滚动。
+ *
+ * 旧实现把 `input` 与 `output` 直接铺成 Text，`workspace_write_file`
+ * 写 5KB 文件就把卡片撑到几屏高，把下面的正文全挤出屏幕。
+ * dsh-go 的做法是「代码井」：半透明底 + 边框 + 独立滚动，最高 280dp。
+ */
+@Composable
+private fun ToolDetailWell(seg: MessageSegment, onSurface: Color) {
+    val p = remember(seg.get("name"), seg.get("input")) { seg.toolPresentation() }
+    val input = seg.get("input")
+    val output = seg.get("output")
+    val status = seg.get("status")
+    val muted = onSurface.copy(alpha = 0.62f)
+    val codeColor = onSurface.copy(alpha = 0.88f)
+
+    if (input.isBlank() && output.isBlank()) {
+        Box(Modifier.padding(vertical = 6.dp)) {
+            Text(
+                text = when (status) {
+                    "streaming" -> "正在生成参数…"
+                    "running" -> "执行中…"
+                    else -> "无详情"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = muted,
+            )
+        }
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(onSurface.copy(alpha = 0.045f))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (input.isNotBlank()) {
+            DetailSection(
+                title = if (status == "streaming") "参数（生成中）" else "参数",
+                body = p.prettyInput,
+                labelColor = muted,
+                codeColor = codeColor,
+            )
+        }
+        if (output.isNotBlank()) {
+            DetailSection(
+                title = if (seg.get("name") == "workspace_shell") "输出" else "结果",
+                body = output,
+                labelColor = muted,
+                codeColor = if (failedOrDenied(seg)) MaterialTheme.colorScheme.error.copy(alpha = 0.85f) else codeColor,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailSection(
+    title: String,
+    body: String,
+    labelColor: Color,
+    codeColor: Color,
+) {
+    Column {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = labelColor.copy(alpha = 0.75f),
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = FontFamily.Monospace,
+                lineHeight = MaterialTheme.typography.bodySmall.fontSize * 1.45f,
+            ),
+            color = codeColor,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 240.dp)
+                .verticalScroll(rememberScrollState()),
+        )
+    }
+}
+
+/**
+ * 行尾状态。
+ *
+ * 只有**需要用户注意**的状态才出现：
+ *   - 参数生成中 / 执行中 → 呼吸小圆点
+ *   - 等你确认 → 主色（要你动手）
+ *   - 失败 / 被拒 / 中断 → 对应颜色
+ *   - 成功 → **什么都不显示**
+ */
+@Composable
+private fun ToolStatusTrail(seg: MessageSegment, muted: Color) {
+    val status = seg.get("status")
+    val ok = seg.getBool("ok")
+    when (status) {
+        // 未结束的三种状态
+        "streaming" -> Text(
+            "生成参数", style = MaterialTheme.typography.labelSmall, color = muted
+        )
+        "running" -> RunningDot()
+        "awaiting" -> Text(
+            "等你确认",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Medium,
+        )
+        // 终态的三种"不是失败"的异常结果
+        "denied" -> Text("已拒绝", style = MaterialTheme.typography.labelSmall, color = muted)
+        "interrupted" -> Text("已中断", style = MaterialTheme.typography.labelSmall, color = muted)
+        else -> {
+            // 成功：静默（见 ToolCallRow 的说明）。
+            // 失败：只有真的失败才出红色，不要因为 status 为空就误判。
+            if (!ok) {
+                Text(
+                    "失败",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+}
+
+/** 执行中的呼吸圆点：比静态文字更能传达"还在动"。 */
+@Composable
+private fun RunningDot() {
+    val alpha by rememberInfiniteTransition(label = "toolDot").animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(700, easing = LinearEasing), RepeatMode.Reverse),
+        label = "toolDotAlpha",
+    )
+    Box(
+        Modifier
+            .size(6.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = alpha))
+    )
+}
+
+/** 类别图标块：圆角方块 + 类别色（学 dsh-go 的 ToolGlyph）。 */
+@Composable
+private fun ToolGlyph(tone: ToolTone, tint: Color) {
+    Box(
+        modifier = Modifier
+            .size(18.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(toneColor(tone).copy(alpha = 0.14f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = toneIcon(tone),
+            contentDescription = null,
+            tint = toneColor(tone).copy(alpha = tint.alpha.coerceAtLeast(0.55f)),
+            modifier = Modifier.size(11.dp),
+        )
+    }
+}
+
+/**
+ * 类别配色。
+ *
+ * 不新造颜色：都从主题色派生，暗色/浅色主题自动跟随。
+ * 六类足够区分——再多就退化回"each tool a color"。
+ */
+@Composable
+private fun toneColor(tone: ToolTone): Color = when (tone) {
+    ToolTone.Terminal -> Color(0xFF10B981)  // 绿：命令
+    ToolTone.Read -> Color(0xFF3B82F6)      // 蓝：读取
+    ToolTone.Edit -> Color(0xFFF59E0B)      // 琥珀：编辑
+    ToolTone.Search -> Color(0xFF8B5CF6)    // 紫：搜索
+    ToolTone.Web -> Color(0xFF06B6D4)       // 青：联网
+    ToolTone.Agent -> Color(0xFFEC4899)     // 粉：委派
+    ToolTone.Plan -> Color(0xFF64748B)      // 灰蓝：规划
+    ToolTone.Media -> Color(0xFFF97316)     // 橙：媒体
+    ToolTone.Neutral -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+private fun toneIcon(tone: ToolTone): ImageVector = when (tone) {
+    ToolTone.Terminal -> Icons.Filled.Terminal
+    ToolTone.Read -> Icons.Filled.Description
+    ToolTone.Edit -> Icons.Filled.Edit
+    ToolTone.Search -> Icons.Filled.Search
+    ToolTone.Web -> Icons.Filled.Public
+    ToolTone.Agent -> Icons.Filled.SmartToy
+    ToolTone.Plan -> Icons.Filled.Today
+    ToolTone.Media -> Icons.Filled.Image
+    ToolTone.Neutral -> Icons.Filled.Build
+}
+
+private fun failedOrDenied(seg: MessageSegment): Boolean {
+    if (seg.toolIsActive()) return false
+    val status = seg.get("status")
+    if (status == "denied" || status == "interrupted") return false
+    return !seg.getBool("ok")
+}
+
+/**
+ * 连续多次工具调用的**折叠摘要**（学 dsh-go 的 ToolGroup）。
+ *
+ * dsh-go 的规则：连续 ≥3 次调用压成一行「执行 2 条命令 · 读了 3 个文件」，
+ * 展开后所有行挂在左边细线下。
+ *
+ * # 为什么阈值是 3
+ *
+ * 1~2 次时逐行显示信息量更大且不占地方；到 3 次才开始明显撑长消息，
+ * 而此时单行已经很难扫读，"改成一句摘要"的收益开始大于成本。
+ *
+ * # 正在跑的永远露在外面
+ *
+ * 折叠会把进度藏起来——用户看到摘要行不变，会以为卡住了。
+ * 所以未结束的调用一律展开在摘要下面，收起只作用于已完成的。
+ */
+@Composable
+internal fun ToolCallGroup(
+    segs: List<MessageSegment>,
+    onSurface: Color,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val muted = onSurface.copy(alpha = 0.62f)
+
+    val active = segs.filter { it.toolIsActive() }
+    val done = segs.filterNot { it.toolIsActive() }
+    val failedCount = done.count { failedOrDenied(it) }
+    val summary = remember(segs) { summarizeToolGroup(segs) }
+
+    Column(Modifier.fillMaxWidth()) {
+        // ---------- 摘要行 ----------
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = !expanded }
+                .padding(vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // 摘要图标：取第一段的类别，代表这一批主要在做什么
+            ToolGlyph(
+                remember(segs) { segs.first().toolPresentation().tone },
+                muted,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.labelMedium,
+                color = onSurface.copy(alpha = 0.85f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (failedCount > 0) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "$failedCount 失败",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
+                contentDescription = if (expanded) "收起" else "展开",
+                tint = muted.copy(alpha = 0.6f),
+                modifier = Modifier.size(15.dp)
+            )
+        }
+
+        // ---------- 未结束的：永远露出来 ----------
+        if (!expanded && active.isNotEmpty()) {
+            Column(Modifier.padding(start = 26.dp)) {
+                active.forEach { ToolCallRow(it, onSurface) }
+            }
+        }
+
+        // ---------- 全部：展开时挂在细线下 ----------
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(160)) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(120)) + fadeOut(tween(120)),
+        ) {
+            Row(Modifier.fillMaxWidth()) {
+                // 左侧细线：视觉上"这些都挂在这一个动作下面"
+                Box(
+                    Modifier
+                        .padding(start = 8.dp, top = 2.dp, bottom = 2.dp)
+                        .width(1.5.dp)
+                        .heightIn(min = 12.dp)
+                        .background(muted.copy(alpha = 0.25f))
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 10.dp)
+                ) {
+                    segs.forEach { ToolCallRow(it, onSurface) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 摘要文案：「执行 2 条命令 · 读了 3 个文件 · 搜索 1 次」。
+ *
+ * 学 dsh-go 的 `summarizeTools`：按类别计数，**文件类药物按路径去重**
+ * （同一个文件读了三次算一个），因为用户关心的是"碰了哪些文件"，
+ * 不是"摸了几次"。
+ */
+internal fun summarizeToolGroup(segs: List<MessageSegment>): String {
+    var commands = 0
+    var searches = 0
+    var web = 0
+    var agents = 0
+    var plans = 0
+    var others = 0
+    val edited = LinkedHashSet<String>()
+    val read = LinkedHashSet<String>()
+
+    for (seg in segs) {
+        val p = seg.toolPresentation()
+        val path = runCatching { p.args?.get("path")?.toString()?.trim('"') }.getOrNull()
+        // 失败/被拒/中断的文件操作不算"改过/读过"
+        val happened = seg.get("status") !in setOf("failed", "denied", "interrupted") && seg.getBool("ok")
+        when (p.tone) {
+            ToolTone.Terminal -> if (p.name != "job_list") commands++
+            ToolTone.Edit -> if (happened) edited.add(path ?: seg.get("call_id"))
+            ToolTone.Read -> if (happened) read.add(path ?: seg.get("call_id"))
+            ToolTone.Search -> searches++
+            ToolTone.Web -> web++
+            ToolTone.Agent -> agents++
+            ToolTone.Plan -> plans++
+            else -> others++
+        }
+    }
+
+    val parts = buildList {
+        if (commands > 0) add("执行 $commands 条命令")
+        if (edited.isNotEmpty()) add("改了 ${edited.size} 个文件")
+        if (read.isNotEmpty()) add("读了 ${read.size} 个文件")
+        if (searches > 0) add("搜索 $searches 次")
+        if (web > 0) add("联网 $web 次")
+        if (agents > 0) add("委派 $agents 次")
+        if (plans > 0) add("规划 $plans 次")
+        if (others > 0) add("调用 $others 次")
+    }
+    return if (parts.isEmpty()) "${segs.size} 次工具调用" else parts.joinToString(" · ")
+}

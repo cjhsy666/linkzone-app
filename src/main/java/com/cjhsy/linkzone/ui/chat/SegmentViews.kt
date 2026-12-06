@@ -84,8 +84,7 @@ fun SegmentContent(
     isSelf: Boolean,
     baseUrl: String,
     freeCopy: Boolean = false,
-    onMediaLongClick: (() -> Unit)? = null,
-    /** 点击文本/Markdown 非链接区域回调（编辑 / 退出自由复制） */
+    onMediaLongClick: (() -> Unit)? = null,    /** 点击文本/Markdown 非链接区域回调（编辑 / 退出自由复制） */
     onTextClick: (() -> Unit)? = null,
     /**
      * 正文是否占满父容器宽：AI 文档流为 true；用户消息传 false，
@@ -126,7 +125,29 @@ fun SegmentContent(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             // 找出「最后一个正文段」的下标：只有它需要 pacing 覆盖
             val lastTextIdx = segments.indexOfLast { it.type == "text" || it.type == "markdown" }
-            segments.forEachIndexed { index, seg ->
+            // 连续的 tool 段攒成一批：达到 3 个就折叠成一行摘要。
+            //
+            // 为什么在这里分组而不是在 ViewModel 里：只有渲染层知道「相邻」
+            // ——ViewModel 看到的是扁平 segments 列表，中间可能夹着 thinking
+            // 或正文，那些是天然的分隔符，不能跨过去合并。
+            var i = 0
+            while (i < segments.size) {
+                val seg = segments[i]
+                if (seg.type == "tool") {
+                    var j = i
+                    while (j < segments.size && segments[j].type == "tool") j++
+                    val run = segments.subList(i, j)
+                    if (run.size >= TOOL_GROUP_THRESHOLD) {
+                        ToolCallGroup(segs = run, onSurface = onSurface)
+                    } else {
+                        // 不足 3 个：逐行显示，信息量比摘要更大
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            run.forEach { ToolCallRow(it, onSurface) }
+                        }
+                    }
+                    i = j
+                    continue
+                }
                 SegmentView(
                     seg = seg,
                     isSelf = isSelf,
@@ -136,8 +157,9 @@ fun SegmentContent(
                     onMediaLongClick = longClick,
                     onTextClick = onTextClick,
                     fillWidth = fillWidth,
-                    textOverride = if (index == lastTextIdx) streamingTextOverride else null,
+                    textOverride = if (i == lastTextIdx) streamingTextOverride else null,
                 )
+                i++
             }
         }
     }
@@ -280,7 +302,7 @@ private fun SegmentView(
 
         "rps" -> RpsBlock(seg, onSurface)
 
-        "tool" -> ToolBlock(seg, onSurface)
+        "tool" -> ToolCallRow(seg, onSurface)
 
         // 联网搜索来源摘要（仅 AI 回复）：胶囊摘要 + 底部来源列表
         "sources" -> if (!isSelf) SourcesRow(seg)
@@ -440,125 +462,6 @@ private fun SegmentView(
  * 它的 `cancelled` 与这里的 `interrupted` 是同义（轮次结束前没拿到结果）。
  */
 @Composable
-private fun ToolBlock(seg: MessageSegment, onSurface: Color) {
-    val name = seg.get("name").ifBlank { "工具调用" }
-    val ok = seg.getBool("ok")
-    val status = seg.get("status")
-    // 参数生成中默认展开：这一阶段卡片的价值全在「能看见参数在变」，
-    // 收起来等于什么都没显示。终态则回到折叠，避免历史消息被撑得很长。
-    //
-    // 用 `remember` 无 key 而不是 `remember(seg)`：seg 每帧都是新对象
-    // （参数在长），带 key 会把用户手动折叠的动作每帧重置回展开。
-    // 首帧按当时的状态定初值，之后交给用户控制。
-    val streaming = status == "streaming"
-    val running = status == "running"
-    // awaiting 也算「未结束」：正在等你拍板，卡片不该收起——
-    // 收起了你就看不到到底要执行什么，还得再点开一次。
-    val awaiting = status == "awaiting"
-    val settled = !streaming && !running && !awaiting
-    var expanded by remember { mutableStateOf(streaming || awaiting) }
-    // 从流式进入终态时自动收起一次，否则刚跑完的长卡片会一直占着屏幕。
-    // 只跟随状态变化，不覆盖用户此后的手动操作。
-    LaunchedEffect(settled) { if (settled) expanded = false }
-    val muted = onSurface.copy(alpha = 0.6f)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(onSurface.copy(alpha = 0.06f))
-            .clickable { expanded = !expanded }
-            .padding(horizontal = 10.dp, vertical = 8.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                Icons.Filled.Build, contentDescription = null,
-                tint = muted, modifier = Modifier.size(14.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                name,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Medium,
-                color = onSurface,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            when {
-                streaming -> Text(
-                    "生成参数中",
-                    style = MaterialTheme.typography.labelSmall, color = muted
-                )
-                running -> Text(
-                    "执行中",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                // 等你确认：用主色而不是灰色——这是**需要你动手**的状态，
-                // 和「正在跑」一样重要，不能因为不用你操作就弱化。
-                status == "awaiting" -> Text(
-                    "等你确认",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                // 已拒绝：中性色。你做的决定不是错误，不该用红色报错色，
-                // 否则用户会以为工具坏了去排查环境。
-                status == "denied" -> Text(
-                    "已拒绝",
-                    style = MaterialTheme.typography.labelSmall, color = muted
-                )
-                status == "interrupted" -> Text(
-                    "已中断",
-                    style = MaterialTheme.typography.labelSmall, color = muted
-                )
-                else -> Text(
-                    if (ok) "成功" else "失败",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (ok) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.error
-                )
-            }
-            Spacer(Modifier.width(2.dp))
-            // 参数生成中不显示展开箭头：此时强制展开，箭头会让人以为可以点收起
-            if (settled) {
-                Icon(
-                    if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
-                    contentDescription = if (expanded) "收起" else "展开",
-                    tint = muted, modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-        if (expanded) {
-            val input = seg.get("input")
-            val output = seg.get("output")
-            if (input.isNotBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    if (streaming) "参数（生成中）" else "输入",
-                    style = MaterialTheme.typography.labelSmall, color = muted
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    input,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = onSurface.copy(alpha = 0.85f)
-                )
-            }
-            if (output.isNotBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Text("输出", style = MaterialTheme.typography.labelSmall, color = muted)
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    output,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = onSurface.copy(alpha = 0.85f)
-                )
-            }
-        }
-    }
-}
 
 // ============================================================================
 // 联网搜索来源
@@ -1285,3 +1188,11 @@ private fun formatTtft(ms: Long): String =
     // 「٠٫٥ 秒」这类数字，中文界面里显得突兀。小数点在中文下是「.」，
     // 这里固定 US 即可。
     else String.format(java.util.Locale.US, "%.1f 秒", ms / 1000.0)
+
+/**
+ * 连续工具调用折叠成摘要的阈值。
+ *
+ * 1~2 次时逐行显示信息量更大且不占地方；到 3 次开始明显撑长消息，
+ * 单行也难扫读，「改成一句摘要」的收益开始大于成本（与 dsh-go 一致）。
+ */
+internal const val TOOL_GROUP_THRESHOLD = 3
