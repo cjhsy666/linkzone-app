@@ -54,6 +54,7 @@ import com.cjhsy.linkzone.data.model.LlmLorebook
 import com.cjhsy.linkzone.data.model.LlmPrompt
 import com.cjhsy.linkzone.data.model.LlmQuickMessage
 import com.cjhsy.linkzone.data.model.LlmSkill
+import com.cjhsy.linkzone.data.ai.buildGoalPrompt
 import com.cjhsy.linkzone.data.ai.buildMemoryPrompt
 import com.cjhsy.linkzone.data.ai.buildMemoryTools
 import com.cjhsy.linkzone.data.ai.createLocalTools
@@ -394,6 +395,26 @@ class ChatViewModel(
             com.cjhsy.linkzone.core.storage.LlmPrefs(appContext, json),
             json,
         )
+    }
+
+    /**
+     * 清除当前会话的目标（用户手势，不是模型调用）。
+     *
+     * # 为什么需要这个入口
+     *
+     * 目标原本只能由模型改（`create_goal` / `update_goal`）。模型可能
+     * 忘了标 done、可能标错、也可能用户压根不想要这个目标了 ——
+     * 而界面上没有任何办法把它拿掉，它就一直压在输入框上方，
+     * 并且从下一轮起还会被拼进系统提示，持续影响生成。
+     *
+     * 清除后模型下一轮不再看到它。对话里那工具卡的记录保留：
+     * 历史事实不该被抹掉，只是不再约束后续行为。
+     */
+    fun clearGoal() {
+        val convId = _state.value.currentConvId
+        if (convId.isBlank()) return
+        goalStore.save(convId, null)
+        _state.value = _state.value.copy(goal = null)
     }
 
     /**
@@ -3791,6 +3812,14 @@ class ChatViewModel(
             val tools = buildLocalTools(convId, agent, model, searchOptions, memoryAgentId)
             // 记忆与工具索引拼进系统提示（顺序对齐 RikkaHub：记忆块在前、工具索引在后）
             val memoryPrompt = if (agent.enableMemory) buildMemoryPrompt(memories) else ""
+            /*
+             * 目标：跨轮意图，必须每轮都让模型看到。
+             *
+             * 之前这里只拼了 memory / chart / tool 三块 —— 目标三件套虽然
+             * 注入了工具，但模型不知道有目标存在，不会去调 get_goal，
+             * 「跨轮存活」完全落空，目标条退化成纯装饰。
+             */
+            val goalPrompt = buildGoalPrompt(goalStore.load(convId))
             val toolPrompt = tools.joinToString("\n") { it.systemPrompt(model, contextMessages) }.trim()
             // ```chart 围栏图表：模型无法凭训练数据得知该约定，需注入简短语法说明
             val chartPrompt = """
@@ -3800,7 +3829,7 @@ class ChatViewModel(
                 style: bar | line | scatter. For scatter use "points":[{"x":1,"y":2}] instead of "values". Multiple series compare side by side.
                 Do NOT use charts for ordinary prose; skip the fence when a chart adds nothing.
             """.trimIndent()
-            val extraPrompt = listOf(memoryPrompt.trim(), chartPrompt, toolPrompt)
+            val extraPrompt = listOf(goalPrompt.trim(), memoryPrompt.trim(), chartPrompt, toolPrompt)
                 .filter { it.isNotBlank() }
                 .joinToString("\n")
             val baseContext = (if (extraPrompt.isNotBlank()) mergeSystemPrompt(contextMessages, extraPrompt) else contextMessages)

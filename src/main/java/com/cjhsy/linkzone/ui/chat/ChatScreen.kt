@@ -566,14 +566,31 @@ fun ChatScreen(
                 // 留着等于同一件事两个入口，还白占输入框上方一整行。
 
                 /*
-                 * 目标条：跨轮目标，始终显示（含 done 态）。
+                 * 目标条：跨轮目标，只在**进行中**时显示。
                  *
-                 * 与待办条不同，目标不随「是否在生成」收起——它描述的是
-                 * 整段工作的意图，生成间隙里用户也需要看到自己在做什么。
-                 * done 态的会一直留着（绿色），下一条 create_goal 才替换它。
+                 * # 上一轮的 bug
+                 *
+                 * 上一版我把 GoalBar 内部的 done / abandoned 分支删掉了
+                 * （只保留 active 的样式），但调用点仍然是
+                 * `state.goal?.let { GoalBar(it) }`，没有过滤状态。
+                 *
+                 * 后果：一个已标 done 的目标会被画成**进行中**的样子
+                 * （primary 色旗标 + 正常字色），而且因为 GoalBar 里不再
+                 * 有「已完成」的右端文字，用户看到的是一条永远进行中、
+                 * 永远不动的目标 —— 比之前更糟。
+                 *
+                 * 这里补上过滤。完成/放弃后条直接收走；「目标完成了」
+                 * 这件事由对话里那次 update_goal 的工具卡记录，那是带
+                 * 上下文的凭据，不需要一根常驻的条再告示一遍。
+                 *
+                 * # 与待办条的区别
+                 *
+                 * 待办条还有未完成项时要留着（用户要知道还剩什么）。
+                 * 目标条不同：它是一句话意图，做完了就该消失，用户的下一步
+                 * 请求自然会让模型开新目标或不需要目标。
                  */
-                goalBar = state.goal?.let { g ->
-                    { GoalBar(goal = g) }
+                goalBar = state.goal?.takeIf { it.isActive }?.let { g ->
+                    { GoalBar(goal = g, onClear = { viewModel.clearGoal() }) }
                 },
 
                 /*
@@ -3279,21 +3296,34 @@ private fun TodoDockRow(
  *
  * 而它占的是输入框上方的永久位置，代价是每一屏都少一行对话。
  *
- * 所以这里只画 `active`。完成/放弃的状态回落成：工具卡在对话里留痕，
- * 条本身收走。下一条 `create_goal` 到来时条会重新长出来。
+ * 所以这里只画 `active`（过滤在调用方）。完成/放弃的状态回落成：
+ * 工具卡在对话里留痕，条本身收走。下一条 `create_goal` 到来时条会重新长出来。
  *
  * # 为什么没有进度
  *
  * 目标是一句话意图，不是可量化的清单。硬造一个百分比只会是假的。
  * 能给的只有「已进行 N 轮」—— 那是客观计数。
+ *
+ * # 为什么整条可点
+ *
+ * 目标条是本 App 里唯一「模型设了却没给用户任何操作权」的东西：模型
+ * `create_goal` 之后，用户既不能改也不能取消它，只能等模型自己标 done。
+ * 而模型可能忘了、可能标错、也可能用户压根不想要这个目标了。
+ *
+ * 点一下就清除，把控制权还给用户。不做成「编辑」是因为改目标文字等于
+ * 替模型重新下指令，那应该在对话框里说，而不是在一个小弹层里改。
+ *
+ * @param onClear 清除当前目标（用户手势触发，不是模型调用）
  */
 @Composable
 internal fun GoalBar(
     goal: com.cjhsy.linkzone.data.ai.SessionGoal,
     modifier: Modifier = Modifier,
+    onClear: (() -> Unit)? = null,
 ) {
     val accent = MaterialTheme.colorScheme.primary
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    var confirmOpen by remember { mutableStateOf(false) }
 
     DockBarFrame(modifier = modifier) {
         DockRow(
@@ -3316,8 +3346,10 @@ internal fun GoalBar(
                     )
                 }
             },
-            // 轮次是客观计数，用等宽数字，避免 9 轮 → 10 轮时行宽跳动
-            accessory = if (goal.rounds > 0) {
+            // 轮次是客观计数，用等宽数字，避免 9 轮 → 10 轮时行宽跳动。
+            // 可清除时让位给清除键：两个右端件会把这一行挤满，
+            // 而「能清掉它」比「已经跑了几轮」更有用。
+            accessory = if (goal.rounds > 0 && onClear == null) {
                 {
                     Text(
                         text = "${goal.rounds} 轮",
@@ -3326,6 +3358,47 @@ internal fun GoalBar(
                     )
                 }
             } else null,
+            trailing = if (onClear != null) {
+                {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { confirmOpen = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "清除目标",
+                            tint = muted,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+            } else null,
+        )
+    }
+
+    /*
+     * 二次确认而不直接清。
+     *
+     * 目标可能是十几轮工作的锚点，误触一下就把「我在为什么做事」抹掉，
+     * 模型下一轮就失去了方向。一个确认框的成本远低于这个损失。
+     */
+    if (confirmOpen) {
+        AlertDialog(
+            onDismissRequest = { confirmOpen = false },
+            title = { Text("清除目标？") },
+            text = { Text("清除后，模型下一轮开始就不再知道这段对话要达成什么。\n\n已完成的记录仍保留在对话里。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmOpen = false
+                    onClear?.invoke()
+                }) { Text("清除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmOpen = false }) { Text("取消") }
+            },
         )
     }
 }
