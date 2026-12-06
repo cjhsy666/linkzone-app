@@ -79,8 +79,13 @@ internal fun StreamEnter(
             // 高度还没长满时内容会溢出到下一行，必须裁掉；
             // 不裁的话「长高」看起来只是下面被推开了，文字仍然瞬间全出。
             .then(if (measured && t < 1f) Modifier.clipToBounds() else Modifier)
+            // 只在动画**进行中**固定高度。
+            //
+            // 动画结束后必须摘掉 height：工具行是可展开的（点开看参数/结果），
+            // 高度一旦被锁在首次测量的值上，展开的详情会永远被裁掉——
+            // 而且不报错，表现为「点了没反应」。
             .then(
-                if (measured) Modifier.height(with(density) { (fullHeight * t).toDp() })
+                if (measured && t < 1f) Modifier.height(with(density) { (fullHeight * t).toDp() })
                 else Modifier
             )
             .alpha(t),
