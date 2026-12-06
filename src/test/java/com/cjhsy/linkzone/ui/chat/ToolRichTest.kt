@@ -163,6 +163,9 @@ class ToolRichTest {
         // 196 是色立方第一层红（6x6x6 的 255,0,0）
         assertEquals(0xFF0000, parseAnsi("\u001b[38;5;196mx")[0].color)
     }
+
+    @Test
+    fun `非颜色序列被丢弃而不是显示成乱码`() {
         // \e[2K 清行、\e[1A 上移一行：静态文本里没有意义，应完全消失
         val spans = parseAnsi("\u001b[2Kbefore\u001b[1Aafter")
         val all = spans.joinToString("") { it.text }
