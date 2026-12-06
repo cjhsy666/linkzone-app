@@ -82,7 +82,7 @@ fun rememberMdHighlightsBuilder(dark: Boolean): Highlights.Builder =
     remember(dark) { Highlights.Builder().theme(if (dark) DARK_SYNTAX else LIGHT_SYNTAX) }
 
 /** highlights 结果转 AnnotatedString（与库内 MarkdownHighlightedCode 同一配方） */
-private fun buildHighlighted(code: String, language: String?, builder: Highlights.Builder): AnnotatedString {
+internal fun buildHighlighted(code: String, language: String?, builder: Highlights.Builder): AnnotatedString {
     val syntaxLanguage = language?.let { SyntaxLanguage.getByName(it) }
     val codeHighlights = builder
         .code(code)

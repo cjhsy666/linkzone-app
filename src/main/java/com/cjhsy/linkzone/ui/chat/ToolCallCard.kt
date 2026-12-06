@@ -60,6 +60,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cjhsy.linkzone.data.model.MessageSegment
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * 一次工具调用的**单行**行（学 dsh-go 的 ToolRow）。
@@ -197,12 +201,14 @@ internal fun ToolCallRow(
  */
 @Composable
 private fun ToolDetailWell(seg: MessageSegment, onSurface: Color) {
-    val p = remember(seg.get("name"), seg.get("input")) { seg.toolPresentation() }
+    val name = seg.get("name")
+    val p = remember(name, seg.get("input")) { seg.toolPresentation() }
     val input = seg.get("input")
     val output = seg.get("output")
     val status = seg.get("status")
     val muted = onSurface.copy(alpha = 0.62f)
     val codeColor = onSurface.copy(alpha = 0.88f)
+    val failed = failedOrDenied(seg)
 
     if (input.isBlank() && output.isBlank()) {
         Box(Modifier.padding(vertical = 6.dp)) {
@@ -227,23 +233,166 @@ private fun ToolDetailWell(seg: MessageSegment, onSurface: Color) {
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // ---------- 参数 ----------
+        //
+        // edit 工具的参数里就藏着 diff（old_text / new_text），
+        // 先把这份「最有价值的内容」画出来，再附原始参数。
+        // 顺序不能反：diff 是结论，JSON 是佐证。
         if (input.isNotBlank()) {
-            DetailSection(
-                title = if (status == "streaming") "参数（生成中）" else "参数",
-                body = p.prettyInput,
-                labelColor = muted,
-                codeColor = codeColor,
-            )
+            val diff = if (name == "workspace_edit_file") {
+                remember(name, input) { editToolDiff(p.args) }
+            } else null
+
+            if (diff != null && diff.isNotEmpty()) {
+                val (add, del) = remember(diff) { diffStats(diff) }
+                SectionLabelRow(
+                    title = "本次替换",
+                    trailing = {
+                        if (add > 0) Text(
+                            "+$add",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF16A34A),
+                        )
+                        if (del > 0) {
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "−$del",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFDC2626),
+                            )
+                        }
+                    },
+                )
+                DiffLinesView(diff, onSurface)
+            } else {
+                DetailSection(
+                    title = if (status == "streaming") "参数（生成中）" else "参数",
+                    body = p.prettyInput,
+                    labelColor = muted,
+                    codeColor = codeColor,
+                )
+            }
         }
+
+        // ---------- 结果 ----------
+        //
+        // 输出是 JSON（shell / grep / glob / write），按工具解析成结构；
+        // read_file 是裸文本，走代码视图（带行号与高亮）。
         if (output.isNotBlank()) {
-            DetailSection(
-                title = if (seg.get("name") == "workspace_shell") "输出" else "结果",
-                body = output,
-                labelColor = muted,
-                codeColor = if (failedOrDenied(seg)) MaterialTheme.colorScheme.error.copy(alpha = 0.85f) else codeColor,
-            )
+            when (name) {
+                "workspace_shell" -> {
+                    SectionLabelRow(title = "输出")
+                    ShellOutputView(output, onSurface)
+                }
+                "workspace_read_file" -> {
+                    val r = remember(output) { parseReadOutput(output) }
+                    val start = remember(input) { p.args?.get("offset")?.jsonPrimitive?.intOrNull ?: 1 }
+                    SectionLabelRow(title = "内容", note = r.note)
+                    CodeLinesView(
+                        text = r.text,
+                        language = languageForPath(p.args?.get("path")?.jsonPrimitive?.contentOrNull),
+                        onSurface = onSurface,
+                        startLine = start,
+                    )
+                }
+                "workspace_grep" -> {
+                    SectionLabelRow(title = "匹配")
+                    GrepResultView(output, onSurface)
+                }
+                "workspace_glob" -> {
+                    SectionLabelRow(title = "文件")
+                    GlobResultView(output, onSurface)
+                }
+                "workspace_write_file" -> {
+                    // 写入的内容在参数里（output 只有 size_bytes）。展开时
+                    // 把最长的、最可能出错的实参直接画成代码预览。
+                    val written = remember(input) { p.args?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty() }
+                    SectionLabelRow(title = "结果")
+                    Text(
+                        text = outputSummary(output),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (failed) MaterialTheme.colorScheme.error else muted,
+                    )
+                    if (written.isNotBlank()) {
+                        SectionLabelRow(title = "写入内容")
+                        CodeLinesView(
+                            text = written,
+                            language = languageForPath(p.args?.get("path")?.jsonPrimitive?.contentOrNull),
+                            onSurface = onSurface,
+                        )
+                    }
+                }
+                else -> {
+                    DetailSection(
+                        title = "结果",
+                        body = output,
+                        labelColor = muted,
+                        codeColor = if (failed) MaterialTheme.colorScheme.error.copy(alpha = 0.85f) else codeColor,
+                    )
+                }
+            }
         }
     }
+}
+
+/**
+ * 小标题行，可带右对齐的补充信息。
+ *
+ * `note` 用于 read_file 的截断提示：那行标记原本混在代码里（会被当成第一行），
+ * 挪到标题右侧既保住信息又不污染代码。
+ */
+@Composable
+private fun SectionLabelRow(
+    title: String,
+    note: String? = null,
+    trailing: (@Composable androidx.compose.foundation.layout.RowScope.() -> Unit)? = null,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+        )
+        if (note != null) {
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = note,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        trailing?.invoke(this)
+    }
+}
+
+/**
+ * `workspace_write_file` 的结果摘要。
+ *
+ * 输出是 `{"success":true,"path":"a.kt","size_bytes":812}`。用户关心的是
+ * 「写进了哪个文件、多大」，所以直接读 JSON 拼一句话；解析失败就原样返回，
+ * 至少不丢信息。
+ */
+private fun outputSummary(raw: String): String {
+    val obj = runCatching {
+        kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
+    }.getOrNull() ?: return raw
+    val ok = obj["success"]?.jsonPrimitive?.contentOrNull == "true"
+    val size = obj["size_bytes"]?.jsonPrimitive?.intOrNull
+    return when {
+        !ok -> raw
+        size != null -> "已写入 · ${formatBytes(size)}"
+        else -> "已写入"
+    }
+}
+
+private fun formatBytes(n: Int): String = when {
+    n < 1024 -> "$n B"
+    n < 1024 * 1024 -> String.format(java.util.Locale.US, "%.1f KB", n / 1024.0)
+    else -> String.format(java.util.Locale.US, "%.1f MB", n / 1048576.0)
 }
 
 @Composable
