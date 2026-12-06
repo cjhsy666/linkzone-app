@@ -135,111 +135,125 @@ class LocalExecutionEngine {
                     // 复用会把上一条失败流的索引带进新流。
                     val snapshot = messages
                     val handler = com.cjhsy.linkzone.ai.ui.StreamChunkHandler(null)
-                    try {
-                        // 空闲看门狗由 host 实现（见 ExecutionHost.streamWithIdleTimeout）：
-                        // llm_client 的 readTimeout 必须为 0（流式响应 token 间隔可能很长），
-                        // 于是 TCP 半开/上游卡死时 collect 会永远挂起，表现是
-                        // 「一直在生成、没有输出、也停不住」。收到任意 chunk 即视为存活，
-                        // 超时文案与 ErrorTranslator 已识别的 "stream idle timeout" 对齐。
-                        host.streamWithIdleTimeout(snapshot, spec.tools, spec.idleTimeoutMs) { chunk ->
-                            messages = handler.handle(messages, chunk)
-                            val now = host.now()
+                    // 先合并连续 delta 再交给 handler：一次 6000 字回复约 1500 个
+                    // delta，逐个 handle 就是 1500 次全文复制（O(n²)）。
+                    // 合并后同样长度的回复只产生约 `length / 24` 次复制。
+                    //
+                    // 声明在 try 之外：catch 分支要把缓冲里压着的尾巴吐出来，
+                    // 否则断线时最后几十个字会随异常一起消失。
+                    val coalescer = StreamChunkCoalescer()
+                    // 消费单个「已合并」chunk。抽成带标签的 lambda 而不是继续写在
+                    // 回调里，是因为原来用 `return@streamWithIdleTimeout` 提前返回；
+                    // 现在多了一层合并，提前返回必须落在这一层——否则一次
+                    // 「还没到节流点」会连带丢掉同批后续 chunk。
+                    val deliver: suspend (StreamChunk) -> Unit = deliver@{ chunk ->
+                        messages = handler.handle(messages, chunk)
+                        val now = host.now()
 
-                            // 首 token：必须在节流判断**之前**记录。
-                            // 节流会跳过大部分 chunk，放在后面会把 TTFT 记成
-                            // 「第一次节流放行」而不是「第一次出字」，系统性地偏大。
-                            if (firstTokenAt == 0L) {
-                                val a = messages.lastOrNull()
-                                    ?.takeIf { it.role == MessageRole.ASSISTANT }
-                                val hasContent = a != null && (
-                                    a.toText().isNotBlank() ||
-                                        a.parts.any {
-                                            it is UIMessagePart.Reasoning && it.reasoning.isNotBlank()
+                        val due = chunk is StreamChunk.Finish ||
+                            now - lastEmitAt >= streamThrottleMs(latestText.length)
+                        if (!due) return@deliver
+
+                        lastEmitAt = now
+                        val last = messages.lastOrNull()
+                        if (last == null || last.role != MessageRole.ASSISTANT) {
+                            return@deliver
+                        }
+
+                        val tail = last.toText()
+                        latestText = if (spec.continueFromText.isNotEmpty()) {
+                            spec.continueFromText + tail
+                        } else {
+                            tail
+                        }
+                        latestThinking = last.parts
+                            .filterIsInstance<UIMessagePart.Reasoning>()
+                            .joinToString("") { it.reasoning }
+
+                        // 联网搜索来源：按 url 去重累积
+                        last.annotations
+                            .filterIsInstance<UIMessageAnnotation.UrlCitation>()
+                            .forEach { c ->
+                                if (c.url.isNotBlank()) sourceMap.putIfAbsent(c.url, c.title)
+                            }
+
+                        // 工具参数流式可见：模型正在凑参数时就把卡片推出去。
+                        //
+                        // 位置在节流窗口**内**（上面 `due` 已放行），这正是想要的粒度：
+                        // 40ms 一帧足够让参数「长」得连续，又不会每个 token 都重建气泡。
+                        // 参数生成期常常长时间没有正文变化，若只在正文变化时上报，
+                        // 整段都会是空白 —— 那正是本功能要消除的体验。
+                        // 再用 lastToolSignature 去重，重复帧不产生额外重组。
+                        val streamingTools = last.getTools().filter { !it.isExecuted }
+                        if (streamingTools.isNotEmpty()) {
+                            val signature = streamingTools.joinToString("|") {
+                                "${it.toolCallId}:${it.toolName}:${it.input.length}"
+                            }
+                            if (signature != lastToolSignature) {
+                                lastToolSignature = signature
+                                sink(
+                                    ExecutionEvent.ToolsStreaming(
+                                        streamingTools.map { t ->
+                                            ToolPreview(
+                                                callId = t.toolCallId,
+                                                name = t.toolName,
+                                                input = t.input,
+                                                status = "streaming",
+                                            )
                                         }
                                     )
-                                if (hasContent) firstTokenAt = now
-                            }
-
-                            val due = chunk is StreamChunk.Finish ||
-                                now - lastEmitAt >= streamThrottleMs(latestText.length)
-                            if (!due) return@streamWithIdleTimeout
-
-                            lastEmitAt = now
-                            val last = messages.lastOrNull()
-                            if (last == null || last.role != MessageRole.ASSISTANT) {
-                                return@streamWithIdleTimeout
-                            }
-
-                            val tail = last.toText()
-                            latestText = if (spec.continueFromText.isNotEmpty()) {
-                                spec.continueFromText + tail
-                            } else {
-                                tail
-                            }
-                            latestThinking = last.parts
-                                .filterIsInstance<UIMessagePart.Reasoning>()
-                                .joinToString("") { it.reasoning }
-
-                            // 联网搜索来源：按 url 去重累积
-                            last.annotations
-                                .filterIsInstance<UIMessageAnnotation.UrlCitation>()
-                                .forEach { c ->
-                                    if (c.url.isNotBlank()) sourceMap.putIfAbsent(c.url, c.title)
-                                }
-
-                            // 工具参数流式可见：模型正在凑参数时就把卡片推出去。
-                            //
-                            // 位置在节流窗口**内**（上面 `due` 已放行），这正是想要的粒度：
-                            // 40ms 一帧足够让参数「长」得连续，又不会每个 token 都重建气泡。
-                            // 参数生成期常常长时间没有正文变化，若只在正文变化时上报，
-                            // 整段都会是空白 —— 那正是本功能要消除的体验。
-                            // 再用 lastToolSignature 去重，重复帧不产生额外重组。
-                            val streamingTools = last.getTools().filter { !it.isExecuted }
-                            if (streamingTools.isNotEmpty()) {
-                                val signature = streamingTools.joinToString("|") {
-                                    "${it.toolCallId}:${it.toolName}:${it.input.length}"
-                                }
-                                if (signature != lastToolSignature) {
-                                    lastToolSignature = signature
-                                    sink(
-                                        ExecutionEvent.ToolsStreaming(
-                                            streamingTools.map { t ->
-                                                ToolPreview(
-                                                    callId = t.toolCallId,
-                                                    name = t.toolName,
-                                                    input = t.input,
-                                                    status = "streaming",
-                                                )
-                                            }
-                                        )
-                                    )
-                                }
-                            }
-
-                            // 思考计时：首个思考片段开始，正文出现即结束
-                            if (latestThinking.isNotBlank() && thinkingStartedAt == 0L) {
-                                thinkingStartedAt = now
-                            }
-                            if (latestText.isNotBlank() && latestThinking.isNotBlank() &&
-                                thinkingEndedAt == 0L
-                            ) {
-                                thinkingEndedAt = now
-                            }
-
-                            // 无内容变化（usage / 元数据 / 空 delta）不打扰 UI
-                            if (latestText != lastEmittedText) {
-                                lastEmittedText = latestText
-                                sink(ExecutionEvent.TextUpdate(latestText))
-                            }
-                            if (latestThinking != lastEmittedThinking) {
-                                lastEmittedThinking = latestThinking
-                                sink(ExecutionEvent.ThinkingUpdate(latestThinking))
+                                )
                             }
                         }
+
+                        // 思考计时：首个思考片段开始，正文出现即结束
+                        if (latestThinking.isNotBlank() && thinkingStartedAt == 0L) {
+                            thinkingStartedAt = now
+                        }
+                        if (latestText.isNotBlank() && latestThinking.isNotBlank() &&
+                            thinkingEndedAt == 0L
+                        ) {
+                            thinkingEndedAt = now
+                        }
+
+                        // 无内容变化（usage / 元数据 / 空 delta）不打扰 UI
+                        if (latestText != lastEmittedText) {
+                            lastEmittedText = latestText
+                            sink(ExecutionEvent.TextUpdate(latestText))
+                        }
+                        if (latestThinking != lastEmittedThinking) {
+                            lastEmittedThinking = latestThinking
+                            sink(ExecutionEvent.ThinkingUpdate(latestThinking))
+                        }
+                    }
+
+                    try {
+                        host.streamWithIdleTimeout(snapshot, spec.tools, spec.idleTimeoutMs) { chunk ->
+                            // TTFT 在**原始 chunk 到达**时记，而不是等合并后看 handler 内容：
+                            // 合并器会把约 24 个字符攒成一次交付，放在后面判断会让
+                            // 首字延迟系统性偏大一个合并窗口。思考首字也算首 token。
+                            if (firstTokenAt == 0L) {
+                                val hasText = when (chunk) {
+                                    is StreamChunk.TextDelta -> chunk.text.isNotEmpty()
+                                    is StreamChunk.ReasoningDelta -> chunk.text.isNotEmpty()
+                                    else -> false
+                                }
+                                if (hasText) firstTokenAt = host.now()
+                            }
+                            coalescer.accept(chunk).forEach { deliver(it) }
+                        }
+                        // 流正常结束：尾巴上不足一窗的文字必须交付，
+                        // 否则「最后几个字」会随响应一起消失。
+                        coalescer.flush().forEach { deliver(it) }
                         break
+
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        // 缓冲里可能还压着几十个字没交付（合并窗口未满）。
+                        // 不在这里吐出来，它们会随异常一起丢掉——用户看到的是
+                        // 「明明已经出字了，断线后那一段却消失了」。
+                        runCatching { coalescer.flush().forEach { deliver(it) } }
                         // 先把这一轮已经收到的内容同步出来。
                         // 节流只在 throttleMs 到期那一帧才写 latestText，
                         // 所以「流吐了一半然后连接断」时 latestText 可能还是空——

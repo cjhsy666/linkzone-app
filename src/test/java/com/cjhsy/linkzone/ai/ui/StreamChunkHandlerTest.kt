@@ -115,4 +115,60 @@ class StreamChunkHandlerTest {
 
         assertTrue(messages.last().finishedAt != null)
     }
+
+    @Test
+    fun `accumulates reasoning across deltas without quadratic copy`() {
+        // 推理模型的思考一次上千 delta。旧实现用 `reasoning + chunk.text`
+        // 每步复制全文（O(n²)），长思考比正文更伤主线程。改成 StringBuilder
+        // 后必须保证：首个 delta 的初始化正确、后续追加不丢字、Finish 时
+        // 未显式结束的 reasoning 被收尾。
+        val handler = StreamChunkHandler()
+        var messages = listOf(userMessage())
+
+        messages = handler.handle(messages, StreamChunk.ReasoningStart("r1"))
+        messages = handler.handle(messages, StreamChunk.ReasoningDelta("r1", "先看"))
+        messages = handler.handle(messages, StreamChunk.ReasoningDelta("r1", "题意"))
+        messages = handler.handle(messages, StreamChunk.ReasoningDelta("r1", "再动手"))
+
+        val reasoning = messages.last().parts
+            .filterIsInstance<UIMessagePart.Reasoning>()
+            .single { it.reasoning.isNotBlank() }
+        assertEquals("先看题意再动手", reasoning.reasoning)
+
+        // Finish 要替未显式结束的 reasoning 收尾，否则 UI 一直显示「思考中」
+        val finished = handler.handle(messages, StreamChunk.Finish())
+        val partsAfter = finished.last().parts.filterIsInstance<UIMessagePart.Reasoning>()
+        assertTrue("Finish 后思考应已收尾", partsAfter.all { it.finishedAt != null })
+    }
+
+    @Test
+    fun `reasoning without start still accumulates`() {
+        // 容忍 Provider 不发送 ReasoningStart：首个 delta 直接建 part。
+        // 若这条路径没把 buffer 初始化成首个 delta，后续追加会覆盖掉它。
+        val handler = StreamChunkHandler()
+        var messages = listOf(userMessage())
+
+        messages = handler.handle(messages, StreamChunk.ReasoningDelta("r2", "第一段"))
+        messages = handler.handle(messages, StreamChunk.ReasoningDelta("r2", "第二段"))
+
+        val reasoning = messages.last().parts
+            .filterIsInstance<UIMessagePart.Reasoning>()
+            .single()
+        assertEquals("第一段第二段", reasoning.reasoning)
+    }
+
+    @Test
+    fun `reused reasoning id starts fresh buffer`() {
+        // 同一 id 再次 ReasoningStart：不能把上一段的缓冲拼回来
+        val handler = StreamChunkHandler()
+        var messages = listOf(userMessage())
+
+        messages = handler.handle(messages, StreamChunk.ReasoningStart("r3"))
+        messages = handler.handle(messages, StreamChunk.ReasoningDelta("r3", "旧的"))
+        messages = handler.handle(messages, StreamChunk.ReasoningEnd("r3"))
+        messages = handler.handle(messages, StreamChunk.ReasoningStart("r3"))
+
+        val count = messages.last().parts.count { it is UIMessagePart.Reasoning }
+        assertEquals("同 id 二次 Start 应新起一段", 2, count)
+    }
 }

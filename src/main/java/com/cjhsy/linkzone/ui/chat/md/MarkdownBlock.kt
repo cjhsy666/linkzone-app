@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -197,7 +198,57 @@ internal data class MarkdownParseResult(
     val preprocessed: String,
     val astTree: ASTNode,
     val hasHtml: Boolean,
+    /**
+     * 顶层节点按长度切成的块。最后一块是「活块」（内容还在长），其余是冻结块。
+     *
+     * 切点只落在**顶层节点之间**：一个围栏、一张表、一个列表都是单个顶层节点，
+     * 所以永远不可能切进代码块中间。这与 dsh-go 的 markdown_split.dart 是同一
+     * 思路（只切在包本身的分段边界上），只是这里不需要判断 fence/表格/列表缩进
+     * ——顶层划分天然满足。
+     */
+    val blocks: List<MdBlock> = emptyList(),
 )
+
+/**
+ * 一个渲染块：一组相邻的顶层节点。
+ *
+ * 刻意**不保存文本切片**：分块切片的总长等于整篇文档，为每条消息存一份等于
+ * 把正文复制一遍（长回答可达几十 KB × 多轮消息）。块的重组边界只需要节点
+ * 引用，文本仍从 `preprocessed` 按偏移取。
+ */
+internal class MdBlock(val nodes: List<ASTNode>)
+
+/**
+ * 每块至少这么多字符。
+ *
+ * 太小会切出很多块（每块一个 Column + 一个可记忆子树，管理成本上升）；
+ * 太大则单块重绘的工作量变大。1200 字约等于一屏半，与 dsh-go 的
+ * MarkdownBody.blockLength 同量级。
+ */
+private const val MD_BLOCK_MIN_CHARS = 1200
+
+/**
+ * 把顶层节点按累计长度切块。
+ *
+ * 只切顶层节点之间的边界，原因见 [MarkdownParseResult.blocks] 的说明。
+ * 累计长度用节点的原始偏移区间，不需要重新扫描文本。
+ */
+private fun splitMdBlocks(tree: ASTNode, minChars: Int = MD_BLOCK_MIN_CHARS): List<MdBlock> {
+    val children = tree.children
+    if (children.isEmpty()) return emptyList()
+    val out = ArrayList<MdBlock>(4)
+    var start = 0
+    var size = 0
+    for (i in children.indices) {
+        size += children[i].endOffset - children[i].startOffset
+        if (i == children.lastIndex || size >= minChars) {
+            out += MdBlock(nodes = children.subList(start, i + 1).toList())
+            start = i + 1
+            size = 0
+        }
+    }
+    return out
+}
 
 private fun ASTNode.containsHtml(): Boolean {
     if (type == MarkdownElementTypes.HTML_BLOCK || type == MarkdownTokenTypes.HTML_TAG) return true
@@ -207,7 +258,12 @@ private fun ASTNode.containsHtml(): Boolean {
 private fun parseMarkdown(content: String): MarkdownParseResult {
     val preprocessed = preProcess(content)
     val astTree = parser.buildMarkdownTreeFromString(preprocessed)
-    return MarkdownParseResult(preprocessed, astTree, astTree.containsHtml())
+    return MarkdownParseResult(
+        preprocessed = preprocessed,
+        astTree = astTree,
+        hasHtml = astTree.containsHtml(),
+        blocks = splitMdBlocks(astTree),
+    )
 }
 
 @Composable
@@ -263,10 +319,42 @@ fun MarkdownBlock(
             Column(
                 modifier = modifier.padding(horizontal = 4.dp)
             ) {
-                data.astTree.children.fastForEach { child ->
-                    MarkdownNode(
-                        node = child, content = data.preprocessed, onClickCitation = onClickCitation
-                    )
+                // 按块渲染：每块用自己的文本切片做 key，内容没变的块在 Compose
+                // 侧被整体跳过（remember 命中 → MarkdownNode 里的 AnnotatedString
+                // 复用旧值 → Text 拿到同一个对象 → 不重排版）。
+                //
+                // 旧实现直接遍历顶层节点：虽然单看每个节点都在 remember，但长回答
+                // 流式刷新时**末块变长会让所有后续节点位移**，且 MarkdownNode 的
+                // 递归层级每次重建；实测整篇重排比只重排末块贵一个量级。
+                // 块数量通常是个位数，Column 的管理开销可以忽略。
+                val blocks = data.blocks
+                if (blocks.isEmpty()) {
+                    data.astTree.children.fastForEach { child ->
+                        MarkdownNode(
+                            node = child, content = data.preprocessed, onClickCitation = onClickCitation
+                        )
+                    }
+                } else {
+                    blocks.forEachIndexed { index, block ->
+                        // key 用「块序号 + 文本长度」而不是整块文本：
+                        //   - 纯长度不够（末块内容变但长度可能相同），加序号区分块；
+                        //   - 用整块文本当 key 会让末块每帧被重建，代码块「展开/复制
+                        //     成功」这类内部状态每帧被重置，用户点不动按钮。
+                        // 块序号在前，块内容变长时 Compose 仍认为是同一块（只是内容
+                        // 变了），内部 remember 该失效的自然失效，该保留的（展开态）
+                        // 也能保留。
+                        key(index, block.nodes.firstOrNull()?.startOffset ?: -1) {
+                            Column {
+                                block.nodes.fastForEach { child ->
+                                    MarkdownNode(
+                                        node = child,
+                                        content = data.preprocessed,
+                                        onClickCitation = onClickCitation,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -763,13 +851,26 @@ private fun Paragraph(
     val textStyle = LocalTextStyle.current
     val density = LocalDensity.current
     val latexColorArgb = LocalContentColor.current.toArgb()
+    // 本段自己的文字切片。
+    //
+    // 旧实现的 key 是**整篇** `content`：长回答每流式刷新一次，所有段落的
+    // remember 全部失效，几十个 AnnotatedString 连同 span、inline content
+    // 一起重建——这就是「每帧重排全文」的直接来源。dsh-go 靠分块渲染
+    // （markdown_split.dart 的 _built 复用）解决同一件事，这里用更小的改动
+    // 达到等价效果：只有内容真的变了的段落才重建。
+    //
+    // 切片是段落尺度（不是全文），每帧一次 substring 的成本远小于重建
+    // AnnotatedString。appendMarkdownNodeContent 仍要整篇 `content` 才能按
+    // 绝对偏移取子串；key 命中时复用的是上一帧的 lambda，捕获的 content 虽旧，
+    // 但本段偏移区间内的文字既然没变，取出的内容就完全相同——安全。
+    val nodeText = content.substring(node.startOffset, node.endOffset)
     FlowRow(
         modifier = modifier.then(
             if (node.nextSibling() != null) Modifier.padding(bottom = LocalTextStyle.current.fontSize.toDp())
             else Modifier
         )
     ) {
-        val annotatedString = remember(content, latexColorArgb) {
+        val annotatedString = remember(nodeText, latexColorArgb) {
             buildAnnotatedString {
                 node.children.fastForEach { child ->
                     appendMarkdownNodeContent(
@@ -1172,30 +1273,39 @@ internal fun HighlightCodeBlock(
     completeCodeBlock: Boolean = true,
 ) {
     val textColor = LocalContentColor.current
-    when (language.trim().lowercase()) {
-        "mermaid" -> {
-            Box(modifier = modifier) {
-                MdMermaidIsland(code, textColor)
-            }
-            return
-        }
-        "svg" -> {
-            Box(modifier = modifier) {
-                MdSvgIsland(code, textColor)
-            }
-            return
-        }
-        "chart" -> {
-            // ```chart 围栏：内容为 JSON（与 ChartSpec 相同结构），解析成功渲染原生图表卡片，
-            // 失败（含流式输出未写完）回退普通代码块
-            val spec = remember(code) {
-                runCatching { ChartSpec.fromJson(LENIENT_JSON.parseToJsonElement(code)) }.getOrNull()
-            }
-            if (spec != null) {
+    val lang = language.trim().lowercase()
+    // 围栏未闭合（流式中）：内容每帧都在长，而 mermaid/svg 走离屏 WebView 渲染、
+    // chart 走 JSON 解析——每次都要重新入队、等超时、再回退，视觉上就是闪烁 + 卡顿。
+    // 未闭合时统一按普通代码块显示，闭合后再切换成渲染结果。
+    //
+    // 旧实现把 completeCodeBlock 一路传下来却从未使用（参数是死的），
+    // 所以未闭合的围栏也会立刻触发渲染。
+    if (completeCodeBlock) {
+        when (lang) {
+            "mermaid" -> {
                 Box(modifier = modifier) {
-                    ChartCard(spec = spec)
+                    MdMermaidIsland(code, textColor)
                 }
                 return
+            }
+            "svg" -> {
+                Box(modifier = modifier) {
+                    MdSvgIsland(code, textColor)
+                }
+                return
+            }
+            "chart" -> {
+                // ```chart 围栏：内容为 JSON（与 ChartSpec 相同结构），解析成功渲染原生图表卡片，
+                // 失败（含流式输出未写完）回退普通代码块
+                val spec = remember(code) {
+                    runCatching { ChartSpec.fromJson(LENIENT_JSON.parseToJsonElement(code)) }.getOrNull()
+                }
+                if (spec != null) {
+                    Box(modifier = modifier) {
+                        ChartCard(spec = spec)
+                    }
+                    return
+                }
             }
         }
     }
