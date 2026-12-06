@@ -2719,9 +2719,27 @@ class ChatViewModel(
     /**
      * 附件选中即预上传（DeepSeek/豆包式）：输入栏附件入列后立即调用，
      * 完成后回调结果；发送时 remoteUrl 非空直接引用，免二次上传。
+     *
+     * # 为什么整段包 runCatching
+     *
+     * `onDone` 是 UI 层回调，里面会更新附件列表状态、可能抛 NPE 或
+     * Compose 相关异常。这跑在 `viewModelScope.launch` 里——没有
+     * CoroutineExceptionHandler，异常会冒到主线程 uncaught handler
+     * 直接把进程打死（参见 SafeCoroutineScope）。
+     *
+     * 一个「附件预上传」失败绝不该让整个 App 闪退，所以这里兜住并把
+     * 失败结果照常交给回调；回调自身抛的异常也只记日志。
      */
     fun uploadPending(file: File, onDone: (Result<com.cjhsy.linkzone.data.model.UploadResponse>) -> Unit) {
-        viewModelScope.launch { onDone(chatRepository.uploadFile(file)) }
+        viewModelScope.launch {
+            val result = runCatching { chatRepository.uploadFile(file) }
+                .getOrElse { e ->
+                    android.util.Log.w("LZC-media", "pre-upload threw for ${file.name}", e)
+                    Result.failure(e)
+                }
+            runCatching { onDone(result) }
+                .onFailure { android.util.Log.e("LZC-media", "pre-upload callback threw", it) }
+        }
     }
 
     /**
@@ -2800,11 +2818,24 @@ class ChatViewModel(
             if (replySeg != null) _state.value = _state.value.copy(replyTo = null)
 
             viewModelScope.launch {
-                // 逐个上传附件，拿到服务端 URL 替换对应段
+                // 逐个处理附件：**先试上传，失败就降级为 file://**。
+                //
+                // # 为什么本地会话不再「上传失败就整条放弃」
+                //
+                // 旧实现在上传失败时 `break` 并置 error，于是：
+                //   - 连不上服务器 → 图片消息永远卡在 uploading 状态
+                //   - 整条消息不落库、不派发给 AI → **本地模型完全收不到图**
+                //
+                // 但本地会话根本不需要服务器：`encodeBase64` 支持 file://，
+                // 直接读本地文件压缩编码发给模型。上传只是「顺便让换设备后
+                // 也能看到图」的增强，失败不该影响能不能发。
+                //
+                // 降级后图片只在这台机器可见——这与本地会话「只存本机」的
+                // 定位是一致的，不是功能缺陷。
                 val uploadedSegs = mutableListOf<MessageSegment>()
                 if (replySeg != null) uploadedSegs.add(replySeg)
                 if (trimmed.isNotEmpty()) uploadedSegs.add(Segments.text(trimmed))
-                var allOk = true
+                var degraded = false
                 for (att in attachments) {
                     // 预上传已完成：直接引用服务端 URL，跳过重复上传
                     if (att.remoteUrl != null) {
@@ -2817,36 +2848,48 @@ class ChatViewModel(
                         ))
                         continue
                     }
-                    val result = chatRepository.uploadFile(att.file)
-                    if (result.isFailure) {
-                        allOk = false
-                        _state.value = _state.value.copy(
-                            error = result.exceptionOrNull()?.toUserMessage("图片上传失败") ?: "图片上传失败"
+                    val segType = att.type ?: guessSegType(att.file)
+                    val upload = chatRepository.uploadFile(att.file).getOrNull()
+                    if (upload != null) {
+                        registerLocalImage(upload.url, att.file.absolutePath)
+                        uploadedSegs.add(buildMediaSeg(
+                            segType, upload.url, upload.name, upload.size, 0L,
+                            localPath = att.file.absolutePath
+                        ))
+                    } else {
+                        // 降级：直接用本地 file://，模型侧由 encodeBase64 读文件
+                        degraded = true
+                        android.util.Log.w(
+                            "LZC-media",
+                            "upload failed, fallback to file:// conv=${s.currentConvId} file=${att.file.name}"
                         )
-                        break
+                        uploadedSegs.add(buildMediaSeg(
+                            segType, "file://" + att.file.absolutePath,
+                            att.file.name, att.file.length(), 0L,
+                            localPath = att.file.absolutePath
+                        ))
                     }
-                    val upload = result.getOrThrow()
-                    val segType = att.type ?: upload.segType.ifBlank { guessSegType(att.file) }
-                    registerLocalImage(upload.url, att.file.absolutePath)
-                    uploadedSegs.add(buildMediaSeg(segType, upload.url, upload.name, upload.size, 0L, localPath = att.file.absolutePath))
                 }
-                // 上传完成：替换消息段为服务端 URL 并落库，AI 上下文即可拿到 URL
+                // 无论上传成功与否都要落库 + 派发：降级也必须能发出去。
                 val finalSegs = activeBranchConstraints() + uploadedSegs
                 _state.value = _state.value.copy(
                     messages = _state.value.messages.map { m ->
                         if (m.id == clientId) m.copy(
                             segments = finalSegs,
                             uploading = false,
-                            uploadFailed = !allOk
+                            uploadFailed = false
                         ) else m
                     }
                 )
-                if (allOk) {
-                    val finalPreview = extractPreview(uploadedSegs)
-                    val msg = _state.value.messages.firstOrNull { it.id == clientId } ?: return@launch
-                    localStore.insertMessage(msg)
-                    localStore.touch(s.currentConvId, finalPreview, msg.timestamp)
-                    maybeDispatchLocal()
+                val finalPreview = extractPreview(uploadedSegs)
+                val msg = _state.value.messages.firstOrNull { it.id == clientId } ?: return@launch
+                localStore.insertMessage(msg)
+                localStore.touch(s.currentConvId, finalPreview, msg.timestamp)
+                maybeDispatchLocal()
+                // 降级是「能发但图不跨设备」，属于提醒而非错误：
+                // 用 Log 记录而不是弹 error，否则用户会以为消息没发出去。
+                if (degraded) {
+                    android.util.Log.i("LZC-media", "local conv saved with local-only media")
                 }
             }
             return
@@ -2983,24 +3026,35 @@ class ChatViewModel(
             }
 
             viewModelScope.launch {
-                val result = chatRepository.uploadFile(file)
-                if (result.isFailure) {
-                    _state.value = _state.value.copy(
-                        messages = _state.value.messages.map { m ->
-                            if (m.id == clientId) m.copy(uploading = false, uploadFailed = true) else m
-                        },
-                        error = result.exceptionOrNull()?.toUserMessage("上传失败") ?: "上传失败"
+                // 先试上传（让图片跨设备可见），失败则降级为 file://。
+                // 与 sendCombined 的本地分支同一策略：本地会话不该因为
+                // 服务器不可达就发不出图——模型侧 encodeBase64 能直接读本地文件。
+                val upload = chatRepository.uploadFile(file).getOrNull()
+                val segType: String
+                val mediaUrl: String
+                val mediaName: String
+                val mediaSize: Long
+                if (upload != null) {
+                    segType = forcedType ?: upload.segType.ifBlank { localType }
+                    mediaUrl = upload.url
+                    mediaName = upload.name
+                    mediaSize = upload.size
+                } else {
+                    android.util.Log.w(
+                        "LZC-media",
+                        "sendMedia upload failed, fallback to file:// conv=${s.currentConvId} file=${file.name}"
                     )
-                    return@launch
+                    segType = localType
+                    mediaUrl = "file://" + file.absolutePath
+                    mediaName = file.name
+                    mediaSize = file.length()
                 }
-                val upload = result.getOrThrow()
-                val segType = forcedType ?: upload.segType.ifBlank { localType }
-                val remoteSeg = buildMediaSeg(segType, upload.url, upload.name, upload.size, durationSec, localPath = file.absolutePath)
+                val remoteSeg = buildMediaSeg(segType, mediaUrl, mediaName, mediaSize, durationSec, localPath = file.absolutePath)
                 val remoteSegs = if (replySeg != null) listOf(replySeg, remoteSeg) else listOf(remoteSeg)
                 val finalSegs = activeBranchConstraints() + remoteSegs
                 _state.value = _state.value.copy(
                     messages = _state.value.messages.map { m ->
-                        if (m.id == clientId) m.copy(segments = finalSegs, uploading = false) else m
+                        if (m.id == clientId) m.copy(segments = finalSegs, uploading = false, uploadFailed = false) else m
                     }
                 )
                 val msg = _state.value.messages.firstOrNull { it.id == clientId } ?: return@launch
