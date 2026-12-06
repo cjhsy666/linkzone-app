@@ -1646,6 +1646,29 @@ private fun AskUserAnswerCard(
                 Text("提交回答", style = MaterialTheme.typography.labelLarge)
             }
         }
+
+        /*
+         * 短提示浮条：压在输入胶囊正上方。
+         *
+         * 位置：根 Box 内、Surface 外。
+         *  · 放 Surface 里会被 imePadding 顶到屏幕上方，键盘弹起时
+         *    反而盖住正文；
+         *  · 放 Box 外则 Modifier.align 无法解析——它是 BoxScope 的
+         *    扩展函数，必须在该 Box 的 content lambda 里才可见。
+         *    （这一步之前踩过：一度写进 ChatInputBar，编译器只报
+         *    「align 找不到」，看不出是位置错了。）
+         *
+         * 距底 64dp：输入胶囊约 44dp + 底部 padding 10dp ≈ 54dp，
+         * 留 10dp 呼吸。再高就会挡住最后一行消息。
+         */
+        BriefNoticeBar(
+            message = BriefNoticeCenter.message,
+            onDismiss = { BriefNoticeCenter.clear() },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 64.dp),
+        )
     }
 }
 
@@ -2476,25 +2499,6 @@ internal fun ChatInputBar(
     if (recordState != RecordUi.IDLE) {
         RecordingOverlay(state = recordState, elapsedMs = elapsedMs)
     }
-
-    /*
-     * 短提示浮条：压在输入胶囊正上方。
-     *
-     * 位置计算：胶囊本体约 44dp（图标 44 底座）+ 输入区底部 padding 10dp
-     * ≈ 54dp，取 64dp 留 10dp 呼吸。不用更大值——浮条越高越容易挡住
-     * 最后一行消息，而这条提示只需被余光看到。
-     *
-     * 放在根 Box 而不是 Surface 内：Surface 里有 imePadding，
-     * 键盘弹起时浮条会被顶到屏幕上方，反而盖住正文。
-     */
-    BriefNoticeBar(
-        message = BriefNoticeCenter.message,
-        onDismiss = { BriefNoticeCenter.clear() },
-        modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .navigationBarsPadding()
-            .padding(bottom = 64.dp),
-    )
 }
 
 /** 按扩展名判定是否图片文件（相册/文件多选时段类型可能缺失） */
