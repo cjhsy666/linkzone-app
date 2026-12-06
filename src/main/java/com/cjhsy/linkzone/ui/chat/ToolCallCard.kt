@@ -94,6 +94,8 @@ internal fun ToolCallRow(
     onSurface: Color,
     /** 分组内缩进用，独立显示时为 0 */
     indent: androidx.compose.ui.unit.Dp = 0.dp,
+    /** 本行在「连续工具调用」里的序号，用于入场动画错开；0 = 不参与动画 */
+    enterIndex: Int = -1,
 ) {
     val p = remember(seg.get("name"), seg.get("input")) { seg.toolPresentation() }
     val status = seg.get("status")
@@ -111,6 +113,35 @@ internal fun ToolCallRow(
     var expanded by remember { mutableStateOf(streaming || awaiting) }
     LaunchedEffect(settled) { if (settled) expanded = false }
 
+    // 入场动画只在该行**首次组装**时跑一次。
+    // 后续参数增长（每帧一个新 seg）不能让动画重播，否则整行会不断淡入。
+    // remember 无 key 正好拿到「这个组合槽位第一次出现」的语义。
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(enterIndex) { entered = true }
+
+    val body: @Composable () -> Unit = { ToolCallRowBody(p, seg, status, settled, expanded, onSurface, indent, ok, streaming, awaiting) { expanded = !expanded } }
+
+    if (enterIndex >= 0 && !entered) {
+        StreamEnter(index = enterIndex, content = body)
+    } else {
+        body()
+    }
+}
+
+@Composable
+private fun ToolCallRowBody(
+    p: ToolPresentation,
+    seg: MessageSegment,
+    status: String,
+    settled: Boolean,
+    expanded: Boolean,
+    onSurface: Color,
+    indent: androidx.compose.ui.unit.Dp,
+    ok: Boolean,
+    streaming: Boolean,
+    awaiting: Boolean,
+    onToggle: () -> Unit,
+) {
     val muted = onSurface.copy(alpha = 0.62f)
 
     Column(
@@ -124,7 +155,7 @@ internal fun ToolCallRow(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 // 参数生成中也允许点：用户可以主动折叠，不用等它跑完
-                .clickable { expanded = !expanded }
+                .clickable(onClick = onToggle)
                 .padding(vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -613,7 +644,7 @@ internal fun ToolCallGroup(
         // ---------- 未结束的：永远露出来 ----------
         if (!expanded && active.isNotEmpty()) {
             Column(Modifier.padding(start = 26.dp)) {
-                active.forEach { ToolCallRow(it, onSurface) }
+                active.forEachIndexed { idx, seg -> ToolCallRow(seg, onSurface, enterIndex = idx) }
             }
         }
 
@@ -637,6 +668,8 @@ internal fun ToolCallGroup(
                         .weight(1f)
                         .padding(start = 10.dp)
                 ) {
+                    // 展开的是历史调用，动画没有意义（用户主动点开的，不是「新长出来的」），
+                    // 所以不传 enterIndex —— 传了会在每次展开时重播一遍淡入。
                     segs.forEach { ToolCallRow(it, onSurface) }
                 }
             }
