@@ -163,10 +163,10 @@ internal fun TextUnit.toDp(): Dp = with(LocalDensity.current) {
 // 预处理 Markdown：代码原样保留，只规范化代码外的 LaTeX 定界符。
 private fun preProcess(content: String): String =
     MARKDOWN_PREPROCESS_REGEX.replace(content) { match ->
-        match.groups[1]?.let { formula ->
+        match.groups[1]?.value?.let { formula ->
             return@replace "$" + formula + "$"
         }
-        match.groups[2]?.let { formula ->
+        match.groups[2]?.value?.let { formula ->
             val normalized = formula.trim().replace(LATEX_BLOCK_LINE_BREAK_REGEX, " ")
             return@replace "$$" + normalized + "$$"
         }
