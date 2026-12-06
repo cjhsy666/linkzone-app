@@ -141,12 +141,28 @@ class ToolRichTest {
 
     @Test
     fun `亮色与真彩都能解析`() {
-        assertEquals(0xEF2929, parseAnsi("\u001b[91mx\u001b[0m")[0].color)
-        assertEquals(0x11 + 0x22 * 0x100 + 0x33 * 0x10000, parseAnsi("\u001b[38;2;17;34;51mx")[0].color)
+        // 逐个钉住 90-97：这段曾经用 code-91 做索引，导致 90 落到亮红、
+        // 91 落到灰色（整体偏移一位）。只测一个值很容易碰巧通过。
+        val bright = listOf(
+            0x555753, 0xEF2929, 0x8AE234, 0xFCE94F,
+            0x729FCF, 0xAD7FA8, 0x34E2E2, 0xEEEEEC,
+        )
+        bright.forEachIndexed { idx, expected ->
+            val code = 90 + idx
+            assertEquals("code $code", expected, parseAnsi("\u001b[${code}mx")[0].color)
+        }
+        // 真彩 38;2;r;g;b
+        assertEquals(0x112233, parseAnsi("\u001b[38;2;17;34;51mx")[0].color)
     }
 
     @Test
-    fun `非颜色序列被丢弃而不是显示成乱码`() {
+    fun `256 色解析成正确的 RGB`() {
+        // 232..255 是灰阶：8 + (n-232)*10 → 232 是 (8,8,8)
+        assertEquals(0x080808, parseAnsi("\u001b[38;5;232mx")[0].color)
+        assertEquals(0xEEEEEE, parseAnsi("\u001b[38;5;255mx")[0].color)
+        // 196 是色立方第一层红（6x6x6 的 255,0,0）
+        assertEquals(0xFF0000, parseAnsi("\u001b[38;5;196mx")[0].color)
+    }
         // \e[2K 清行、\e[1A 上移一行：静态文本里没有意义，应完全消失
         val spans = parseAnsi("\u001b[2Kbefore\u001b[1Aafter")
         val all = spans.joinToString("") { it.text }
