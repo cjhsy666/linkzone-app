@@ -202,34 +202,52 @@ internal fun DockRow(
 }
 
 /**
- * 条的外观：半透明底 + 一圈极细描边。
+ * 条的外观：一层实色 surface + 一圈低调的边线。
  *
- * # 为什么不用阴影
+ * # 为什么不用「淡色 + 描边」
  *
- * 输入胶囊已经有 16dp 阴影。四根条再各自投影，阴影会互相叠加，在
- * 输入区上方糊成一片灰。描边是「分层」而不是「浮起」，更安静。
+ * 上一版是 `surfaceVariant.copy(alpha = 0.40f)` 加
+ * `outlineVariant.copy(alpha = 0.35f)`。暗色下这两个色值分别是
+ * `#1E293B` 和 `#243044`，而页面背景是 `#0B1120`：
  *
- * @param accent 非 null 时用它的 10% 做底色（目标条用主色、任务条用三级色）
+ *   填充：0x1E293B 叠 40% 到 0x0B1120 → #131B2B，和背景只差 8~11 级
+ *   描边：#243044 叠 35% → 几乎与填充同色
+ *
+ * 两层同时失效，条就「散进背景」了 —— 只剩文字浮在页面上。
+ *
+ * dsh-go 敢用这么淡的填充，是因为它底下是 `GlassSurface`，有**真实的
+ * 背景模糊**；淡色也能读出一层玻璃。Compose 没有廉价的实时模糊
+ * （RenderEffect 在低端机是掉帧源），照抄透明度等于照抄一个
+ * 不存在的前提。所以这里换依据：**用 surface 本身的实色，让填充
+ * 与背景的色差承担分层，边线只负责收边。**
+ *
+ * # 为什么和下方的输入胶囊几乎同色
+ *
+ * 胶囊是 `surface` 全实色 + 16dp 投影，条是 `surface` 92% + 细边。
+ * 两者同属「底部浮起的一列」，材质应当一致；胶囊因为投影更重，
+ * 自然浮在上面。让它们用不同底色反而会让这一列看起来是两种东西。
  */
 @Composable
 internal fun DockSurface(
     modifier: Modifier = Modifier,
-    accent: Color? = null,
     content: @Composable () -> Unit,
 ) {
-    val bg = if (accent != null) {
-        accent.copy(alpha = 0.10f)
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f)
-    }
+    val scheme = MaterialTheme.colorScheme
     Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(DockMetrics.shape)
-            .background(bg)
+            /*
+             * 0.92 而不是 1.0：留一点背景透出来，让条「贴」在页面上而不是
+             * 独立的一块板。这个数值不能再低 —— 暗色下 surface 与 background
+             * 本来只有十几级差，降到 0.8 左右就又散进背景了。
+             */
+            .background(scheme.surface.copy(alpha = 0.92f))
             .border(
-                width = 0.6.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                // 用 onSurface 而不是 outlineVariant：后者在这个主题里
+                // 和填充几乎同色（见上方注释），起不到收边作用。
+                width = 0.8.dp,
+                color = scheme.onSurface.copy(alpha = 0.08f),
                 shape = DockMetrics.shape,
             ),
     ) {

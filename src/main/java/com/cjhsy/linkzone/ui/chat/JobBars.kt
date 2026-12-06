@@ -97,7 +97,7 @@ internal fun JobProgressBar(
     val first = running.first()
     val title = if (running.size == 1) "后台任务" else "${running.size} 个任务"
 
-    DockSurface(modifier = modifier, accent = MaterialTheme.colorScheme.tertiary) {
+    DockSurface(modifier = modifier) {
         Column {
             DockRow(
                 leading = {
