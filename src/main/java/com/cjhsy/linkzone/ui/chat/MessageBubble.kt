@@ -112,9 +112,26 @@ import java.util.Locale
 private val BARE_MEDIA_TYPES = setOf("image", "flash", "animation", "video", "voice", "music", "audio")
 
 /**
- * 文档流友好的段类型：AI 长回复以无气泡文档流直出；
- * 不在此集合的段（文件/名片/位置/投票/按钮卡等 IM 卡片）自动套气泡；
- * 音卡自带完整卡片容器（封面/波形/来源行），同样不套气泡。
+ * 文档流友好的段类型：AI 长回复以无气泡文档流直出。
+ *
+ * # 判据是「这一段自己有没有容器」，不是「它是不是 IM 卡片」
+ *
+ * 整条消息是否进气泡，取决于 [incomingDocument]：
+ * `contentSegs.all { it.type in DOCUMENT_FRIENDLY_TYPES }`。
+ * 所以只要有一个段不在集合里，**整条消息**（包括正文）都会回落进气泡。
+ *
+ * 上一版按「IM 卡片」来划，注释写的是「文件/名片/位置/投票/按钮卡
+ * 自动套气泡」。这条判据是错的：那些段自己已经有 `nestedBg` 容器
+ * （见 [com.cjhsy.linkzone.ui.chat.SegmentViews] 里的 NestedCard /
+ * LinkBlock / PresentFilesBlock），再套一层气泡就是**两层底叠在一起**。
+ *
+ * 用户实际看到的是：一条 AI 回复只要带了文件，整条（含正文）突然被
+ * 装进一个灰色气泡，和平时直出的回复完全不同。而同样是卡片的 `link`
+ * 却不会 —— 因为它恰好被加进了这个集合。这不是设计，是漏项。
+ *
+ * 现在的判据：**自己会画底的段一律留在文档流**。缺一个就整条变气泡，
+ * 这是集合式判断最容易踩的坑，所以下面把「自带容器」的段都显式列出
+ * 并注明理由。
  */
 private val DOCUMENT_FRIENDLY_TYPES = setOf(
     "text", "markdown", "image", "flash", "animation", "video", "voice", "link",
@@ -131,7 +148,20 @@ private val DOCUMENT_FRIENDLY_TYPES = setOf(
     "sources",
     // 本地智能体的工具调用卡：与正文同属回答内容，必须留在文档流里。
     // 一旦漏掉这里，带工具调用的回复会整体回落进气泡，和普通回复样式割裂
-    "tool"
+    "tool",
+    // ---- 自带容器底的卡片 ----
+    // 文件：FileBlock 用 NestedCard（12dp 圆角 + nestedBg 底色）
+    "file",
+    // 位置：LocationBlock 用 NestedCard
+    "location",
+    // 名片：ContactBlock 用 NestedCard
+    "contact",
+    // 表情：FaceChip 自画 8dp 圆角 + nestedBg 底色
+    "face", "sticker",
+    // 交付文件卡（present 工具派生）：PresentFilesBlock 自画底与圆角。
+    // 它必然与正文同条出现（模型先交付、再写总结），漏掉它等于
+    // 每次交付文件都让整条回复变气泡。
+    "present",
 )
 
 /**
