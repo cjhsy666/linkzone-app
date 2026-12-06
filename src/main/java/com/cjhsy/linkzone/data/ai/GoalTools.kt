@@ -260,6 +260,50 @@ fun buildGoalTools(
     return listOf(create, get, update)
 }
 
+/**
+ * 目标注入提示块：让模型在每一轮生成前就知道「这段对话要达成什么」。
+ *
+ * # 为什么必须有这个块
+ *
+ * 没有它，目标三件套（create/get/update_goal）就只是三个没人用的工具：
+ *
+ *   · 模型不会主动调 `get_goal` —— 它不知道有目标存在，没有理由去查
+ *   · 于是「跨轮存活」这个唯一的设计目的完全落空
+ *   · 目标条变成一条纯装饰：占着输入框上方一行，对生成零影响
+ *
+ * dsh-go 的 goal 由引擎侧注入（`dsh-goal` 的 round driver），不靠模型
+ * 自觉。这里用同等效果的最简形式：把它拼进系统提示，和记忆块并列。
+ *
+ * # 为什么只注入 active
+ *
+ * done / abandoned 的目标不该再约束任何东西。继续注入会让模型对着一件
+ * 已经结束的事「继续努力」，或者把用户的新请求往旧目标上套。
+ *
+ * # 为什么反复提醒「不要因为难就改小」
+ *
+ * 这是 goal 机制最容易被模型滥用的地方：任务变难时它倾向于把目标改写成
+ * 自己已经做到的部分，看起来「完成了」。工具描述里已经警告过一次，
+ * 这里是同一警告的第二次出现——因为它是这个机制失效的主要方式。
+ */
+fun buildGoalPrompt(goal: SessionGoal?): String {
+    if (goal == null || !goal.isActive || goal.text.isBlank()) return ""
+    return buildString {
+        appendLine()
+        append("**Goal**")
+        appendLine()
+        append("The user set a goal for this conversation: \"")
+        append(goal.text)
+        appendLine("\"")
+        append("Keep working toward it, and use it to decide what to do next when the request is ambiguous.")
+        append(" Call get_goal if you need the exact current text.")
+        appendLine()
+        append("When the goal is actually achieved, call update_goal with status=done — the user relies on that")
+        append(" to know the work is over. Do not rewrite the goal merely because it turned out to be hard:")
+        append(" narrowing the target to whatever you already did is losing, not finishing.")
+        appendLine()
+    }
+}
+
 /** 与 ChatViewModel 里的 errorJson 同形状：模型能从 `error` 字段认出失败。 */
 private fun errorJsonOf(message: String): String =
     buildJsonObject { put("error", message) }.toString()
