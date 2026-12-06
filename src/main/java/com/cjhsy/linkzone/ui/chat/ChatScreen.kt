@@ -600,7 +600,10 @@ fun ChatScreen(
                  *
                  * running 决定第二段文案是「正在：」还是「下一步：」。
                  */
-                todoBar = if (state.generating || state.todos.any { !it.isDone }) {
+                todoBar = if (
+                    state.todos.isNotEmpty() &&
+                    (state.generating || state.todos.any { !it.isDone })
+                ) {
                     { TodoProgressBar(todos = state.todos, running = state.generating) }
                 } else null,
                 activityBar = if (state.generating) {
@@ -609,6 +612,7 @@ fun ChatScreen(
                             startedAt = state.generatingStartedAt,
                             chars = state.generatingChars,
                             activeTodo = state.todos.firstOrNull { it.isActive },
+                            onOpenDetail = { showSessionDetail = true },
                             onStop = viewModel::stopGenerating,
                         )
                     }
@@ -3195,18 +3199,27 @@ internal fun TodoProgressBar(
             ) {
                 val maxListHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.3f).dp
                     .coerceAtMost(196.dp)
-                Column(
+                val listState = rememberLazyListState()
+                val currentIndex = todos.indexOfFirst { it.isActive }
+                    .takeIf { it >= 0 }
+                    ?: todos.indexOfFirst { !it.isDone }
+                // 展开即定位当前项；长清单只组合可见行，不再一次性铺满。
+                LaunchedEffect(expanded, currentIndex) {
+                    if (expanded && currentIndex > 0) listState.scrollToItem(currentIndex)
+                }
+                LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .heightIn(max = maxListHeight)
-                        .verticalScroll(rememberScrollState())
                         .padding(
                             start = DockMetrics.edge,
                             end = DockMetrics.edge,
                             bottom = DockMetrics.edge,
                         ),
                 ) {
-                    todos.forEach { item ->
-                        TodoDockRow(item = item, isCurrent = item === active)
+                    items(count = todos.size) { index ->
+                        val item = todos[index]
+                        TodoDockRow(item = item)
                     }
                 }
             }
@@ -3223,7 +3236,6 @@ internal fun TodoProgressBar(
 @Composable
 private fun TodoDockRow(
     item: com.cjhsy.linkzone.data.ai.TodoItem,
-    isCurrent: Boolean,
 ) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val (icon, color) = when {

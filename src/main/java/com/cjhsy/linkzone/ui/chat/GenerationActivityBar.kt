@@ -66,8 +66,9 @@ import kotlinx.coroutines.delay
  * 首字位置和别的条对齐，而不是被一个 7dp 的点带偏。
  *
  * @param startedAt 本轮开始时间（毫秒）；用于每秒刷新已用时长
- * @param chars 已产出的正文字数（0 表示还没开始吐字，处于思考/工具阶段）
+ * @param chars 已产出的正文字数（用于估算实时输出速度）
  * @param activeTodo 当前进行中的待办项（有清单时显示它，比「生成中」具体）
+ * @param onOpenDetail 点内容区查看本轮运行轨迹
  * @param onStop 点右侧方块停止
  */
 @Composable
@@ -75,6 +76,7 @@ internal fun GenerationActivityBar(
     startedAt: Long,
     chars: Int,
     activeTodo: TodoItem?,
+    onOpenDetail: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -89,6 +91,11 @@ internal fun GenerationActivityBar(
         }
     }
     val elapsedMs = if (startedAt > 0L) (now - startedAt).coerceAtLeast(0L) else 0L
+    val charsPerSecond = if (chars > 0 && elapsedMs >= 500L) {
+        chars * 1000f / elapsedMs
+    } else {
+        0f
+    }
 
     // 呼吸圆点：静止的圆点读起来像「已暂停」，动起来才是「在跑」。
     val breathe = rememberInfiniteTransition(label = "activityBreathe")
@@ -125,13 +132,16 @@ internal fun GenerationActivityBar(
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
-            // 字数与时长并排放在右端：两个都是「在动」的数字，
-            // 等宽字体让它们跳动时不抖宽度。
+            // 输出速度与时长并排；等宽字体避免数字变化时左右抖动。
             accessory = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (chars > 0) {
                         Text(
-                            text = formatActivityChars(chars),
+                            text = if (charsPerSecond > 0f) {
+                                "${formatActivitySpeed(charsPerSecond)} 字/s"
+                            } else {
+                                "${formatActivityChars(chars)} 字"
+                            },
                             style = DockText.detail(muted),
                             fontFamily = FontFamily.Monospace,
                         )
@@ -145,7 +155,7 @@ internal fun GenerationActivityBar(
                 }
             },
             trailing = {
-                // 停止键：与输入栏右侧停止按钮同义，但这里更近、更不容易点错
+                // 停止键只消费自己的点击；点其余区域进入运行轨迹。
                 Box(
                     modifier = Modifier
                         .size(26.dp)
@@ -161,6 +171,7 @@ internal fun GenerationActivityBar(
                     )
                 }
             },
+            onClick = onOpenDetail,
         )
     }
 }
@@ -180,3 +191,6 @@ private fun formatActivityElapsed(ms: Long): String {
 /** 字数：超过 1000 显示 1.2k，省得数字跳得太长 */
 private fun formatActivityChars(chars: Int): String =
     if (chars < 1000) chars.toString() else "%.1fk".format(chars / 1000f)
+
+private fun formatActivitySpeed(charsPerSecond: Float): String =
+    if (charsPerSecond < 10f) "%.1f".format(charsPerSecond) else charsPerSecond.toInt().toString()

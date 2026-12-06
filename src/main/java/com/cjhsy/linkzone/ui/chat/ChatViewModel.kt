@@ -1596,6 +1596,7 @@ class ChatViewModel(
             timestamp = now * 1000,
         )
         appendMessage(msg)
+        clearCompletedTodosForNewTurn(convId)
         _state.value = _state.value.copy(error = null, generating = true)
         viewModelScope.launch { localStore.insertMessage(msg); localStore.touch(convId, text.take(40), now * 1000) }
 
@@ -3642,6 +3643,16 @@ class ChatViewModel(
         )
     }
 
+    /** 对齐 dshgo：上一轮已完成的清单不随新一轮继续展示。 */
+    private fun clearCompletedTodosForNewTurn(convId: String) {
+        val previous = todoStore.load(convId)
+        if (previous.isEmpty() || previous.any { !it.isDone }) return
+        todoStore.clear(convId)
+        if (_state.value.currentConvId == convId) {
+            _state.value = _state.value.copy(todos = emptyList())
+        }
+    }
+
     /**
      * 本地智能体回复生成：
      * 组装 system + 上下文 → ProviderManager 流式请求 → 80ms 节流刷新气泡 →
@@ -3684,6 +3695,7 @@ class ChatViewModel(
             return
         })
 
+        clearCompletedTodosForNewTurn(convId)
         val startedAt = System.currentTimeMillis()
         if (isCurrent()) {
             _state.value = _state.value.copy(
