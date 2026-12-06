@@ -1,18 +1,15 @@
 package com.cjhsy.linkzone.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,14 +17,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Description
@@ -41,6 +35,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Today
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -54,6 +49,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
@@ -100,11 +98,7 @@ internal fun ToolCallRow(
 ) {
     val p = remember(seg.get("name"), seg.get("input")) { seg.toolPresentation() }
     val status = seg.get("status")
-    val ok = seg.getBool("ok")
-    val streaming = status == "streaming"
-    val running = status == "running"
     val awaiting = status == "awaiting"
-    val settled = !streaming && !running && !awaiting
 
     /*
      * 展开态：用户的选择优先，否则默认收起（对齐 dsh-go）。
@@ -139,7 +133,7 @@ internal fun ToolCallRow(
 
     val body: @Composable () -> Unit = {
         ToolCallRowBody(
-            p, seg, status, settled, expanded, onSurface, indent, ok, streaming, awaiting,
+            p, seg, status, expanded, onSurface, indent, awaiting,
         ) { userExpanded = !expanded }
     }
 
@@ -160,12 +154,9 @@ private fun ToolCallRowBody(
     p: ToolPresentation,
     seg: MessageSegment,
     status: String,
-    settled: Boolean,
     expanded: Boolean,
     onSurface: Color,
     indent: androidx.compose.ui.unit.Dp,
-    ok: Boolean,
-    streaming: Boolean,
     awaiting: Boolean,
     onToggle: () -> Unit,
 ) {
@@ -226,17 +217,16 @@ private fun ToolCallRowBody(
 
             Spacer(Modifier.weight(1f))
 
-            ToolStatusTrail(seg, muted)
+            ToolStatusTrail(seg, muted, p.diffCounts)
 
-            if (settled) {
-                Spacer(Modifier.width(2.dp))
-                Icon(
-                    if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
-                    contentDescription = if (expanded) "收起" else "展开",
-                    tint = muted.copy(alpha = 0.6f),
-                    modifier = Modifier.size(15.dp)
-                )
-            }
+            // 详情在任何阶段都可打开；固定入口避免状态切换时行尾来回跳动。
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
+                contentDescription = if (expanded) "收起" else "展开",
+                tint = muted.copy(alpha = 0.6f),
+                modifier = Modifier.size(15.dp)
+            )
         }
 
         // ---------- 详情：代码井，分区 + 限高 ----------
@@ -245,7 +235,7 @@ private fun ToolCallRowBody(
             enter = expandVertically(tween(160)) + fadeIn(tween(160)),
             exit = shrinkVertically(tween(120)) + fadeOut(tween(120)),
         ) {
-            ToolDetailWell(seg, onSurface)
+            ToolDetailWell(seg, onSurface, p)
         }
     }
 }
@@ -257,10 +247,15 @@ private fun ToolCallRowBody(
  * 写 5KB 文件就把卡片撑到几屏高，把下面的正文全挤出屏幕。
  * dsh-go 的做法是「代码井」：半透明底 + 边框 + 独立滚动，最高 280dp。
  */
+private val FILE_DETAIL_TOOLS = setOf(
+    "workspace_read_file",
+    "workspace_write_file",
+    "workspace_edit_file",
+)
+
 @Composable
-private fun ToolDetailWell(seg: MessageSegment, onSurface: Color) {
+private fun ToolDetailWell(seg: MessageSegment, onSurface: Color, p: ToolPresentation) {
     val name = seg.get("name")
-    val p = remember(name, seg.get("input")) { seg.toolPresentation() }
     val input = seg.get("input")
     val output = seg.get("output")
     val status = seg.get("status")
@@ -286,9 +281,11 @@ private fun ToolDetailWell(seg: MessageSegment, onSurface: Color) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(top = 2.dp, bottom = 6.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(onSurface.copy(alpha = 0.045f))
-            .padding(10.dp),
+            .background(onSurface.copy(alpha = 0.035f))
+            .border(0.5.dp, onSurface.copy(alpha = 0.09f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         // ---------- 参数 ----------
@@ -297,36 +294,58 @@ private fun ToolDetailWell(seg: MessageSegment, onSurface: Color) {
         // 先把这份「最有价值的内容」画出来，再附原始参数。
         // 顺序不能反：diff 是结论，JSON 是佐证。
         if (input.isNotBlank()) {
-            val diff = if (name == "workspace_edit_file") {
-                remember(name, input) { editToolDiff(p.args) }
-            } else null
+            val command = if (name == "workspace_shell") {
+                p.args?.get("command")?.jsonPrimitive?.contentOrNull
+            } else {
+                null
+            }
+            val filePath = if (name in FILE_DETAIL_TOOLS) {
+                p.args?.get("path")?.jsonPrimitive?.contentOrNull
+            } else {
+                null
+            }
 
-            if (diff != null && diff.isNotEmpty()) {
-                val (add, del) = remember(diff) { diffStats(diff) }
+            when {
+                !command.isNullOrBlank() -> DetailSection(
+                    title = "命令",
+                    body = command,
+                    onSurface = onSurface,
+                    codeColor = codeColor,
+                )
+
+                !filePath.isNullOrBlank() -> {
+                    val offset = p.args?.get("offset")?.jsonPrimitive?.intOrNull
+                    val limit = p.args?.get("limit")?.jsonPrimitive?.intOrNull
+                    val window = if (name == "workspace_read_file") {
+                        listOfNotNull(
+                            offset?.let { "第 $it 行起" },
+                            limit?.let { "最多 $it 行" },
+                        ).joinToString(" · ").ifBlank { null }
+                    } else {
+                        null
+                    }
+                    SectionLabelRow(title = "文件", note = window)
+                    Text(
+                        text = filePath,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = codeColor,
+                    )
+                }
+            }
+
+            val diff = p.diff
+            if (!diff.isNullOrEmpty()) {
+                val (add, del) = p.diffCounts ?: (0 to 0)
                 SectionLabelRow(
                     title = "本次替换",
-                    trailing = {
-                        if (add > 0) Text(
-                            "+$add",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF16A34A),
-                        )
-                        if (del > 0) {
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                "−$del",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFDC2626),
-                            )
-                        }
-                    },
+                    trailing = { DiffCounts(add, del) },
                 )
                 DiffLinesView(diff, onSurface)
-            } else {
+            } else if (command == null && filePath == null) {
                 DetailSection(
                     title = if (status == "streaming") "参数（生成中）" else "参数",
                     body = p.prettyInput,
-                    labelColor = muted,
+                    onSurface = onSurface,
                     codeColor = codeColor,
                 )
             }
@@ -361,16 +380,18 @@ private fun ToolDetailWell(seg: MessageSegment, onSurface: Color) {
                     SectionLabelRow(title = "文件")
                     GlobResultView(output, onSurface)
                 }
-                "workspace_write_file" -> {
-                    // 写入的内容在参数里（output 只有 size_bytes）。展开时
-                    // 把最长的、最可能出错的实参直接画成代码预览。
-                    val written = remember(input) { p.args?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty() }
+                "workspace_write_file", "workspace_edit_file" -> {
                     SectionLabelRow(title = "结果")
                     Text(
                         text = outputSummary(output),
                         style = MaterialTheme.typography.labelSmall,
                         color = if (failed) MaterialTheme.colorScheme.error else muted,
                     )
+                    val written = if (name == "workspace_write_file") {
+                        p.args?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
+                    } else {
+                        ""
+                    }
                     if (written.isNotBlank()) {
                         SectionLabelRow(title = "写入内容")
                         CodeLinesView(
@@ -384,7 +405,7 @@ private fun ToolDetailWell(seg: MessageSegment, onSurface: Color) {
                     DetailSection(
                         title = "结果",
                         body = output,
-                        labelColor = muted,
+                        onSurface = onSurface,
                         codeColor = if (failed) MaterialTheme.colorScheme.error.copy(alpha = 0.85f) else codeColor,
                     )
                 }
@@ -428,7 +449,7 @@ private fun SectionLabelRow(
 }
 
 /**
- * `workspace_write_file` 的结果摘要。
+ * `workspace_write_file` / `workspace_edit_file` 的结果摘要。
  *
  * 输出是 `{"success":true,"path":"a.kt","size_bytes":812}`。用户关心的是
  * 「写进了哪个文件、多大」，所以直接读 JSON 拼一句话；解析失败就原样返回，
@@ -440,10 +461,13 @@ private fun outputSummary(raw: String): String {
     }.getOrNull() ?: return raw
     val ok = obj["success"]?.jsonPrimitive?.contentOrNull == "true"
     val size = obj["size_bytes"]?.jsonPrimitive?.intOrNull
+    val replacements = obj["replacements"]?.jsonPrimitive?.intOrNull
     return when {
         !ok -> raw
+        replacements != null && size != null -> "已替换 $replacements 处 · ${formatBytes(size)}"
+        replacements != null -> "已替换 $replacements 处"
         size != null -> "已写入 · ${formatBytes(size)}"
-        else -> "已写入"
+        else -> "已完成"
     }
 }
 
@@ -457,28 +481,31 @@ private fun formatBytes(n: Int): String = when {
 private fun DetailSection(
     title: String,
     body: String,
-    labelColor: Color,
+    onSurface: Color,
     codeColor: Color,
 ) {
     Column {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelSmall,
-            color = labelColor.copy(alpha = 0.75f),
-        )
+        SectionLabelRow(title = title)
         Spacer(Modifier.height(3.dp))
-        Text(
+        ClippedTextWell(
             text = body,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = FontFamily.Monospace,
-                lineHeight = MaterialTheme.typography.bodySmall.fontSize * 1.45f,
-            ),
-            color = codeColor,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 240.dp)
-                .verticalScroll(rememberScrollState()),
-        )
+            onSurface = onSurface,
+            title = title,
+            colorFor = { codeColor },
+        ) { chunk, color ->
+            Text(
+                text = chunk,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    lineHeight = MaterialTheme.typography.bodySmall.fontSize * 1.45f,
+                ),
+                color = color,
+                softWrap = false,
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+        }
     }
 }
 
@@ -492,52 +519,65 @@ private fun DetailSection(
  *   - 成功 → **什么都不显示**
  */
 @Composable
-private fun ToolStatusTrail(seg: MessageSegment, muted: Color) {
+private fun ToolStatusTrail(
+    seg: MessageSegment,
+    muted: Color,
+    diffCounts: Pair<Int, Int>?,
+) {
     val status = seg.get("status")
     val ok = seg.getBool("ok")
-    when (status) {
-        // 未结束的三种状态
-        "streaming" -> Text(
-            "生成参数", style = MaterialTheme.typography.labelSmall, color = muted
-        )
-        "running" -> RunningDot()
-        "awaiting" -> Text(
-            "等你确认",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.Medium,
-        )
-        // 终态的三种"不是失败"的异常结果
-        "denied" -> Text("已拒绝", style = MaterialTheme.typography.labelSmall, color = muted)
-        "interrupted" -> Text("已中断", style = MaterialTheme.typography.labelSmall, color = muted)
-        else -> {
-            // 成功：静默（见 ToolCallRow 的说明）。
-            // 失败：只有真的失败才出红色，不要因为 status 为空就误判。
-            if (!ok) {
+    Box(contentAlignment = Alignment.CenterEnd) {
+        when (status) {
+            "streaming" -> Row(verticalAlignment = Alignment.CenterVertically) {
+                ToolRunningIndicator(muted)
+                Spacer(Modifier.width(6.dp))
+                Text("生成参数", style = MaterialTheme.typography.labelSmall, color = muted)
+            }
+            "running" -> ToolRunningIndicator(muted)
+            "awaiting" -> Text(
+                "等你确认",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Medium,
+            )
+            "denied" -> Text("已拒绝", style = MaterialTheme.typography.labelSmall, color = muted)
+            "interrupted" -> Text("已中断", style = MaterialTheme.typography.labelSmall, color = muted)
+            else -> if (!ok) {
                 Text(
                     "失败",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error,
                 )
+            } else if (diffCounts != null && (diffCounts.first > 0 || diffCounts.second > 0)) {
+                DiffCounts(diffCounts.first, diffCounts.second)
             }
         }
     }
 }
 
-/** 执行中的呼吸圆点：比静态文字更能传达"还在动"。 */
 @Composable
-private fun RunningDot() {
-    val alpha by rememberInfiniteTransition(label = "toolDot").animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(700, easing = LinearEasing), RepeatMode.Reverse),
-        label = "toolDotAlpha",
-    )
-    Box(
-        Modifier
-            .size(6.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = alpha))
+private fun DiffCounts(add: Int, del: Int) {
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (add > 0) Text(
+            "+$add",
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = Color(0xFF16A34A),
+        )
+        if (del > 0) Text(
+            "−$del",
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = Color(0xFFDC2626),
+        )
+    }
+}
+
+/** 与 dshgo 的 QuietArc 一致：运行中只显示一只低干扰细环。 */
+@Composable
+private fun ToolRunningIndicator(color: Color) {
+    CircularProgressIndicator(
+        modifier = Modifier.size(12.dp),
+        color = color,
+        strokeWidth = 1.5.dp,
     )
 }
 
@@ -725,23 +765,28 @@ internal fun ToolCallGroup(
         //   · 展开时全部显示
         // 行本身不换位置，所以状态不丢、动画不重播。dsh-go 的 ToolRow 也是
         // 同一行组件自己管展开，不靠父级在两个列表间搬。
-        Row(Modifier.fillMaxWidth()) {
-            // 左侧细线：视觉上「这些都挂在这一个动作下面」。
-            // 收起且只有进行中的行时隐藏——那时它们不属于「已归档的一批」。
-            val showLine = expanded
-            if (showLine) {
-                Box(
-                    Modifier
-                        .padding(start = 8.dp, top = 2.dp, bottom = 2.dp)
-                        .width(1.5.dp)
-                        .heightIn(min = 12.dp)
-                        .background(muted.copy(alpha = 0.25f))
-                )
-            }
+        val showLine = expanded
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    if (showLine) {
+                        // 直接按整组实际高度画线，不再是一条固定 12dp 的短线。
+                        drawRect(
+                            color = muted.copy(alpha = 0.25f),
+                            topLeft = Offset(8.dp.toPx(), 2.dp.toPx()),
+                            size = Size(
+                                width = 1.5.dp.toPx(),
+                                height = (size.height - 4.dp.toPx()).coerceAtLeast(0f),
+                            ),
+                        )
+                    }
+                }
+        ) {
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = if (showLine) 10.dp else 26.dp)
+                    .padding(start = if (showLine) 20.dp else 26.dp)
             ) {
                 segs.forEachIndexed { idx, seg ->
                     key(seg.get("call_id").ifBlank { idx.toString() }) {

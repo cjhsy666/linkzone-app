@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cjhsy.linkzone.ui.chat.md.buildHighlighted
 import com.cjhsy.linkzone.ui.chat.md.rememberMdHighlightsBuilder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * 工具详情的结构化视图。
@@ -237,8 +240,16 @@ private fun CodeChunk(
 ) {
     if (body.isEmpty()) return
     val lines = remember(body) { body.split('\n') }
-    val highlighted: AnnotatedString = remember(lines, language, builder) {
-        buildHighlighted(lines.joinToString("\n"), language, builder)
+    val highlighted: AnnotatedString by produceState(
+        initialValue = AnnotatedString(body),
+        body,
+        language,
+        builder,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            runCatching { buildHighlighted(body, language, builder) }
+                .getOrElse { AnnotatedString(body) }
+        }
     }
     val gutter = remember(lines, startLine) {
         (startLine until startLine + lines.size).joinToString("\n")
@@ -290,6 +301,9 @@ internal fun ShellOutputView(
     val r = remember(raw) { parseShellOutput(raw) }
     val muted = onSurface.copy(alpha = 0.62f)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (r.stdout.isBlank() && r.stderr.isBlank()) {
+            Text("无输出", style = MaterialTheme.typography.labelSmall, color = muted)
+        }
         if (r.stdout.isNotBlank()) {
             AnsiText(r.stdout, onSurface, maxHeightDp, title = "stdout")
         }

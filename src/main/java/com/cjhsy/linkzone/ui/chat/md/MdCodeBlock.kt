@@ -83,6 +83,7 @@ fun rememberMdHighlightsBuilder(dark: Boolean): Highlights.Builder =
 
 /** highlights 结果转 AnnotatedString（与库内 MarkdownHighlightedCode 同一配方） */
 internal fun buildHighlighted(code: String, language: String?, builder: Highlights.Builder): AnnotatedString {
+    if (code.length > HIGHLIGHT_MAX_CHARS) return AnnotatedString(code)
     val syntaxLanguage = language?.let { SyntaxLanguage.getByName(it) }
     val codeHighlights = builder
         .code(code)

@@ -104,6 +104,12 @@ internal class ToolPresentation(
         }.getOrDefault(rawInput)
     }
 
+    /** 行尾与详情共用同一份 diff，避免展开时重复计算。 */
+    val diff: List<DiffLine>? by lazy {
+        if (name == "workspace_edit_file") editToolDiff(args) else null
+    }
+    val diffCounts: Pair<Int, Int>? by lazy { diff?.let(::diffStats) }
+
     private fun buildSummary(): String {
         fun arg(vararg keys: String): String? {
             val obj = args

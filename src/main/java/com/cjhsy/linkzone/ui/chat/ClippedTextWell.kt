@@ -25,6 +25,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 
@@ -150,20 +152,27 @@ internal fun FullTextDialog(
     ansi: Boolean,
     onDismiss: () -> Unit,
 ) {
-    val lines = remember(text) {
-        text.split('\n').flatMap { line ->
-            if (line.length <= FULL_TEXT_ROW_CHARS) listOf(line)
-            else line.chunked(FULL_TEXT_ROW_CHARS)
-        }
-    }
+    // 只数换行，不为标题另建一份逐行字符串列表。
+    val lineCount = remember(text) { text.count { it == '\n' } + 1 }
     val body = remember(text, ansi) {
         if (ansi) parseAnsi(text) else listOf(AnsiSpan(text, null))
     }
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        dismissButton = {
+            TextButton(onClick = {
+                val plain = if (ansi) AnsiCarry.stripAnsi(text) else text
+                clipboard.setText(AnnotatedString(plain))
+                copied = true
+            }) {
+                Text(if (copied) "已复制" else "复制")
+            }
+        },
         title = {
-            Text("$title · ${lines.size} 行", style = MaterialTheme.typography.titleSmall)
+            Text("$title · $lineCount 行", style = MaterialTheme.typography.titleSmall)
         },
         text = {
             Box(
@@ -188,6 +197,3 @@ internal fun FullTextDialog(
         },
     )
 }
-
-/** 全文弹窗里单行超过这么多字符就硬切（压成一行的 JSON 之类）。 */
-private const val FULL_TEXT_ROW_CHARS = 2000
