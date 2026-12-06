@@ -51,7 +51,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
@@ -59,12 +62,13 @@ import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Reply
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.TextFormat
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -513,87 +517,104 @@ fun MessageItemView(
             }
 
             // ---------- 长按操作菜单（能力显隐，与引擎解耦） ----------
-            DropdownMenu(
-                expanded = menuOpen,
-                onDismissRequest = { menuOpen = false }
-            ) {
-                if (hasText) {
-                    DropdownMenuItem(
-                        text = { Text("复制") },
-                        onClick = {
-                            menuOpen = false
-                            clipboard.setText(AnnotatedString(copyableTextProvider()))
+            //
+            // 从 DropdownMenu 换成底部面板，对齐 dsh-go：
+            //   · 顶部先给这条消息的预览（长对话里确认「按对了没有」）
+            //   · 动作带图标，按「对这条消息做什么 / 会生成新版本 / 破坏性」分三组
+            //   · 组与组之间留白 + 组标题，避免 10 个平铺项一眼扫不出重点
+            //
+            // 动作的**显隐条件完全沿用旧实现**，只改呈现方式——这样长按行为
+            // 与之前一致，只有观感变化。
+            if (menuOpen) {
+                // 预览：图片消息给缩略图，其余给正文前三行（剥掉 markdown 记号）
+                val firstImageUrl = contentSegs
+                    .firstOrNull { it.type == "image" || it.type == "flash" || it.type == "animation" }
+                    ?.let { resolveMedia(it.mediaUrl, baseUrl) }
+                MessageMenuSheet(
+                    preview = menuPreviewText(copyableTextProvider()),
+                    previewImageUrl = firstImageUrl,
+                    previewImageName = contentSegs.firstOrNull {
+                        it.type == "image" || it.type == "flash" || it.type == "animation"
+                    }?.get("name"),
+                    primary = buildList {
+                        if (hasText) {
+                            add(
+                                MessageMenuAction(
+                                    icon = Icons.Filled.ContentCopy,
+                                    label = "复制",
+                                ) { clipboard.setText(AnnotatedString(copyableTextProvider())) }
+                            )
+                            add(
+                                MessageMenuAction(
+                                    icon = Icons.Filled.TextFormat,
+                                    label = "自由复制",
+                                    hint = "直接在原文上划选，点空白退出",
+                                ) { freeCopy = true }
+                            )
                         }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("自由复制") },
-                        onClick = {
-                            menuOpen = false
-                            freeCopy = true
+                        if (canReply) {
+                            add(
+                                MessageMenuAction(
+                                    icon = Icons.Filled.Reply,
+                                    label = "回复",
+                                ) { onReply() }
+                            )
                         }
-                    )
-                }
-                if (canReply) {
-                    DropdownMenuItem(
-                        text = { Text("回复") },
-                        onClick = {
-                            menuOpen = false
-                            onReply()
+                        if (isLocal && !message.isSelf && hasText) {
+                            add(
+                                MessageMenuAction(
+                                    icon = Icons.Filled.EditNote,
+                                    label = "编辑回答",
+                                    hint = "只改这条内容，不重新生成",
+                                ) { onModify() }
+                            )
                         }
-                    )
-                }
-                if (isLocal && message.isSelf && (hasText || hasImage)) {
-                    DropdownMenuItem(
-                        text = { Text("编辑") },
-                        onClick = {
-                            menuOpen = false
-                            onModify()
+                        // 撤回：云端乐观消息（local- 前缀）服务端尚不存在，不能撤回
+                        if (canRecall && message.isSelf &&
+                            (isLocal || !message.id.startsWith(LOCAL_PREFIX))
+                        ) {
+                            add(
+                                MessageMenuAction(
+                                    icon = Icons.Filled.Undo,
+                                    label = "撤回",
+                                ) { onRecall() }
+                            )
                         }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("编辑重发") },
-                        onClick = {
-                            menuOpen = false
-                            onEdit()
+                    },
+                    fork = buildList {
+                        if (canRegenerate) {
+                            add(
+                                MessageMenuAction(
+                                    icon = Icons.Filled.Refresh,
+                                    label = "重新生成",
+                                    hint = "从这条重新作答，原回复作为旧版本保留",
+                                ) { onRegenerate() }
+                            )
                         }
-                    )
-                }
-                if (isLocal && !message.isSelf && hasText) {
-                    DropdownMenuItem(
-                        text = { Text("编辑回答") },
-                        onClick = {
-                            menuOpen = false
-                            onModify()
+                        if (isLocal && message.isSelf && (hasText || hasImage)) {
+                            add(
+                                MessageMenuAction(
+                                    icon = Icons.Filled.Edit,
+                                    label = "编辑重发",
+                                    hint = "改完重新发送并重新作答",
+                                ) { onEdit() }
+                            )
                         }
-                    )
-                }
-                if (canRegenerate) {
-                    DropdownMenuItem(
-                        text = { Text("重新生成") },
-                        onClick = {
-                            menuOpen = false
-                            onRegenerate()
+                        if (isLocal && message.isSelf && (hasText || hasImage)) {
+                            add(
+                                MessageMenuAction(
+                                    icon = Icons.Filled.DriveFileRenameOutline,
+                                    label = "仅编辑内容",
+                                    hint = "只改文字，不触发新回复",
+                                ) { onModify() }
+                            )
                         }
-                    )
-                }
-                // 撤回：云端乐观消息（local- 前缀)服务端尚不存在，不能撤回
-                if (canRecall && message.isSelf &&
-                    (isLocal || !message.id.startsWith(LOCAL_PREFIX))
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("撤回") },
-                        onClick = {
-                            menuOpen = false
-                            onRecall()
-                        }
-                    )
-                }
-                DropdownMenuItem(
-                    text = { Text("删除", color = MaterialTheme.colorScheme.error) },
-                    onClick = {
-                        menuOpen = false
-                        onDelete()
-                    }
+                    },
+                    destructive = MessageMenuAction(
+                        icon = Icons.Filled.Delete,
+                        label = "删除",
+                    ) { onDelete() },
+                    onDismiss = { menuOpen = false },
                 )
             }
         }
