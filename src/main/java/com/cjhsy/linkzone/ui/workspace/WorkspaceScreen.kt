@@ -115,7 +115,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
+import com.cjhsy.linkzone.ui.components.LzDropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -1436,7 +1436,7 @@ private fun WorkspaceListPane(
                                 IconButton(onClick = { menuOpen = true }) {
                                     Icon(Icons.Filled.MoreVert, contentDescription = "更多", modifier = Modifier.size(20.dp))
                                 }
-                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                LzDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                     if (ws.isSsh) {
                                         DropdownMenuItem(
                                             text = { Text(if (ws.enabled) "设置" else "设置 · 已停用") },
@@ -2411,7 +2411,7 @@ private fun FileToolRow(
             IconButton(onClick = { sortMenu = true }) {
                 Icon(Icons.Filled.Sort, contentDescription = "排序", modifier = Modifier.size(20.dp))
             }
-            DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+            LzDropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
                 SortMenuItem("名称", FileSortBy.NAME, state.sortBy, state.sortAsc) {
                     onSort(FileSortBy.NAME); sortMenu = false
                 }
@@ -2434,7 +2434,7 @@ private fun FileToolRow(
             IconButton(onClick = { addMenu = true }) {
                 Icon(Icons.Filled.Add, contentDescription = "新建/导入", modifier = Modifier.size(22.dp))
             }
-            DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
+            LzDropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
                 DropdownMenuItem(
                     text = { Text("新建文件夹") },
                     leadingIcon = {
@@ -3235,7 +3235,7 @@ private fun TerminalPane(
             }
         }
 
-        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+        LzDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
             DropdownMenuItem(
                 text = { Text("复制屏幕") },
                 onClick = { showMenu = false; copyScreen() }

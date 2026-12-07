@@ -99,8 +99,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import com.cjhsy.linkzone.data.model.MessageItem
 import java.io.File
 import java.text.SimpleDateFormat
@@ -243,6 +246,8 @@ fun MessageItemView(
 ) {
     // 长按弹出完整操作菜单
     var menuOpen by remember { mutableStateOf(false) }
+    // 长按先弹浮动快捷条；「更多」才进完整操作面板（见下方 MessageQuickBar）
+    var quickBarOpen by remember { mutableStateOf(false) }
     // 「选择文字」面板：null = 关闭。
     //
     // # 为什么不再有 freeCopy 布尔模式
@@ -420,7 +425,7 @@ fun MessageItemView(
                                 onClick = {
                                     if ((hasText || hasImage) && isLocal && !selfPureMedia) onModify()
                                 },
-                                onLongClick = { menuOpen = true }
+                                onLongClick = { quickBarOpen = true }
                             )
                     ) {
                         SegmentContent(
@@ -430,7 +435,7 @@ fun MessageItemView(
                             baseUrl = baseUrl,
                             // 与 AI 回复同一渲染器；短消息按内容收宽贴右，块级元素撑满 85% 限宽
                             fillWidth = false,
-                            onMediaLongClick = { menuOpen = true },
+                            onMediaLongClick = { quickBarOpen = true },
                             onTextClick = {
                                 if ((hasText || hasImage) && isLocal && !selfPureMedia) onModify()
                             }
@@ -447,7 +452,7 @@ fun MessageItemView(
                         .then(if (streaming) Modifier else Modifier.animateContentSize())
                         .combinedClickable(
                             onClick = { },
-                            onLongClick = { if (interactionsEnabled) menuOpen = true }
+                            onLongClick = { if (interactionsEnabled) quickBarOpen = true }
                         )
                 ) {
                     // 正文是否已有实质内容（思考结束后面板应自动收起）
@@ -474,7 +479,7 @@ fun MessageItemView(
                             baseUrl = baseUrl,
                             onOpenFile = onOpenFile,
                             onOpenTrace = onOpenTrace,
-                            onMediaLongClick = { if (interactionsEnabled) menuOpen = true },
+                            onMediaLongClick = { if (interactionsEnabled) quickBarOpen = true },
                             // 打字 pacing：只截取显示长度，其余原样传给渲染器。
                             // pacedText 为 null（非流式）时不做覆盖。
                             streamingTextOverride = pacedText?.let { shown ->
@@ -491,7 +496,7 @@ fun MessageItemView(
                             fallback = message.content,
                             isSelf = false,
                             baseUrl = baseUrl,
-                            onMediaLongClick = { if (interactionsEnabled) menuOpen = true }
+                            onMediaLongClick = { if (interactionsEnabled) quickBarOpen = true }
                         )
                     } else if (thinkingText.isBlank()) {
                         Text(
@@ -508,7 +513,7 @@ fun MessageItemView(
                     highlightColor = highlightColor,
                     uploading = false,
                     onClick = { },
-                    onLongClick = { menuOpen = true }
+                    onLongClick = { quickBarOpen = true }
                 ) {
                 SegmentContent(
                     segments = contentSegs.ifEmpty { null },
@@ -516,7 +521,7 @@ fun MessageItemView(
                     isSelf = false,
                     baseUrl = baseUrl,
                     onOpenTrace = onOpenTrace,
-                    onMediaLongClick = { menuOpen = true }
+                    onMediaLongClick = { quickBarOpen = true }
                 )
                 }
             }
@@ -568,9 +573,29 @@ fun MessageItemView(
                 }
             }
 
-            // ---------- 长按操作菜单（能力显隐，与引擎解耦） ----------
+            // ---------- 长按快捷条 ----------
+            // 先弹贴着消息的浮动工具栏（对齐 dshgo 的选区工具栏），常用动作
+            // 一屏内完成；低频动作收进「更多」，不再一上来就拉整块底部面板。
+            if (quickBarOpen) {
+                val quickActions = buildList<Pair<String, () -> Unit>> {
+                    if (hasText) {
+                        add("复制" to { copyWithToast(copyableTextProvider()) })
+                        add("选择文字" to { selectTextOpen = true })
+                    }
+                    if (canReply) add("引用" to { onReply() })
+                }
+                MessageQuickBar(
+                    isSelf = message.isSelf,
+                    actions = quickActions,
+                    onMore = { menuOpen = true },
+                    onDismiss = { quickBarOpen = false },
+                )
+            }
+
+            // ---------- 完整操作面板（快捷条里的「更多」） ----------
             //
-            // 从 DropdownMenu 换成底部面板，对齐 dsh-go：
+            // 长按先出上面的快捷条，低频动作（编辑 / 重生成 / 撤回 / 删除）
+            // 收在这里，避免常用动作被一堆选项淹没：
             //   · 顶部先给这条消息的预览（长对话里确认「按对了没有」）
             //   · 动作带图标，按「对这条消息做什么 / 会生成新版本 / 破坏性」分三组
             //   · 组与组之间留白 + 组标题，避免 10 个平铺项一眼扫不出重点
@@ -1430,6 +1455,74 @@ private fun thinkingFirstLine(text: String): String =
         .orEmpty()
         .replace("**", "")
         .trim()
+
+/**
+ * 长按消息后的浮动快捷条。
+ *
+ * 形态对齐 dshgo 的选区工具栏：贴着消息顶部的一枚玻璃胶囊，横向排列
+ * 复制 / 选择文字 / 引用 等常用动作，最后一个「更多」进完整面板。
+ * 之前长按直接拉起 ModalBottomSheet，动作还没看到就先盖住半屏对话。
+ */
+@Composable
+private fun MessageQuickBar(
+    isSelf: Boolean,
+    actions: List<Pair<String, () -> Unit>>,
+    onMore: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val offsetY = with(LocalDensity.current) { 40.dp.roundToPx() }
+    Popup(
+        alignment = if (isSelf) Alignment.TopEnd else Alignment.TopStart,
+        offset = IntOffset(0, offsetY),
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true),
+    ) {
+        Row(
+            modifier = Modifier
+                .shadow(10.dp, RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(22.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                .border(
+                    0.7.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                    RoundedCornerShape(22.dp),
+                )
+                .padding(horizontal = 3.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            actions.forEach { (label, action) ->
+                QuickBarItem(label) {
+                    onDismiss()
+                    action()
+                }
+            }
+            Box(
+                Modifier
+                    .padding(horizontal = 2.dp)
+                    .width(1.dp)
+                    .height(18.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+            )
+            QuickBarItem("更多") {
+                onDismiss()
+                onMore()
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickBarItem(label: String, onClick: () -> Unit) {
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 8.dp),
+    )
+}
 
 // ============ 时间 / 文件工具 ============
 

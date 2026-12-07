@@ -50,7 +50,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
+import com.cjhsy.linkzone.ui.components.LzDropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -489,7 +489,7 @@ fun AppDrawer(
                                 .clickable { moreMenuOpen = true }
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
-                        DropdownMenu(
+                        LzDropdownMenu(
                             expanded = moreMenuOpen,
                             onDismissRequest = { moreMenuOpen = false },
                             shape = RoundedCornerShape(16.dp)
@@ -1333,7 +1333,7 @@ private fun ConversationDrawerItem(
         }
 
         // 长按菜单：重命名 + 置顶/取消置顶 + 删除（锚定到会话项）
-        DropdownMenu(
+        LzDropdownMenu(
             expanded = menuOpen,
             onDismissRequest = onDismissMenu,
             shape = RoundedCornerShape(16.dp)

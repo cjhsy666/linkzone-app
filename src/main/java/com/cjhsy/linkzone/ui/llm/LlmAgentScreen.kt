@@ -67,6 +67,7 @@ import com.cjhsy.linkzone.ai.provider.Model
 import com.cjhsy.linkzone.ai.provider.ProviderSetting
 import com.cjhsy.linkzone.data.ai.mcp.McpServerConfig
 import com.cjhsy.linkzone.data.model.LlmAgent
+import com.cjhsy.linkzone.ui.components.LzDropdownMenu
 import com.cjhsy.linkzone.data.model.LlmLorebook
 import com.cjhsy.linkzone.data.model.LlmPrompt
 import com.cjhsy.linkzone.data.model.LlmQuickMessage
@@ -456,7 +457,7 @@ fun LlmAgentScreen(
                         IconButton(onClick = { menuOpen = true }) {
                             Icon(Icons.Filled.MoreVert, contentDescription = "更多操作")
                         }
-                        androidx.compose.material3.DropdownMenu(
+                        LzDropdownMenu(
                             expanded = menuOpen,
                             onDismissRequest = { menuOpen = false }
                         ) {
@@ -1579,7 +1580,7 @@ private fun ModelPicker(
                 Text("选择 ▾", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             }
         }
-        androidx.compose.material3.DropdownMenu(expanded = expanded.value, onDismissRequest = { expanded.value = false }) {
+        LzDropdownMenu(expanded = expanded.value, onDismissRequest = { expanded.value = false }) {
             androidx.compose.material3.DropdownMenuItem(
                 text = { Text(defaultLabel) },
                 onClick = { onSelect(null); expanded.value = false }
