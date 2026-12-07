@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -89,11 +90,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1279,52 +1282,88 @@ internal fun ThinkingPanel(thinking: String, streaming: Boolean, durationMs: Lon
     // 流式思考中：图标呼吸脉冲，暗示正在生成
     val pulse by if (streaming) {
         rememberInfiniteTransition(label = "thinkPulse").animateFloat(
-            initialValue = 0.4f,
+            initialValue = 0.55f,
             targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+            animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
             label = "thinkPulseAlpha"
         )
     } else {
         remember { mutableStateOf(1f) }
     }
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        border = BorderStroke(
-            0.6.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-        ),
+    val dark = isSystemInDarkTheme()
+    val brand = if (dark) Color(0xFF7A98FB) else Color(0xFF4D6BFE)
+    val preview = remember(thinking) { thinkingFirstLine(thinking) }
+    val tickerHeight = with(LocalDensity.current) { (18.sp * 3f).toDp() }
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 8.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        brand.copy(alpha = if (dark) 0.10f else 0.05f),
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f),
+                    )
+                )
+            )
+            .border(0.7.dp, brand.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
     ) {
         Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .clickable { userExpanded = !expanded }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Psychology,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary.copy(alpha = pulse),
-                    modifier = Modifier.size(15.dp)
-                )
-                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(brand.copy(alpha = if (dark) 0.20f else 0.10f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Psychology,
+                        contentDescription = null,
+                        tint = brand.copy(alpha = pulse),
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = when {
-                        streaming -> "思考中…"
-                        durationMs > 0L -> "已思考 · ${((durationMs + 500) / 1000).coerceAtLeast(1)} 秒"
-                        else -> "思考过程"
-                    },
+                    text = if (streaming) "思考中" else "思考",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (streaming) FontWeight.Medium else null,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = pulse)
                 )
-                Spacer(Modifier.weight(1f))
+                if (!streaming && durationMs > 0L) {
+                    Text(
+                        text = " · ${((durationMs + 500) / 1000).coerceAtLeast(1)} 秒",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    )
+                }
+                if (!expanded && preview.isNotBlank()) {
+                    Text(
+                        text = "·",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.padding(horizontal = 5.dp)
+                    )
+                    Text(
+                        text = preview,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
                 Icon(
                     imageVector = Icons.Filled.KeyboardArrowDown,
                     contentDescription = if (expanded) "收起" else "展开",
@@ -1333,20 +1372,6 @@ internal fun ThinkingPanel(thinking: String, streaming: Boolean, durationMs: Lon
                         .size(16.dp)
                         .rotate(chevron)
                 )
-            }
-            // 收起态显示最后一行思考预览（RikkaHub 式，流式思考中不显示避免闪烁）
-            if (!expanded && !streaming) {
-                val lastLine = thinking.lines().lastOrNull { it.isNotBlank() }.orEmpty()
-                if (lastLine.isNotBlank()) {
-                    Text(
-                        text = lastLine,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
-                    )
-                }
             }
             androidx.compose.animation.AnimatedVisibility(
                 visible = expanded,
@@ -1367,20 +1392,44 @@ internal fun ThinkingPanel(thinking: String, streaming: Boolean, durationMs: Lon
                 val displayThinking = remember(thinking, streaming) {
                     if (streaming) tailWindow(thinking, THINKING_WINDOW_CHARS) else thinking
                 }
-                Text(
-                    text = displayThinking,
-                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                Box(
                     modifier = Modifier
+                        .padding(start = 9.dp, end = 9.dp, bottom = 9.dp)
                         .fillMaxWidth()
-                        .heightIn(max = 280.dp)
-                        .verticalScroll(thinkScroll)
-                        .padding(horizontal = 10.dp, vertical = 2.dp)
-                )
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            MaterialTheme.colorScheme.surface.copy(
+                                alpha = if (isSystemInDarkTheme()) 0.35f else 0.55f
+                            )
+                        )
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = displayThinking,
+                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (streaming) Modifier.height(tickerHeight)
+                                else Modifier.heightIn(max = 280.dp)
+                            )
+                            .verticalScroll(thinkScroll)
+                    )
+                }
             }
         }
     }
 }
+
+/** 收起时的一行预览：思考正文第一行，去掉 Markdown 加粗标记。 */
+private fun thinkingFirstLine(text: String): String =
+    text.trim()
+        .lineSequence()
+        .firstOrNull { it.isNotBlank() }
+        .orEmpty()
+        .replace("**", "")
+        .trim()
 
 // ============ 时间 / 文件工具 ============
 

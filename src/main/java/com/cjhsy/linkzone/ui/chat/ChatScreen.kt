@@ -648,6 +648,9 @@ fun ChatScreen(
                             chars = state.generatingChars,
                             messages = state.messages,
                             activeTodo = state.todos.firstOrNull { it.isActive },
+                            avatarModelName = state.currentAgent?.chatModelId.orEmpty(),
+                            avatarEmoji = state.currentAgent?.avatarEmoji.orEmpty(),
+                            isLocal = isLocal,
                             // 点活动条看「本轮轨迹」：接着用户在活动条上看到的
                             // 「跑了多久」，回答他真正想问的下一个问题——
                             // 「慢在模型还是工具」。

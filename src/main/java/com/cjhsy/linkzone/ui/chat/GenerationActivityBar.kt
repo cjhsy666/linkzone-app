@@ -1,12 +1,7 @@
 package com.cjhsy.linkzone.ui.chat
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,25 +20,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cjhsy.linkzone.ai.provider.ModelRef
 import com.cjhsy.linkzone.data.ai.TodoItem
 import com.cjhsy.linkzone.data.model.MessageItem
 import com.cjhsy.linkzone.data.model.MessageSegment
+import com.cjhsy.linkzone.ui.components.AutoAIIcon
+import com.cjhsy.linkzone.ui.components.computeAIIconByName
 import kotlinx.coroutines.delay
-import kotlin.math.PI
-import kotlin.math.sin
 
 /**
  * dshgo ActivityStrip 的 Compose 版本。
  *
- * 独立玻璃胶囊：鲸尾 + 主状态 + 次级说明 + 本轮时间。
+ * 独立玻璃胶囊：模型头像 + 主状态 + 次级说明 + 本轮时间。
  * 短按打开本轮轨迹，长按临时显示速度；停止操作留在输入框，不挤进状态条。
  */
 @Composable
@@ -52,6 +44,12 @@ internal fun GenerationActivityBar(
     chars: Int,
     messages: List<MessageItem>,
     activeTodo: TodoItem?,
+    /** 当前会话模型引用（provider/model）；用于显示模型头像 */
+    avatarModelName: String = "",
+    /** 模型图标匹配不上时的智能体头像 */
+    avatarEmoji: String = "",
+    /** 本地智能体才按模型 id 匹配厂商图标 */
+    isLocal: Boolean = false,
     onOpenDetail: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -76,7 +74,7 @@ internal fun GenerationActivityBar(
         showStats = false
     }
 
-    val whaleColor = when {
+    val stateColor = when {
         activity.waiting -> Color(0xFFE5A94F)
         isSystemInDarkTheme() -> Color(0xFF7A98FB)
         else -> Color(0xFF4D6BFE)
@@ -92,15 +90,15 @@ internal fun GenerationActivityBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = DockMetrics.height)
-                .padding(start = 9.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 8.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            WhaleTailIndicator(
-                color = whaleColor,
-                speed = charsPerSecond,
-                waiting = activity.waiting,
+            ActivityAvatar(
+                modelName = avatarModelName,
+                emoji = avatarEmoji,
+                isLocal = isLocal,
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(8.dp))
             if (showStats) {
                 Text(
                     text = "运行统计",
@@ -121,7 +119,7 @@ internal fun GenerationActivityBar(
             } else {
                 Text(
                     text = activity.title,
-                    style = DockText.title(if (activity.waiting) whaleColor else null),
+                    style = DockText.title(if (activity.waiting) stateColor else null),
                     modifier = Modifier.padding(end = 6.dp),
                     maxLines = 1,
                 )
@@ -192,53 +190,25 @@ private fun activityCopyOf(
     }
 }
 
-/** 小幅摆动的鲸尾：仅 Canvas 自己重绘，速度随出字速度变化。 */
+/**
+ * 浮条最前面的模型头像。
+ *
+ * 判定与消息列表一致：本地智能体能按模型 id 匹配到厂商图标就用厂商图标，
+ * 否则用智能体 emoji；emoji 也没有时 [AgentAvatar] 内部会回退机器人图标。
+ */
 @Composable
-private fun WhaleTailIndicator(color: Color, speed: Float, waiting: Boolean) {
-    val duration = when {
-        waiting -> 2200
-        speed >= 35f -> 650
-        speed >= 8f -> 950
-        else -> 1500
-    }
-    val transition = rememberInfiniteTransition(label = "activityWhale")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(duration, easing = LinearEasing)),
-        label = "activityWhalePhase",
-    )
-    val sway = sin(phase * 2 * PI).toFloat()
-    Canvas(
-        Modifier
-            .size(25.dp, 20.dp)
-            .graphicsLayer { rotationZ = sway * 7f },
+private fun ActivityAvatar(modelName: String, emoji: String, isLocal: Boolean) {
+    val model = remember(modelName) { ModelRef.decode(modelName)?.second ?: modelName }
+    val useModelIcon = isLocal && model.isNotBlank() && computeAIIconByName(model) != null
+    Box(
+        modifier = Modifier.size(DockMetrics.glyph),
+        contentAlignment = Alignment.Center,
     ) {
-        val w = size.width
-        val h = size.height
-        val cx = w / 2f
-        val topX = cx + sway * w * 0.055f
-        drawLine(
-            color = color,
-            start = Offset(cx, h * 0.9f),
-            end = Offset(topX, h * 0.47f),
-            strokeWidth = h * 0.12f,
-            cap = StrokeCap.Round,
-        )
-        val left = Path().apply {
-            moveTo(topX, h * 0.51f)
-            cubicTo(w * 0.40f, h * 0.45f, w * 0.24f, h * 0.12f, w * 0.08f, h * 0.16f)
-            cubicTo(w * 0.12f, h * 0.43f, w * 0.31f, h * 0.58f, topX, h * 0.51f)
-            close()
+        if (useModelIcon) {
+            AutoAIIcon(model, size = DockMetrics.glyph)
+        } else {
+            AgentAvatar(emoji, size = DockMetrics.glyph, iconSize = 11.dp)
         }
-        val right = Path().apply {
-            moveTo(topX, h * 0.51f)
-            cubicTo(w * 0.60f, h * 0.45f, w * 0.76f, h * 0.12f, w * 0.92f, h * 0.16f)
-            cubicTo(w * 0.88f, h * 0.43f, w * 0.69f, h * 0.58f, topX, h * 0.51f)
-            close()
-        }
-        drawPath(left, color)
-        drawPath(right, color)
     }
 }
 
