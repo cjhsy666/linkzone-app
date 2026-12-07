@@ -2406,6 +2406,15 @@ class ChatViewModel(
                 toolApproval = pendingApprovalRequests[conv.id],
                 error = null,
                 todos = todoStore.load(conv.id),
+                 * 轨迹跟着会话走：不清的话，切到 B 会话点开轨迹会看到
+                 * A 会话的段落（或上一轮那根已经封口的条）。这和 todos/goal
+                 * 是同一类状态 —— 它们都必须与 currentConvId 同时切换。
+                 *
+                 * 本地生成中切走再切回：轨迹会从空重新长（引擎事件按
+                 * convId 过滤，切回来时已经错过前半段）。这是可接受的有损：
+                 * 宁可少一段，也不能显示别的会话的数据冒充这一轮。
+                 */
+                liveTrace = TurnTrace(),
                 goal = goalStore.load(conv.id),
             )
             // 先显本地缓存（秒开），再开 SSE 回放覆盖
@@ -2446,6 +2455,16 @@ class ChatViewModel(
                 toolApproval = pendingApprovalRequests[conv.id],
                 error = null,
                 todos = todoStore.load(conv.id),
+                /*
+                 * 轨迹跟着会话走：不清的话，切到 B 会话点开轨迹会看到
+                 * A 会话的段落（或上一轮那根已经封口的条）。这和 todos/goal
+                 * 是同一类状态 —— 它们都必须与 currentConvId 同时切换。
+                 *
+                 * 本地生成中切走再切回：轨迹会从空重新长（引擎事件按
+                 * convId 过滤，切回来时已经错过前半段）。这是可接受的有损：
+                 * 宁可少一段，也不能显示别的会话的数据冒充这一轮。
+                 */
+                liveTrace = TurnTrace(),
                 goal = goalStore.load(conv.id),
             )
             loadHistory()
@@ -2468,6 +2487,16 @@ class ChatViewModel(
             generating = false,
             error = null,
             todos = todoStore.load(conv.id),
+            /*
+             * 轨迹跟着会话走：不清的话，切到 B 会话点开轨迹会看到
+             * A 会话的段落（或上一轮那根已经封口的条）。这和 todos/goal
+             * 是同一类状态 —— 它们都必须与 currentConvId 同时切换。
+             *
+             * 本地生成中切走再切回：轨迹会从空重新长（引擎事件按
+             * convId 过滤，切回来时已经错过前半段）。这是可接受的有损：
+             * 宁可少一段，也不能显示别的会话的数据冒充这一轮。
+             */
+            liveTrace = TurnTrace(),
             goal = goalStore.load(conv.id),
         )
         // QQ 式本地为主：缓存有消息则零等待渲染（不转圈），网络回来后静默覆盖
