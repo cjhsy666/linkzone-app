@@ -2,15 +2,25 @@ package com.cjhsy.linkzone.data.ai
 
 import com.cjhsy.linkzone.core.error.toUserMessage
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.Manifest
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.CalendarContract
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.cjhsy.linkzone.MainActivity
+import com.cjhsy.linkzone.R
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
@@ -50,6 +60,7 @@ fun createLocalTools(
 ): List<Tool> = buildList {
     if (options.contains(LocalToolOption.TimeInfo)) add(buildTimeInfoTool())
     if (options.contains(LocalToolOption.Clipboard)) add(buildClipboardTool(context))
+    if (options.contains(LocalToolOption.NotifyUser)) add(buildNotifyUserTool(context))
     if (options.contains(LocalToolOption.AskUser)) add(buildAskUserTool(askUser))
     if (options.contains(LocalToolOption.AskUserPhoto)) {
         add(buildAskUserPhotoTool(askPhoto, supportsImageInput))
@@ -158,6 +169,106 @@ private fun buildClipboardTool(context: Context): Tool = Tool(
         }
     }
 )
+
+private const val NOTIFY_CHANNEL_ID = "assistant_alert"
+
+/** 通知 id 自增，连续调用不会互相覆盖 */
+private val notifyIds = java.util.concurrent.atomic.AtomicInteger(9200)
+
+/**
+ * notify_user —— 让智能体主动发一条系统通知。
+ *
+ * 只用于「用户不在当前界面时需要知道」的场合：长任务完成、到了提醒时间、
+ * 或用户明确要求提醒。它的价值在于把结果从 App 内推到通知栏，而不是
+ * 替代对话里的回复，所以描述里明确要求不要滥用。
+ */
+@SuppressLint("MissingPermission")
+private fun buildNotifyUserTool(context: Context): Tool = Tool(
+    name = "notify_user",
+    description = """
+        Post a system notification to alert the user. Use it when a long task finishes,
+        when the user asked to be reminded, or when something needs attention while they
+        are outside the app. Do not spam: send one concise notification per meaningful event.
+    """.trimIndent().replace("\n", " "),
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                put("title", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Short notification title.")
+                })
+                put("body", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Notification body text, one or two sentences.")
+                })
+            },
+            required = listOf("title", "body")
+        )
+    },
+    execute = { args ->
+        val params = args.jsonObject
+        val title = params["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val body = params["body"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (title.isEmpty() || body.isEmpty()) error("title and body are required")
+
+        val denied = Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        if (denied) {
+            listOf(UIMessagePart.Text(buildJsonObject {
+                put("success", false)
+                put("error", "NO_PERMISSION")
+                put("message", "通知权限未开启，请在系统设置中允许 LinkZone 发送通知。")
+            }.toString()))
+        } else {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            ensureNotifyChannel(manager)
+            val open = PendingIntent.getActivity(
+                context,
+                0,
+                Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notification = Notification.Builder(context, NOTIFY_CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher_foreground)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build()
+            runCatching {
+                NotificationManagerCompat.from(context)
+                    .notify(notifyIds.getAndIncrement(), notification)
+            }.fold(
+                onSuccess = {
+                    listOf(UIMessagePart.Text(buildJsonObject {
+                        put("success", true)
+                        put("action", "notify_user")
+                        put("title", title)
+                    }.toString()))
+                },
+                onFailure = { e ->
+                    listOf(UIMessagePart.Text(buildJsonObject {
+                        put("success", false)
+                        put("error", "NOTIFY_FAILED")
+                        put("message", e.toUserMessage("发送通知失败"))
+                    }.toString()))
+                }
+            )
+        }
+    }
+)
+
+private fun ensureNotifyChannel(manager: NotificationManager) {
+    if (manager.getNotificationChannel(NOTIFY_CHANNEL_ID) != null) return
+    manager.createNotificationChannel(
+        NotificationChannel(NOTIFY_CHANNEL_ID, "智能体通知", NotificationManager.IMPORTANCE_DEFAULT)
+            .apply { description = "智能体主动发出的提醒通知" }
+    )
+}
 
 private fun buildAskUserTool(askUser: AskUserBridge): Tool = Tool(
     name = "ask_user",

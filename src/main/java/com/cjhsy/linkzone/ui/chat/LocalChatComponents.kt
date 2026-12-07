@@ -1106,6 +1106,7 @@ internal fun LocalToolSwitchList(
     val tools = listOf(
         Triple("时间查询", "查询设备当前日期、时间与时区", LocalToolOption.TimeInfo),
         Triple("剪贴板", "读取或写入剪贴板文本", LocalToolOption.Clipboard),
+        Triple("通知提醒", "notify_user：在通知栏发一条提醒（需通知权限）", LocalToolOption.NotifyUser),
         Triple("主动追问", "信息不足时暂停生成向你提问（可跳过）", LocalToolOption.AskUser),
         Triple("请求选图", "ask_user_for_photo：模型要图时弹系统相册让你选", LocalToolOption.AskUserPhoto),
         Triple("相册搜索", "photo_query：静默按时间/相册/关键词搜图（需图片权限）", LocalToolOption.PhotoSearch),
@@ -1113,7 +1114,7 @@ internal fun LocalToolSwitchList(
         Triple("JS 执行", "eval_javascript：用 QuickJS 运行 JS 代码/计算", LocalToolOption.Javascript),
         Triple(
             "手机控制",
-            "打开 App / 网页 / 拨号盘 / 系统设置、系统分享、手电筒",
+            "打开 App / 网页 / 地图 / 拨号盘 / 系统设置、系统分享、手电筒",
             LocalToolOption.SystemControl
         ),
         Triple("设备信息", "device_info：查询设备型号、系统、电量、网络、屏幕、存储", LocalToolOption.DeviceInfo),
@@ -1147,6 +1148,11 @@ internal fun LocalToolSwitchList(
                             }
                         }
                         val perms = when (option) {
+                            is LocalToolOption.NotifyUser ->
+                                if (android.os.Build.VERSION.SDK_INT >= 33)
+                                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS)
+                                else
+                                    emptyArray()
                             is LocalToolOption.Calendar -> arrayOf(
                                 android.Manifest.permission.READ_CALENDAR,
                                 android.Manifest.permission.WRITE_CALENDAR

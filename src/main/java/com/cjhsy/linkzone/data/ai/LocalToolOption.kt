@@ -21,6 +21,11 @@ sealed class LocalToolOption {
     @SerialName("clipboard")
     object Clipboard : LocalToolOption()
 
+    /** 主动通知 notify_user（在通知栏发一条提醒，需系统通知权限） */
+    @Serializable
+    @SerialName("notify_user")
+    object NotifyUser : LocalToolOption()
+
     /** 主动追问 ask_user（HITL：生成暂停等用户作答） */
     @Serializable
     @SerialName("ask_user")

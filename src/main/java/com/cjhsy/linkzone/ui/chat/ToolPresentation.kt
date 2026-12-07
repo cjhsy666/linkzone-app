@@ -152,7 +152,7 @@ internal class ToolPresentation(
 
             // 联网
             "search_web" -> arg("query") ?: arg("q")
-            "scrape_web" -> arg("url")?.replaceFirst(Regex("^https?://"), "")
+            "scrape_web", "web_fetch" -> arg("url")?.replaceFirst(Regex("^https?://"), "")
             "http_request" -> arg("url")?.replaceFirst(Regex("^https?://"), "")
 
             // 规划
@@ -193,6 +193,9 @@ internal class ToolPresentation(
 
             // 工作目录：路径，没传就是「读取当前」
             "working_directory" -> arg("path") ?: "当前目录"
+
+            // 提问 / 通知
+            "notify_user" -> arg("title")
 
             // 提问
             "ask_user", "ask_user_for_photo" -> {
@@ -271,7 +274,7 @@ internal class ToolPresentation(
             "present" -> ToolTone.Read
             "working_directory" -> ToolTone.Read
             "workspace_grep" -> ToolTone.Search
-            "search_web", "scrape_web", "http_request" -> ToolTone.Web
+            "search_web", "scrape_web", "web_fetch", "http_request" -> ToolTone.Web
             "subagent" -> ToolTone.Agent
             "todo_write", "ask_user", "ask_user_for_photo",
             "create_goal", "get_goal", "update_goal" -> ToolTone.Plan
@@ -299,6 +302,7 @@ internal class ToolPresentation(
             "workspace_glob" -> "查找文件"
             "search_web" -> "联网搜索"
             "scrape_web" -> "抓取网页"
+            "web_fetch" -> "抓取网页"
             "http_request" -> "请求接口"
             "todo_write" -> "更新待办"
             "create_goal" -> "设定目标"
@@ -331,6 +335,7 @@ internal class ToolPresentation(
             "alarm_show" -> "查看闹钟"
             "timer_create" -> "创建计时器"
             "clipboard_tool" -> "剪贴板"
+            "notify_user" -> "发送通知"
             "conversation_search" -> "搜索会话"
             "recent_chats" -> "读取最近会话"
             "photo_query" -> "查询照片"

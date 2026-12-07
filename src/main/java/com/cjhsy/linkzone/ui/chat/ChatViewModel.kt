@@ -4897,6 +4897,10 @@ class ChatViewModel(
                 )
             }
             addAll(createSearchTools(searchOptions))
+            // 联网开关同时注入直连抓取：没有配置搜索服务商时也能读用户给出的链接
+            if (agent.enableWebSearch) {
+                add(com.cjhsy.linkzone.data.ai.buildWebFetchTool())
+            }
             addAll(createSkillTools(agent.enabledSkills, llmRepository.getSkills()))
             // skill 创作工具：对话中创建/优化本地 skill（对齐 skill-creator 的对话驱动体验）
             addAll(createSkillWriteTools(
@@ -5014,7 +5018,7 @@ class ChatViewModel(
         "get_time_info", "device_info", "get_location",
         "contacts_query", "sms_query", "call_log_query", "calendar_query",
         "photo_query", "usage_stats",
-        "search_web", "scrape_web", "http_request",
+        "search_web", "scrape_web", "web_fetch", "http_request",
         "todo_write",
     )
 

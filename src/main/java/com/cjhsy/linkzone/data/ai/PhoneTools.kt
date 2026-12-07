@@ -64,6 +64,7 @@ internal fun buildPhoneControlTool(context: Context): Tool = Tool(
         - open_url: open a web page or custom scheme URL in the corresponding app/browser.
         - dial: open the dialer with a phone number pre-filled (the call is NOT placed automatically).
         - open_settings: open a system settings screen (section: general, wifi, bluetooth, location, apps, display, sound, storage, notification).
+        - open_map: open a map app at latitude/longitude or search for a place by query.
         - share: bring up the system share sheet with plain text.
         - flashlight: turn the torch/flashlight on or off.
         Only perform these actions when the user explicitly requests them.
@@ -75,7 +76,7 @@ internal fun buildPhoneControlTool(context: Context): Tool = Tool(
                     put("type", "string")
                     put("enum", buildJsonArray {
                         add("open_app"); add("open_url"); add("dial"); add("open_settings")
-                        add("share"); add("flashlight")
+                        add("open_map"); add("share"); add("flashlight")
                     })
                     put("description", "The phone action to perform.")
                 })
@@ -94,6 +95,22 @@ internal fun buildPhoneControlTool(context: Context): Tool = Tool(
                 put("settings_section", buildJsonObject {
                     put("type", "string")
                     put("description", "Section for open_settings: general/wifi/bluetooth/location/apps/display/sound/storage/usage/notification. 'usage' opens the Usage Access permission page (needed by the usage_stats tool). Defaults to general.")
+                })
+                put("latitude", buildJsonObject {
+                    put("type", "number")
+                    put("description", "Latitude for open_map.")
+                })
+                put("longitude", buildJsonObject {
+                    put("type", "number")
+                    put("description", "Longitude for open_map.")
+                })
+                put("query", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Place name or address to search for open_map. Use this when you have no coordinates.")
+                })
+                put("label", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Optional marker label for open_map when coordinates are given.")
                 })
                 put("text", buildJsonObject {
                     put("type", "string")
@@ -175,6 +192,60 @@ internal fun buildPhoneControlTool(context: Context): Tool = Tool(
                 listOf(UIMessagePart.Text(buildJsonObject {
                     put("success", true); put("action", "open_settings"); put("section", section)
                 }.toString()))
+            }
+
+            "open_map" -> {
+                val lat = params["latitude"]?.jsonPrimitive?.contentOrNull?.trim()
+                val lng = params["longitude"]?.jsonPrimitive?.contentOrNull?.trim()
+                val place = params["query"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                val label = params["label"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                if ((lat == null || lng == null) && place == null) {
+                    error("open_map requires latitude+longitude or query")
+                }
+                val geoUri = if (lat != null && lng != null) {
+                    val marker = label?.let { "(${Uri.encode(it)})" }.orEmpty()
+                    "geo:$lat,$lng?q=$lat,$lng$marker"
+                } else {
+                    "geo:0,0?q=${Uri.encode(place ?: "")}"
+                }
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(geoUri))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { appContext.startActivity(intent) }.fold(
+                    onSuccess = {
+                        listOf(UIMessagePart.Text(buildJsonObject {
+                            put("success", true); put("action", "open_map"); put("uri", geoUri)
+                        }.toString()))
+                    },
+                    onFailure = {
+                        // 设备没有安装地图 App：退回浏览器版地图，仍能把位置交给用户
+                        val webUrl = if (lat != null && lng != null) {
+                            "https://maps.google.com/?q=$lat,$lng"
+                        } else {
+                            "https://maps.google.com/?q=${Uri.encode(place ?: "")}"
+                        }
+                        runCatching {
+                            appContext.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(webUrl))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.fold(
+                            onSuccess = {
+                                listOf(UIMessagePart.Text(buildJsonObject {
+                                    put("success", true); put("action", "open_map"); put("url", webUrl)
+                                }.toString()))
+                            },
+                            onFailure = { e ->
+                                listOf(UIMessagePart.Text(buildJsonObject {
+                                    put("success", false)
+                                    put("error", "NO_MAP_APP")
+                                    put("message", "没有可用来打开地图的应用：${e.toUserMessage("")}")
+                                }.toString()))
+                            }
+                        )
+                    }
+                )
             }
 
             "share" -> {
