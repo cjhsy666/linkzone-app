@@ -60,7 +60,8 @@ internal fun buildPhoneControlTool(context: Context): Tool = Tool(
     name = "phone_control",
     description = """
         Control the Android phone through explicit actions:
-        - open_app: launch an installed app by package name (e.g. com.tencent.mm).
+        - open_app: launch an installed app by package name or visible app name (e.g. com.tencent.mm or 微信).
+        - list_apps: list launchable apps (name + package), optionally filtered by query.
         - open_url: open a web page or custom scheme URL in the corresponding app/browser.
         - dial: open the dialer with a phone number pre-filled (the call is NOT placed automatically).
         - open_settings: open a system settings screen (section: general, wifi, bluetooth, location, apps, display, sound, storage, notification, accessibility).
@@ -75,14 +76,14 @@ internal fun buildPhoneControlTool(context: Context): Tool = Tool(
                 put("action", buildJsonObject {
                     put("type", "string")
                     put("enum", buildJsonArray {
-                        add("open_app"); add("open_url"); add("dial"); add("open_settings")
+                        add("open_app"); add("list_apps"); add("open_url"); add("dial"); add("open_settings")
                         add("open_map"); add("share"); add("flashlight")
                     })
                     put("description", "The phone action to perform.")
                 })
                 put("package_name", buildJsonObject {
                     put("type", "string")
-                    put("description", "App package name for open_app.")
+                    put("description", "Package name or app name for open_app.")
                 })
                 put("url", buildJsonObject {
                     put("type", "string")
@@ -106,7 +107,7 @@ internal fun buildPhoneControlTool(context: Context): Tool = Tool(
                 })
                 put("query", buildJsonObject {
                     put("type", "string")
-                    put("description", "Place name or address to search for open_map. Use this when you have no coordinates.")
+                    put("description", "Place name/address for open_map, or optional name/package filter for list_apps.")
                 })
                 put("label", buildJsonObject {
                     put("type", "string")
@@ -129,24 +130,70 @@ internal fun buildPhoneControlTool(context: Context): Tool = Tool(
         val appContext = context.applicationContext
         when (val action = params["action"]?.jsonPrimitive?.contentOrNull) {
             "open_app" -> {
-                val pkg = params["package_name"]?.jsonPrimitive?.contentOrNull
+                val query = params["package_name"]?.jsonPrimitive?.contentOrNull?.trim()
                     ?: error("package_name is required for open_app")
-                val intent = appContext.packageManager.getLaunchIntentForPackage(pkg)
-                if (intent == null) {
+                val resolved = resolveApp(appContext, query)
+                if (resolved == null) {
                     listOf(UIMessagePart.Text(buildJsonObject {
                         put("success", false)
                         put("error", "APP_NOT_FOUND")
-                        put("message", "未安装包名为 $pkg 的应用，或该应用无可启动入口。")
+                        put("message", "未找到「$query」对应的可启动应用；先用 list_apps 查看名称和包名。")
                     }.toString()))
                 } else {
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    appContext.startActivity(intent)
-                    listOf(UIMessagePart.Text(buildJsonObject {
-                        put("success", true)
-                        put("action", "open_app")
-                        put("package_name", pkg)
-                    }.toString()))
+                    val (pkg, label) = resolved
+                    val intent = appContext.packageManager.getLaunchIntentForPackage(pkg)
+                    if (intent == null) {
+                        listOf(UIMessagePart.Text(buildJsonObject {
+                            put("success", false)
+                            put("error", "APP_NOT_FOUND")
+                            put("message", "应用「$label」($pkg) 没有可启动入口。")
+                        }.toString()))
+                    } else {
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        appContext.startActivity(intent)
+                        listOf(UIMessagePart.Text(buildJsonObject {
+                            put("success", true)
+                            put("action", "open_app")
+                            put("package_name", pkg)
+                            put("app_name", label)
+                        }.toString()))
+                    }
                 }
+            }
+
+            "list_apps" -> {
+                val query = params["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val pm = appContext.packageManager
+                val needle = query.lowercase()
+                val apps = pm.queryIntentActivities(
+                    Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0
+                )
+                    .mapNotNull { info ->
+                        val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                        val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(pkg)
+                        pkg to label
+                    }
+                    .distinctBy { it.first }
+                    .filter { (pkg, label) ->
+                        needle.isEmpty() ||
+                            label.lowercase().contains(needle) ||
+                            pkg.lowercase().contains(needle)
+                    }
+                    .sortedBy { it.second.lowercase() }
+                    .take(MAX_APP_LIST)
+                listOf(UIMessagePart.Text(buildJsonObject {
+                    put("success", true)
+                    put("action", "list_apps")
+                    put("count", apps.size)
+                    put("apps", buildJsonArray {
+                        apps.forEach { (pkg, label) ->
+                            add(buildJsonObject {
+                                put("name", label)
+                                put("package", pkg)
+                            })
+                        }
+                    })
+                }.toString()))
             }
 
             "open_url" -> {
@@ -302,6 +349,35 @@ internal fun buildPhoneControlTool(context: Context): Tool = Tool(
         }
     }
 )
+
+/** list_apps 返回上限，避免把几百个应用一次性塞进上下文 */
+private const val MAX_APP_LIST = 80
+
+/**
+ * 把包名或应用名解析成 (package, label)。
+ *
+ * 模型经常只知道「微信」而不知道 `com.tencent.mm`，所以先按包名精确匹配，
+ * 再按启动器里的可见名称精确 / 包含匹配。
+ */
+private fun resolveApp(context: Context, query: String): Pair<String, String>? {
+    if (query.isBlank()) return null
+    val pm = context.packageManager
+    runCatching { pm.getApplicationInfo(query, 0) }.getOrNull()?.let { info ->
+        val label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(query)
+        return info.packageName to label
+    }
+    val needle = query.lowercase()
+    val candidates = pm.queryIntentActivities(
+        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0
+    ).mapNotNull { info ->
+        val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+        val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(pkg)
+        Triple(pkg, label, label.lowercase())
+    }.distinctBy { it.first }
+    return (candidates.firstOrNull { it.third == needle }
+        ?: candidates.firstOrNull { it.third.contains(needle) })
+        ?.let { it.first to it.second }
+}
 
 /** 系统设置页面 section → Intent 映射，未知值回退主设置页 */
 private fun settingsIntent(section: String): Intent = when (section.lowercase()) {

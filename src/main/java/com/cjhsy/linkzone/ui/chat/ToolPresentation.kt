@@ -220,6 +220,10 @@ internal class ToolPresentation(
             "key" -> arg("key")
             "tap_xy" -> arg("x")?.let { x -> arg("y")?.let { y -> "($x, $y)" } }
 
+            // 交还用户 / 本机命令
+            "handoff" -> arg("reason")
+            "android_shell" -> arg("command")
+
             // 后台任务
             "job_output", "job_kill", "job_list" -> arg("job_id") ?: arg("id")
 
@@ -256,7 +260,7 @@ internal class ToolPresentation(
 
     companion object {
         private val CODE_SUMMARY_TOOLS = setOf(
-            "workspace_shell", "workspace_read_file", "workspace_write_file",
+            "workspace_shell", "android_shell", "workspace_read_file", "workspace_write_file",
             "workspace_edit_file", "workspace_grep", "workspace_glob",
             // 路径类同样用等宽：一眼能看出层级和扩展名
             "workspace_read_image", "present", "working_directory",
@@ -276,6 +280,7 @@ internal class ToolPresentation(
          */
         fun toneOf(name: String): ToolTone = when (name) {
             "workspace_shell", "job_output", "job_list", "job_kill" -> ToolTone.Terminal
+            "android_shell" -> ToolTone.Terminal
             "workspace_read_file", "workspace_glob", "workspace_read_image" -> ToolTone.Read
             "workspace_write_file", "workspace_edit_file" -> ToolTone.Edit
             // 交付文件归到 Read：它是「把已有的东西给你看」，不是产出
@@ -306,6 +311,7 @@ internal class ToolPresentation(
          */
         fun verbOf(name: String): String = when (name) {
             "workspace_shell" -> "运行"
+            "android_shell" -> "运行命令"
             "workspace_read_file" -> "读取"
             "workspace_write_file" -> "写入"
             "workspace_edit_file" -> "编辑"
@@ -323,6 +329,7 @@ internal class ToolPresentation(
             "workspace_read_image" -> "查看图片"
             "working_directory" -> "工作目录"
             "ask_user" -> "询问"
+            "handoff" -> "交还操作"
             "ask_user_for_photo" -> "请求照片"
             "subagent" -> "委派子任务"
             "use_skill" -> "调用技能"

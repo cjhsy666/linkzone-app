@@ -62,7 +62,12 @@ fun createLocalTools(
     if (options.contains(LocalToolOption.Clipboard)) add(buildClipboardTool(context))
     if (options.contains(LocalToolOption.NotifyUser)) add(buildNotifyUserTool(context))
     if (options.contains(LocalToolOption.Accessibility)) addAll(buildAccessibilityTools())
-    if (options.contains(LocalToolOption.AskUser)) add(buildAskUserTool(askUser))
+    if (options.contains(LocalToolOption.AndroidShell)) add(buildAndroidShellTool(context))
+    if (options.contains(LocalToolOption.AskUser)) {
+        add(buildAskUserTool(askUser))
+        // 交还用户：用同一个追问桥暂停，等用户完成手机上的敏感步骤
+        add(buildHandoffTool(askUser))
+    }
     if (options.contains(LocalToolOption.AskUserPhoto)) {
         add(buildAskUserPhotoTool(askPhoto, supportsImageInput))
     }
@@ -333,6 +338,53 @@ private fun buildAskUserTool(askUser: AskUserBridge): Tool = Tool(
     execute = { args ->
         // 挂起等待用户作答；用户停止生成时随协程取消
         listOf(UIMessagePart.Text(askUser.ask(args).toString()))
+    }
+)
+
+private fun buildHandoffTool(askUser: AskUserBridge): Tool = Tool(
+    name = "handoff",
+    description = """
+        Pause and hand the phone back to the user for a step the assistant must not do:
+        login, password, verification code, payment, system settings, or anything uncertain.
+        The conversation waits until the user finishes or stops. Use it instead of trying
+        to fill sensitive fields yourself.
+    """.trimIndent().replace("\n", " "),
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                put("reason", buildJsonObject {
+                    put("type", "string")
+                    put("description", "One sentence telling the user what to do on the phone.")
+                })
+            },
+            required = listOf("reason")
+        )
+    },
+    execute = { args ->
+        val reason = args.jsonObject["reason"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (reason.isEmpty()) error("reason is required")
+        val questions = buildJsonArray {
+            add(buildJsonObject {
+                put("id", "handoff")
+                put(
+                    "question",
+                    "请在手机上完成：$reason\n完成后选择「已完成」继续；选择「停止」结束本次任务。"
+                )
+                put("options", buildJsonArray {
+                    add("已完成")
+                    add("停止")
+                })
+                put("selection_type", "single")
+            })
+        }
+        val answers = askUser.ask(buildJsonObject { put("questions", questions) })
+        val raw = answers.toString()
+        val cancelled = raw.contains("停止")
+        listOf(UIMessagePart.Text(buildJsonObject {
+            put("ok", !cancelled)
+            if (cancelled) put("cancelled", true) else put("completed", true)
+            put("answer", raw)
+        }.toString()))
     }
 )
 

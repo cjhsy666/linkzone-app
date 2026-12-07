@@ -21,6 +21,11 @@ sealed class LocalToolOption {
     @SerialName("accessibility")
     object Accessibility : LocalToolOption()
 
+    /** 本机 Android sh 命令 android_shell（App uid，无 root，无需工作区） */
+    @Serializable
+    @SerialName("android_shell")
+    object AndroidShell : LocalToolOption()
+
     /** 剪贴板读写 clipboard_tool */
     @Serializable
     @SerialName("clipboard")

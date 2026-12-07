@@ -1128,7 +1128,8 @@ internal fun LocalToolSwitchList(
         Triple("通讯录", "按姓名或号码查询手机联系人", LocalToolOption.Contacts),
         Triple("短信与通话记录", "查询近期短信和通话记录（仅读取）", LocalToolOption.SmsCallLog),
         Triple("闹钟与定时器", "alarm_create / timer_create 定闹钟、倒计时；alarm_show 打开时钟 App 管理/删除", LocalToolOption.Reminder),
-        Triple("HTTP 请求", "http_request：让模型调用任意 HTTP 接口", LocalToolOption.HttpRequest)
+        Triple("HTTP 请求", "http_request：让模型调用任意 HTTP 接口", LocalToolOption.HttpRequest),
+        Triple("Android Shell", "android_shell：以本机 App 身份执行 sh 命令（无 root，无需工作区）", LocalToolOption.AndroidShell)
     )
     Column(modifier = modifier) {
         tools.forEach { (title, subtitle, option) ->

@@ -134,5 +134,6 @@ private val LOCAL_TOOLS_SYSTEM = listOf(
 
 private val LOCAL_TOOLS_EXTENDED = listOf(
     ToolInfo(LocalToolOption.Reminder, "闹钟与定时器", "alarm_create / timer_create / alarm_show：定闹钟、倒计时；系统闹钟的删除需打开时钟 App 操作"),
-    ToolInfo(LocalToolOption.HttpRequest, "HTTP 请求", "http_request：让模型调用任意 HTTP 接口")
+    ToolInfo(LocalToolOption.HttpRequest, "HTTP 请求", "http_request：让模型调用任意 HTTP 接口"),
+    ToolInfo(LocalToolOption.AndroidShell, "Android Shell", "android_shell：以本机 App 身份执行 sh 命令（无 root，无需工作区）")
 )
