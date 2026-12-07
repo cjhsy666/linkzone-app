@@ -80,6 +80,24 @@ fun Model.supportsTools(): Boolean {
 }
 
 /**
+ * 模型是否支持思考/推理（决定是否向 API 发送 thinking / reasoning 参数）。
+ *
+ * 优先级与 [supportsTools] 一致：模型显式声明的 abilities > 内置注册表。
+ *
+ * 为什么未知模型默认**不支持**：推理参数不是所有 OpenAI 兼容网关都认，
+ * 乱发会直接 400；而不发只会「不思考」，请求仍然成功。
+ *
+ * 为什么必须有注册表回退：手动添加的模型 abilities 恒为空，但模型选择器
+ * 会按注册表显示「🧠 思考」。若这里只认 abilities，就会出现「界面能开
+ * 思考、请求里一个参数都没有」——用户看到的就是「开了也没用」。
+ */
+fun Model.supportsReasoning(): Boolean {
+    if (ModelAbility.REASONING in abilities) return true
+    if (abilities.isNotEmpty()) return false
+    return ModelAbility.REASONING in ModelRegistry.MODEL_ABILITIES.getData(modelId)
+}
+
+/**
  * 请求预留给输出的 token 数。
  *
  * 不读 maxTokens：那个值是「用户想要多长」，默认经常是 null，

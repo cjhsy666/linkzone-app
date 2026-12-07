@@ -216,6 +216,18 @@ fun ChatScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val chatModels by viewModel.chatModels.collectAsStateWithLifecycle()
+    /*
+     * 当前会话模型是否支持思考。
+     *
+     * 模型选择器按「显式 abilities > 内置注册表」显示 🧠 标签，
+     * 推理等级用它同一份判定，才不会出现「等级能点、请求里却没参数」。
+     * null = 还没绑定模型（实际回退到默认模型），此时不禁用。
+     */
+    val reasoningSupported = remember(state.currentAgent?.chatModelId, chatModels) {
+        val ref = state.currentAgent?.chatModelId
+        if (ref.isNullOrBlank()) null
+        else chatModels.firstOrNull { it.ref == ref }?.supportsReasoning
+    }
     val quickMessages by viewModel.quickMessages.collectAsStateWithLifecycle()
     val skills by viewModel.skills.collectAsStateWithLifecycle()
     val mcpServers by viewModel.mcpServers.collectAsStateWithLifecycle()
@@ -701,6 +713,7 @@ fun ChatScreen(
     if (showExtensionSheet) {
         LocalExtensionSheet(
             agent = state.currentAgent,
+            reasoningSupported = reasoningSupported,
             skills = skills,
             prompts = allPrompts,
             lorebooks = allLorebooks,

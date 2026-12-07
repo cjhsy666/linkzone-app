@@ -33,7 +33,7 @@ import com.cjhsy.linkzone.ai.core.TokenUsage
 import com.cjhsy.linkzone.ai.provider.BuiltInTools
 import com.cjhsy.linkzone.ai.provider.Modality
 import com.cjhsy.linkzone.ai.provider.Model
-import com.cjhsy.linkzone.ai.provider.ModelAbility
+import com.cjhsy.linkzone.ai.provider.supportsReasoning
 import com.cjhsy.linkzone.ai.provider.supportsTools
 import com.cjhsy.linkzone.ai.provider.ModelType
 import com.cjhsy.linkzone.ai.provider.Provider
@@ -419,7 +419,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                     add(JsonPrimitive("IMAGE"))
                 })
             }
-            if (params.model.abilities.contains(ModelAbility.REASONING)) {
+            if (params.model.supportsReasoning()) {
                 put("thinkingConfig", buildJsonObject {
                     put("includeThoughts", true)
 

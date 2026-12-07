@@ -34,7 +34,7 @@ import com.cjhsy.linkzone.ai.core.ReasoningLevel
 import com.cjhsy.linkzone.ai.core.TokenUsage
 import com.cjhsy.linkzone.ai.provider.Modality
 import com.cjhsy.linkzone.ai.provider.Model
-import com.cjhsy.linkzone.ai.provider.ModelAbility
+import com.cjhsy.linkzone.ai.provider.supportsReasoning
 import com.cjhsy.linkzone.ai.provider.supportsTools
 import com.cjhsy.linkzone.ai.provider.ProviderSetting
 import com.cjhsy.linkzone.ai.provider.TextGenerationResult
@@ -259,7 +259,7 @@ class ChatCompletionsAPI(
                 }
             }
 
-            if (params.model.abilities.contains(ModelAbility.REASONING)) {
+            if (params.model.supportsReasoning()) {
                 val level = params.reasoningLevel
                 when (host) {
                     "openrouter.ai" -> {

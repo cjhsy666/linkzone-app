@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -419,6 +420,8 @@ private fun mcpStatusLabel(status: McpStatus?): String = when (status) {
 @Composable
 internal fun LocalExtensionSheet(
     agent: LlmAgent?,
+    /** 当前会话模型是否支持思考；false 时推理等级置灰并给出提示，null 表示未知（不禁用） */
+    reasoningSupported: Boolean? = null,
     skills: List<LlmSkill>,
     prompts: List<com.cjhsy.linkzone.data.model.LlmPrompt>,
     lorebooks: List<com.cjhsy.linkzone.data.model.LlmLorebook>,
@@ -546,8 +549,12 @@ internal fun LocalExtensionSheet(
                 }
                 // 推理等级
                 item {
+                    val reasoningAvailable = reasoningSupported != false
                     LazyRow(
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .alpha(if (reasoningAvailable) 1f else 0.45f),
                         contentPadding = PaddingValues(horizontal = 20.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -560,7 +567,9 @@ internal fun LocalExtensionSheet(
                                 else MaterialTheme.colorScheme.surface,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .clickable { onUpdate { it.copy(reasoningLevel = level) } }
+                                    .clickable(enabled = reasoningAvailable) {
+                                        onUpdate { it.copy(reasoningLevel = level) }
+                                    }
                             ) {
                                 Text(
                                     text = reasoningLevelLabel(level),
@@ -571,6 +580,16 @@ internal fun LocalExtensionSheet(
                                 )
                             }
                         }
+                    }
+                }
+                if (reasoningSupported == false) {
+                    item {
+                        Text(
+                            text = "当前模型不支持思考，换一个带 🧠 的模型后推理等级才会生效",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+                        )
                     }
                 }
                 // 温度 / TopP / 最大 Token
