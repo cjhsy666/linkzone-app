@@ -3,7 +3,6 @@ package com.cjhsy.linkzone.ai.exec
 import com.cjhsy.linkzone.ai.core.MessageRole
 import com.cjhsy.linkzone.ai.core.TokenUsage
 import com.cjhsy.linkzone.ai.ui.StreamChunk
-import com.cjhsy.linkzone.ai.ui.UIMessage
 import com.cjhsy.linkzone.ai.ui.UIMessageAnnotation
 import com.cjhsy.linkzone.ai.ui.UIMessagePart
 import kotlinx.coroutines.CancellationException

@@ -39,7 +39,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cjhsy.linkzone.ai.exec.StepSpan
-import com.cjhsy.linkzone.ai.exec.ToolPreview
 import kotlinx.coroutines.delay
 import java.util.Locale
 
