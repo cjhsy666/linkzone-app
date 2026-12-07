@@ -813,7 +813,7 @@ private fun AgentEditor(
                 )
                 SwitchRow(
                     title = "联网搜索",
-                    desc = "search_web / scrape_web",
+                    desc = "search_web / scrape_web / web_fetch",
                     checked = agent.enableWebSearch,
                     onCheckedChange = { v -> viewModel.updateEditing { it.copy(enableWebSearch = v) } }
                 )

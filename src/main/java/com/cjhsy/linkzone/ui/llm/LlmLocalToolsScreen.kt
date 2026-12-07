@@ -118,6 +118,7 @@ private val LOCAL_TOOLS_SYSTEM = listOf(
     ToolInfo(LocalToolOption.TimeInfo, "时间查询", "查询设备当前日期、时间与时区"),
     ToolInfo(LocalToolOption.Clipboard, "剪贴板读写", "读取或写入剪贴板文本"),
     ToolInfo(LocalToolOption.NotifyUser, "通知提醒", "notify_user：在通知栏发一条提醒（需通知权限）", listOf("通知")),
+    ToolInfo(LocalToolOption.Accessibility, "无障碍操作", "screen / tap / type / scroll / key / tap_xy：读屏并点按、输入、滚动（需在系统设置开启无障碍服务）", listOf("无障碍服务")),
     ToolInfo(LocalToolOption.AskUser, "主动追问", "信息不足时暂停生成向你提问（可跳过）"),
     ToolInfo(LocalToolOption.AskUserPhoto, "请求选图", "ask_user_for_photo：模型要图时弹系统相册让你选（无需权限）"),
     ToolInfo(LocalToolOption.PhotoSearch, "相册搜索", "photo_query：静默按时间/相册/关键词搜图并回传", listOf("图片")),

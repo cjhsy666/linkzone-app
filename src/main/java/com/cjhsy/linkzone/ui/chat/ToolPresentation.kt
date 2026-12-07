@@ -212,6 +212,14 @@ internal class ToolPresentation(
             // 技能
             "use_skill", "create_skill", "update_skill" -> arg("name")
 
+            // 无障碍操作
+            "screen" -> null
+            "tap" -> arg("id")?.let { "元素 $it" }
+            "type" -> arg("text")
+            "scroll" -> arg("direction")
+            "key" -> arg("key")
+            "tap_xy" -> arg("x")?.let { x -> arg("y")?.let { y -> "($x, $y)" } }
+
             // 后台任务
             "job_output", "job_kill", "job_list" -> arg("job_id") ?: arg("id")
 
@@ -279,6 +287,9 @@ internal class ToolPresentation(
             "todo_write", "ask_user", "ask_user_for_photo",
             "create_goal", "get_goal", "update_goal" -> ToolTone.Plan
             "image_generate" -> ToolTone.Media
+            "screen", "scroll" -> ToolTone.Read
+            "type" -> ToolTone.Edit
+            "tap", "tap_xy", "key" -> ToolTone.Neutral
             "use_skill", "create_skill", "update_skill" -> ToolTone.Plan
             else -> when {
                 // MCP 工具形如 mcp__server__tool
@@ -341,6 +352,12 @@ internal class ToolPresentation(
             "photo_query" -> "查询照片"
             "usage_stats" -> "用量统计"
             "eval_javascript" -> "执行脚本"
+            "screen" -> "读取屏幕"
+            "tap" -> "点击"
+            "type" -> "输入文字"
+            "scroll" -> "滚动"
+            "key" -> "系统按键"
+            "tap_xy" -> "坐标手势"
             else -> when {
                 // MCP 工具：取最后一段做动词名，比整串 mcp__github__search 好读
                 name.startsWith("mcp__") -> name.substringAfterLast("__").ifBlank { name }

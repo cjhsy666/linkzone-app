@@ -16,6 +16,11 @@ sealed class LocalToolOption {
     @SerialName("time_info")
     object TimeInfo : LocalToolOption()
 
+    /** 无障碍手机操控 screen / tap / type / scroll / key / tap_xy（需系统无障碍服务） */
+    @Serializable
+    @SerialName("accessibility")
+    object Accessibility : LocalToolOption()
+
     /** 剪贴板读写 clipboard_tool */
     @Serializable
     @SerialName("clipboard")

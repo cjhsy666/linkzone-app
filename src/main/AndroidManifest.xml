@@ -89,6 +89,21 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- 无障碍手机操控：读屏 + 点按 / 输入 / 滚动 / 系统键。
+             必须由用户在系统无障碍设置里手动开启，App 无法自行授权 -->
+        <service
+            android:name=".service.PhoneAccessibilityService"
+            android:exported="true"
+            android:label="@string/accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
         <!-- 拍照：向系统相机交付临时文件 URI -->
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">灵臻</string>
+    <string name="accessibility_service_label">灵臻手机操控</string>
+    <string name="accessibility_service_description">允许灵臻读取当前屏幕并执行点击、输入、滚动与系统按键。开启后智能体才能操作其他应用；关闭即停止。</string>
 </resources>

@@ -63,7 +63,7 @@ internal fun buildPhoneControlTool(context: Context): Tool = Tool(
         - open_app: launch an installed app by package name (e.g. com.tencent.mm).
         - open_url: open a web page or custom scheme URL in the corresponding app/browser.
         - dial: open the dialer with a phone number pre-filled (the call is NOT placed automatically).
-        - open_settings: open a system settings screen (section: general, wifi, bluetooth, location, apps, display, sound, storage, notification).
+        - open_settings: open a system settings screen (section: general, wifi, bluetooth, location, apps, display, sound, storage, notification, accessibility).
         - open_map: open a map app at latitude/longitude or search for a place by query.
         - share: bring up the system share sheet with plain text.
         - flashlight: turn the torch/flashlight on or off.
@@ -94,7 +94,7 @@ internal fun buildPhoneControlTool(context: Context): Tool = Tool(
                 })
                 put("settings_section", buildJsonObject {
                     put("type", "string")
-                    put("description", "Section for open_settings: general/wifi/bluetooth/location/apps/display/sound/storage/usage/notification. 'usage' opens the Usage Access permission page (needed by the usage_stats tool). Defaults to general.")
+                    put("description", "Section for open_settings: general/wifi/bluetooth/location/apps/display/sound/storage/usage/notification/accessibility. 'usage' opens the Usage Access permission page (needed by the usage_stats tool); 'accessibility' opens the accessibility service list (needed by screen/tap/type tools). Defaults to general.")
                 })
                 put("latitude", buildJsonObject {
                     put("type", "number")
@@ -313,6 +313,7 @@ private fun settingsIntent(section: String): Intent = when (section.lowercase())
     "sound" -> Intent(Settings.ACTION_SOUND_SETTINGS)
     "storage" -> Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
     "usage" -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+    "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
     "notification" -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
         .putExtra(Settings.EXTRA_APP_PACKAGE, "com.cjhsy.linkzone")
     else -> Intent(Settings.ACTION_SETTINGS)

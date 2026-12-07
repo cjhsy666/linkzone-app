@@ -1107,6 +1107,11 @@ internal fun LocalToolSwitchList(
         Triple("时间查询", "查询设备当前日期、时间与时区", LocalToolOption.TimeInfo),
         Triple("剪贴板", "读取或写入剪贴板文本", LocalToolOption.Clipboard),
         Triple("通知提醒", "notify_user：在通知栏发一条提醒（需通知权限）", LocalToolOption.NotifyUser),
+        Triple(
+            "无障碍操作",
+            "screen / tap / type / scroll / key：读屏并操作其他应用（需在系统设置开启无障碍服务）",
+            LocalToolOption.Accessibility
+        ),
         Triple("主动追问", "信息不足时暂停生成向你提问（可跳过）", LocalToolOption.AskUser),
         Triple("请求选图", "ask_user_for_photo：模型要图时弹系统相册让你选", LocalToolOption.AskUserPhoto),
         Triple("相册搜索", "photo_query：静默按时间/相册/关键词搜图（需图片权限）", LocalToolOption.PhotoSearch),
@@ -1136,6 +1141,17 @@ internal fun LocalToolSwitchList(
                     onToggle(option, !enabled)
                     // 开启时顺带申请该工具所需的运行时权限（拒绝不影响开关状态，调用时会再次提示）
                     if (!enabled) {
+                        // 无障碍服务只能由用户在系统设置里开启，这里直接把用户送到设置页
+                        if (option is LocalToolOption.Accessibility &&
+                            !com.cjhsy.linkzone.service.PhoneAccessibilityService.isConnected()
+                        ) {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        }
                         // 「使用情况访问」为特殊权限：只能跳系统设置页让用户手动授权
                         if (option is LocalToolOption.UsageStats &&
                             !com.cjhsy.linkzone.data.ai.hasUsageStatsPermission(context)

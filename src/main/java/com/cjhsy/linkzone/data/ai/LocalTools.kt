@@ -61,6 +61,7 @@ fun createLocalTools(
     if (options.contains(LocalToolOption.TimeInfo)) add(buildTimeInfoTool())
     if (options.contains(LocalToolOption.Clipboard)) add(buildClipboardTool(context))
     if (options.contains(LocalToolOption.NotifyUser)) add(buildNotifyUserTool(context))
+    if (options.contains(LocalToolOption.Accessibility)) addAll(buildAccessibilityTools())
     if (options.contains(LocalToolOption.AskUser)) add(buildAskUserTool(askUser))
     if (options.contains(LocalToolOption.AskUserPhoto)) {
         add(buildAskUserPhotoTool(askPhoto, supportsImageInput))
