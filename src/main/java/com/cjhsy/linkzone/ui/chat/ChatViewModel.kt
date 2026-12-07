@@ -2406,6 +2406,7 @@ class ChatViewModel(
                 toolApproval = pendingApprovalRequests[conv.id],
                 error = null,
                 todos = todoStore.load(conv.id),
+                /*
                  * 轨迹跟着会话走：不清的话，切到 B 会话点开轨迹会看到
                  * A 会话的段落（或上一轮那根已经封口的条）。这和 todos/goal
                  * 是同一类状态 —— 它们都必须与 currentConvId 同时切换。
