@@ -43,6 +43,10 @@
     <!-- 定时闹钟工具：调用系统闹钟 App 创建闹钟 -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
+    <!-- Shizuku：让 App 可向 Shizuku 申请以 shell(UID 2000) 执行命令。
+         provider 库的清单也会自动合并同名权限，这里显式声明便于审阅。 -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
     <!-- 朗读（TtsPlayer）：targetSdk 30+ 包可见性过滤，需声明才能发现系统 TTS 引擎；
          缺失时部分国产 ROM（小米等）解析 TTS 引擎直接崩溃 -->
     <queries>
@@ -66,6 +70,9 @@
         <intent>
             <action android:name="android.intent.action.SHOW_ALARMS" />
         </intent>
+        <!-- Shizuku：检测是否安装 / 拉起 Shizuku App（Android 11+ 包可见性过滤，
+             不声明的话 getApplicationInfo / getLaunchIntentForPackage 都拿不到） -->
+        <package android:name="moe.shizuku.privileged.api" />
     </queries>
 
     <application
@@ -131,6 +138,16 @@
                 <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
             </intent-filter>
         </provider>
+
+        <!-- Shizuku binder 接收端：Shizuku / Sui 通过它把 binder 交给本 App，
+             并在 onCreate 里调用 Sui.init。没有它就收不到 binder，pingBinder 永远 false。 -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 
 </manifest>

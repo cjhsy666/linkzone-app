@@ -7,6 +7,7 @@ import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import com.cjhsy.linkzone.core.network.MediaAuth
 import com.cjhsy.linkzone.di.appModule
+import com.cjhsy.linkzone.shizuku.ShizukuShell
 import okhttp3.OkHttpClient
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
@@ -25,6 +26,9 @@ class LinkZoneApp : Application(), ImageLoaderFactory {
             modules(appModule)
         }
         migrateLegacyPlaintextSecrets()
+        // Shizuku：注册 binder / 授权状态监听，供 android_shell 选用 shell(UID 2000) 执行。
+        // ShizukuProvider 在 Application 之前已接收 binder，sticky 监听会立即回放当前状态。
+        ShizukuShell.init(this)
     }
 
     /**

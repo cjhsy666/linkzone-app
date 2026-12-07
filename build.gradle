@@ -72,6 +72,8 @@ android {
     }
     buildFeatures {
         compose true
+        // Shizuku UserService 的 Binder 接口用 AIDL 定义（IUserShell.aidl）
+        aidl true
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -183,6 +185,12 @@ dependencies {
 
     // PDF 文档文本提取（本地 AI 附件解析；DOCX/PPTX/XLSX/EPUB 走内置 Zip+XmlPullParser 零依赖）
     implementation 'com.tom-roush:pdfbox-android:2.0.27.0'
+
+    // Shizuku：让 android_shell 可选用 shell(UID 2000) 身份执行命令（需用户在 Shizuku App 授权）。
+    // api 提供 Shizuku 静态门面；provider 提供 ShizukuProvider（自动初始化 Sui 并接收 binder），
+    // 其清单会自动合并 moe.shizuku.manager.permission.API_V23。版本对齐 dshgo 参考实现。
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
 
     // 纯 JVM 单元测试（src/test，不依赖设备）：凭证围栏、时间戳归一化等纯函数
     testImplementation 'junit:junit:4.13.2'
