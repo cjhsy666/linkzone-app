@@ -8,7 +8,7 @@ import kotlinx.serialization.Serializable
  *
  * # 为什么需要这样一个端点
  *
- * 单机部署（一台机器一个主人）里用户没有账号可登，但服务端 /user/*
+ * 单机部署（一台机器一个主人）里用户没有账号可登，但服务端 /user 前缀
  * 下的每个端点都要 Bearer token —— 包括 APP 连服务端智能体用的
  * SSE（`/user/agents/:id/sessions/:conv/events`）。
  *
@@ -35,7 +35,7 @@ data class LocalSessionResponse(
      * 单机模式下没有第二个账号可登，留着这些按钮只会让人点进去看到
      * 一个必然失败的流程。
      *
-     * 它是**提示**而不是权限依据：真正的边界在服务端（端点是否注册）。
+     * 它是提示而不是权限依据：真正的边界在服务端（端点是否注册）。
      */
     @SerialName("single_user_mode") val singleUserMode: Boolean = false,
 )
