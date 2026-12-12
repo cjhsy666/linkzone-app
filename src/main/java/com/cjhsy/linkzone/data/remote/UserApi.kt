@@ -23,6 +23,23 @@ interface UserApi {
     @POST("api/v1/user/login")
     suspend fun login(@Body body: LoginRequest): ApiEnvelope<LoginResponse>
 
+    /**
+     * 单机模式：免密换取本机 token。
+     *
+     * # 它只在服务端开着单机模式时存在
+     *
+     * 服务端按配置决定是否注册这条路由（`system.server.single_user_mode`）。
+     * 未注册时调用会得到 404 —— 那不是错误处理能兜住的情况，而是
+     * 「这台服务器不是单机部署」，调用方据此回落到密码登录。
+     *
+     * # 为什么响应类型不复用 [LoginResponse]
+     *
+     * 见 [LocalSessionResponse] 的注释：多一个恒为 true 的
+     * `single_user_mode`，用来让 APP 隐藏多租户语义的入口。
+     */
+    @POST("api/v1/user/session/local")
+    suspend fun localSession(): ApiEnvelope<LocalSessionResponse>
+
     @POST("api/v1/user/logout")
     suspend fun logout(): ApiEnvelope<EmptyData?>
 

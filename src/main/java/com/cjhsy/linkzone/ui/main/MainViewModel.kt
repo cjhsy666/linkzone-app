@@ -24,7 +24,8 @@ class MainViewModel(
     private val tokenHolder: TokenHolder,
     private val socketManager: ChatSocketManager,
     private val secureStore: com.cjhsy.linkzone.core.storage.SecureStore,
-    private val cloudChatStore: com.cjhsy.linkzone.data.repository.CloudChatStore
+    private val cloudChatStore: com.cjhsy.linkzone.data.repository.CloudChatStore,
+    private val localSession: com.cjhsy.linkzone.data.repository.LocalSessionRepository,
 ) : ViewModel() {
 
     private val _profile = MutableStateFlow<UserProfile?>(null)
@@ -42,6 +43,17 @@ class MainViewModel(
     private val _guest = MutableStateFlow(false)
     val guest: StateFlow<Boolean> = _guest.asStateFlow()
 
+    /**
+     * 是否单机模式（服务端自报）。
+     *
+     * UI 据此隐藏「退出登录 / 注册」：单机模式没有第二个账号可登，
+     * 留着这些入口只会让人点进一个必然失败的流程。
+     *
+     * 它不是权限依据——真正的边界在服务端（那条路由是否注册）。
+     */
+    private val _singleUserMode = MutableStateFlow(false)
+    val singleUserMode: StateFlow<Boolean> = _singleUserMode.asStateFlow()
+
     init {
         if (secureStore.isLoggedIn()) {
             // 登录后**不**立刻建连接：用户可能只想用本机通道。
@@ -53,13 +65,41 @@ class MainViewModel(
             refresh()
             observeSessionExpired()
         } else {
-            // 游客模式：绝不能调 loadProfile / connect。
+            // 无登录态时先试单机免密换票。
             //
-            // loadProfile 无 token 会 401 → TokenAuthenticator 尝试 refresh 也失败
-            // → tokenHolder.sessionExpired = true → 上面 observeSessionExpired 把用户
-            // 踢回登录页。也就是说「只是想用本地 AI」的人会被瞬间弹回登录墙。
-            // connect 则会开一个永不成功的重连循环，白耗电。
-            _guest.value = true
+            // # 为什么放在这里而不是登录页
+            //
+            // 单机部署下用户**没有账号可输**，把换票放在登录页意味着：
+            // 开 APP → 看到登录墙 → 点什么才能用。而正确的体验是
+            // 开 APP 直接可用（这台机器就他一个人）。
+            //
+            // # 多租户部署下这一步的代价
+            //
+            // 一次 POST，服务端返回 404（端点未注册），于是回落到游客态。
+            // 404 被 tryLocalSession 判为「不是单机部署」而不是异常，
+            // 所以不会触发错误提示，也不会让用户看到无意义的报错。
+            //
+            // # 为什么必须等它完成才置 _guest
+            //
+            // 先置 guest=true 再换票的话，UI 会先渲染游客态（藏起账号入口），
+            // 换票成功后再切回来 —— 用户会看到一次闪动。
+            viewModelScope.launch {
+                val ok = runCatching { localSession.tryLocalSession() }
+                    .getOrNull() != null
+                if (ok) {
+                    _singleUserMode.value = true
+                    refresh()
+                    observeSessionExpired()
+                } else {
+                    // 游客模式：绝不能调 loadProfile / connect。
+                    //
+                    // loadProfile 无 token 会 401 → TokenAuthenticator 尝试 refresh 也失败
+                    // → tokenHolder.sessionExpired = true → 上面 observeSessionExpired 把用户
+                    // 踢回登录页。也就是说「只是想用本地 AI」的人会被瞬间弹回登录墙。
+                    // connect 则会开一个永不成功的重连循环，白耗电。
+                    _guest.value = true
+                }
+            }
         }
     }
 
