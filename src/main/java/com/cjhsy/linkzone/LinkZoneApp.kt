@@ -21,6 +21,10 @@ class LinkZoneApp : Application(), ImageLoaderFactory {
         // 必须**最先**装：晚于 startKoin 的话，Koin 里某些单例的初始化
         // 协程若抛异常仍是闪退。
         com.cjhsy.linkzone.core.coroutine.SafeCoroutine.install()
+        // 必须早于 startKoin：Koin 构造 Retrofit 时要读 baseUrl。
+        // 晚一步就会用出厂地址建好客户端，用户配的地址永远不生效
+        // ——表现是「填了地址但连的还是默认服务器」。
+        com.cjhsy.linkzone.core.network.ServerConfig.init(this)
         startKoin {
             androidContext(this@LinkZoneApp)
             modules(appModule)

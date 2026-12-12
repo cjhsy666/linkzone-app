@@ -50,8 +50,25 @@ import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.util.concurrent.TimeUnit
 
-/** 后端 Base URL（结尾必须带 /） */
-const val BASE_URL = "http://www.linkzone.cc.cd:8808/"
+/**
+ * 后端 Base URL 的**兼容入口**。
+ *
+ * # 为什么还留着这个名字
+ *
+ * 它原先是一个真正的编译期常量，被 9 个文件、21 处引用。改成运行时可配
+ * 之后，那些引用点（头像 URL 拼接、媒体鉴权、SSE 地址）仍然需要「当前地址」。
+ *
+ * 这里保留同名属性，但值改为读 [ServerConfig] —— 于是所有既有调用点
+ * 一行不改就自动跟着用户配置走。若删掉它再逐个改成 `ServerConfig.baseUrl`，
+ * 21 处里漏一处就是「头像加载不出来」这种难定位的问题（那处会用出厂地址
+ * 去取一个只存在于用户自己服务器上的资源）。
+ *
+ * # 代价
+ *
+ * 它不再是编译期常量，不能用在 `when` 分支或注解里。实测现有 21 处都是
+ * 运行时读取（URL 拼接、请求构造），没有一处是编译期用途。
+ */
+val BASE_URL: String get() = com.cjhsy.linkzone.core.network.ServerConfig.baseUrl
 
 private const val REFRESH_QUALIFIER = "refresh_api"
 
@@ -270,6 +287,14 @@ val appModule = module {
     // 依赖倒置：HarnessApi / HarnessStreamClient / LocalChatStore
     single { com.cjhsy.linkzone.data.repository.HarnessChatStore(get(), get(), get(), get(), get()) }
 
+    // 单机模式的免密换票。与 AuthRepository 并列：两者拿到的票完全相同，
+    // 只是前置条件不同（无需账号 vs 需账号）。
+    single {
+        com.cjhsy.linkzone.data.repository.LocalSessionRepository(
+            userApi = get(), secureStore = get(), tokenHolder = get(), socketManager = get()
+        )
+    }
+
     single { LlmRepository(androidContext(), get(), get()) }
 
     // LLM 功能域偏好（WebDAV/翻译/历史保留工具调用等开关）
@@ -304,7 +329,7 @@ val appModule = module {
     viewModel { WalletViewModel(get()) }
     viewModel { SignInViewModel(get()) }
     viewModel { NotificationViewModel(get()) }
-    viewModel { MainViewModel(get(), get(), get(), get(), get(), get()) }
+    viewModel { MainViewModel(get(), get(), get(), get(), get(), get(), get()) }
     viewModel { ChatViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), androidContext()) }
     viewModel { LlmProviderViewModel(get(), get()) }
     viewModel { LlmAgentViewModel(get(), get()) }
