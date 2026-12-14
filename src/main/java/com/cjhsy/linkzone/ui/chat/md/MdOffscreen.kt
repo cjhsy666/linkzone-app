@@ -17,6 +17,8 @@ import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -327,14 +329,19 @@ fun rememberOffscreenRender(
 ): MdOffscreen.Result? {
     val context = LocalContext.current
     val key = MdOffscreen.keyOf(page, renderFn, content, tint)
-    val result = MdOffscreen.results[key]
-    // 仅在结果为空时请求：覆盖首次渲染，也覆盖位图被 LruCache 淘汰后结果消失的情况
-    // （此时重新渲染，界面不会永久停在占位）；Ready/Failed 均不重复触发
-    LaunchedEffect(key, result) {
-        if (result == null) {
+    val published = MdOffscreen.results[key]
+    // 可见期间保留已发布结果。不能直接以 results[key] 为唯一界面状态：
+    // 一张新图写入 LruCache 淘汰另一张图时，entryRemoved 会把后者清成 null，
+    // 后者又请求渲染并淘汰前者，多张图就在「占位 → 渲染 → 被淘汰」之间无限循环。
+    // remember 随组件离开组合释放，因此离屏后仍可正常回收，重新进入组合时才按需重渲。
+    val retained = remember(key) { mutableStateOf(published) }
+    LaunchedEffect(key, published) {
+        if (published != null) {
+            retained.value = published
+        } else if (retained.value == null) {
             delay(300)
             MdOffscreen.request(context.applicationContext, page, renderFn, content, maxWidthPx, tint, transparent)
         }
     }
-    return result
+    return retained.value
 }
