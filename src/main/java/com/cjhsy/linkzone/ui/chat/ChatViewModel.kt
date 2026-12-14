@@ -542,8 +542,11 @@ class ChatViewModel(
      *
      * 选择器点某个智能体走这里。与 [selectHost] 的区别：[selectHost] 只切通道
      * （抽屉换成该通道的全部会话），这里还要落到具体某个智能体上。
+     *
+     * @param startNew true 表示本次点击的意图是「新建会话」，即使已有历史也直接创建；
+     * false 仍是普通的「切换智能体」，打开最近一条会话。
      */
-    fun openAgent(target: com.cjhsy.linkzone.core.host.HostRef) {
+    fun openAgent(target: com.cjhsy.linkzone.core.host.HostRef, startNew: Boolean = false) {
         val channel = target.channel()
         if (_activeHost.value != channel) {
             _activeHost.value = channel
@@ -553,7 +556,7 @@ class ChatViewModel(
         viewModelScope.launch {
             // 换宿主（可能换通道）：不是同一通道内的并行，旧任务的会话已不在视图里
             settleAllGenerations()
-            val recent = conversations.value
+            val recent = if (startNew) null else conversations.value
                 .filter { ConversationHostGrouping.hostOf(it) == target }
                 .maxByOrNull { com.cjhsy.linkzone.core.time.toEpochMillis(it.lastTime) }
             if (recent != null) {
@@ -696,7 +699,7 @@ class ChatViewModel(
         }
         val agents = agentsInChannel(channel)
         if (agents.size == 1) {
-            openAgent(agents.first())
+            openAgent(agents.first(), startNew = true)
             return false
         }
         // 0 个（还没拉取/没配置）或多个：交给调用方弹选择器

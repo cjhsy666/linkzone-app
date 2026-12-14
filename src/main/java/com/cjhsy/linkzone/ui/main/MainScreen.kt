@@ -288,7 +288,8 @@ fun MainScreen(
             onPickServer = { agent ->
                 showEnginePicker = false
                 chatViewModel.openAgent(
-                    com.cjhsy.linkzone.core.host.HostRef.account(agent.id)
+                    com.cjhsy.linkzone.core.host.HostRef.account(agent.id),
+                    startNew = pickerChannelOnly,
                 )
             },
             onPickCloud = {
@@ -298,13 +299,15 @@ fun MainScreen(
             onPickLocal = { agent ->
                 showEnginePicker = false
                 chatViewModel.openAgent(
-                    com.cjhsy.linkzone.core.host.HostRef.local(agent.id)
+                    com.cjhsy.linkzone.core.host.HostRef.local(agent.id),
+                    startNew = pickerChannelOnly,
                 )
             },
             onPickRemote = { serverId, agent ->
                 showEnginePicker = false
                 chatViewModel.openAgent(
-                    com.cjhsy.linkzone.core.host.HostRef.remote(serverId, agent.id)
+                    com.cjhsy.linkzone.core.host.HostRef.remote(serverId, agent.id),
+                    startNew = pickerChannelOnly,
                 )
             },
             onManageAgents = {
