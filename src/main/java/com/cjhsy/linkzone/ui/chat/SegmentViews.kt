@@ -112,6 +112,14 @@ fun SegmentContent(
      */
     fillWidth: Boolean = true,
     /**
+     * 工具行是否播放入场动画。
+     *
+     * 只有**正在流式生成的那条消息**传 true。历史消息千万不能传 true：LazyColumn
+     * 滑出视口会销毁条目，往上翻时重新组装，入场动画（淡入 + 高度从 0 长高，
+     * 240ms）就会对每一条历史工具行重播一遍——既不符合语义，也是滑动卡顿的大头。
+     */
+    animateEnter: Boolean = false,
+    /**
      * 正文覆盖文本（打字 pacing 用）：非 null 时，最后一段正文按该文本渲染。
      *
      * 只覆盖**最后一个** text/markdown 段：pacing 的目标就是「正在生成的那段」，
@@ -159,7 +167,14 @@ fun SegmentContent(
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             // enterIndex 按序号错开入场动画（每项 30ms，最多 8 项）。
                             // 这三个是同时出现的（同一批工具调用），错开才不显得齐刷刷。
-                            run.forEachIndexed { idx, seg -> ToolCallRow(seg, onSurface, enterIndex = idx) }
+                            // 仅流式消息传 animateEnter，历史消息 -1 = 不参与动画。
+                            run.forEachIndexed { idx, seg ->
+                                ToolCallRow(
+                                    seg,
+                                    onSurface,
+                                    enterIndex = if (animateEnter) idx else -1,
+                                )
+                            }
                         }
                     }
                     i = j

@@ -475,6 +475,9 @@ fun MessageItemView(
                             onOpenFile = onOpenFile,
                             onOpenTrace = onOpenTrace,
                             onMediaLongClick = { if (interactionsEnabled) menuOpen = true },
+                            // 工具行入场动画只给正在生成的消息：历史消息滚动进入视口时
+                            // 条目会被重新组装，若也动画就是「每翻一屏都淡入一次」。
+                            animateEnter = streaming,
                             // 打字 pacing：只截取显示长度，其余原样传给渲染器。
                             // pacedText 为 null（非流式）时不做覆盖。
                             streamingTextOverride = pacedText?.let { shown ->
