@@ -130,6 +130,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -170,6 +172,7 @@ import com.cjhsy.linkzone.ui.components.AutoAIIcon
 import com.cjhsy.linkzone.ui.navigation.Routes
 import com.cjhsy.linkzone.ui.theme.SuccessGreen
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
 
@@ -1334,14 +1337,24 @@ private fun MessageList(
     // ---------- 键盘弹起贴底跟随 ----------
     // 外层 imePadding 使列表视口随键盘缩短：原本贴底时逐帧钉底（复用流式跟随的
     // followStream 判定，只在用户上翻看历史时才不跟随），最新消息不被键盘遮挡。
-    // imeBottom 在键盘动画期间逐帧变化，每次重组都滚到最大滚动位，内容随键盘平滑上移
-    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
-    LaunchedEffect(imeBottom) {
-        // 搜索跳转期间键盘收起会连续触发本 effect，不能让「钉底」覆盖跳转落点
-        if (state.highlightMessageId != null) return@LaunchedEffect
-        if (imeBottom > 0 && followStream && !userDragging && streamBottomIndex >= 0) {
-            listState.scrollToItem(streamBottomIndex, Int.MAX_VALUE)
-        }
+    //
+    // 注意：不能在组合期直接读 WindowInsets.ime。键盘动画期间该值逐帧变化，
+    // 组合期读取会让整个聊天列表所在作用域每帧重组（长会话明显掉帧）。
+    // 改为 snapshotFlow 在 effect 内观察，只在 inset 真正变化时滚动一次。
+    val imeDensity = LocalDensity.current
+    val bottomIndexNow = rememberUpdatedState(nodes.lastIndex + headerCount)
+    val highlightIdNow = rememberUpdatedState(state.highlightMessageId)
+    LaunchedEffect(imeDensity) {
+        snapshotFlow { WindowInsets.ime.getBottom(imeDensity) }
+            .distinctUntilChanged()
+            .collect { imeBottom ->
+                // 搜索跳转期间键盘收起会连续触发，不能让「钉底」覆盖跳转落点
+                if (highlightIdNow.value != null) return@collect
+                val bottomIndex = bottomIndexNow.value
+                if (imeBottom > 0 && followStream && !userDragging && bottomIndex >= 0) {
+                    listState.scrollToItem(bottomIndex, Int.MAX_VALUE)
+                }
+            }
     }
 
     if (state.messages.isEmpty() && !state.loading) {

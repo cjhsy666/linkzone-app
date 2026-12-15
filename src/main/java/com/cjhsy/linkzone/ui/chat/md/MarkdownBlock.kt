@@ -255,6 +255,32 @@ private fun parseMarkdown(content: String): MarkdownParseResult {
     )
 }
 
+/**
+ * 解析结果 LRU 缓存（按预处理后字符数计量）。
+ *
+ * LazyColumn 滑出视口的条目会被销毁，`remember` 里的解析结果随之丢失。旧实现
+ * 回看时只能从零重新解析：先渲染一帧原文（`Text(content)` 兜底），AST 解析完再
+ * 替换成真正的 Markdown，表现为「往回滑一顿、文字闪一下」。缓存命中后首帧即可
+ * 直接渲染，滚动回看零解析。
+ *
+ * 上限取 8 万字符：AST/Jsoup DOM 的开销远大于字符本身，再大容易顶到内存。
+ * 流式更新产生的中间态也会写入，靠 LRU 自然淘汰，不需要额外判断。
+ */
+private object MdParseCache {
+    private const val MAX_CHARS = 80_000
+
+    private val cache = object : android.util.LruCache<String, MarkdownParseResult>(MAX_CHARS) {
+        override fun sizeOf(key: String, value: MarkdownParseResult): Int =
+            value.preprocessed.length.coerceAtLeast(1)
+    }
+
+    fun get(content: String): MarkdownParseResult? = cache.get(content)
+
+    fun put(content: String, result: MarkdownParseResult) {
+        cache.put(content, result)
+    }
+}
+
 @Composable
 fun MarkdownBlock(
     content: String,
@@ -263,7 +289,8 @@ fun MarkdownBlock(
     onClickCitation: (String) -> Unit = {}
 ) {
     // 首次也在后台解析；长文打开会话时不再阻塞主线程。
-    var data by remember { mutableStateOf<MarkdownParseResult?>(null) }
+    // 初始值直接查缓存：滑回来（条目被重建）时命中即可首帧渲染，不再闪原文。
+    var data by remember { mutableStateOf<MarkdownParseResult?>(MdParseCache.get(content)) }
 
     // 监听内容变化，重新解析 AST 树（后台线程，防止频繁更新掉帧）。
     //
@@ -277,6 +304,8 @@ fun MarkdownBlock(
         snapshotFlow { updatedContent }
             .distinctUntilChanged()
             .mapLatest { text ->
+                // 已有解析结果（滚动回看、同一段内容重复出现）直接复用
+                MdParseCache.get(text)?.let { return@mapLatest it }
                 val startedAt = android.os.SystemClock.uptimeMillis()
                 val parsed = parseMarkdown(text)
                 val cost = android.os.SystemClock.uptimeMillis() - startedAt
@@ -287,6 +316,7 @@ fun MarkdownBlock(
                     val remaining = cost * (MARKDOWN_COST_RATE - 1)
                     kotlinx.coroutines.delay(kotlin.math.min(MARKDOWN_MAX_WAIT_MS, remaining))
                 }
+                MdParseCache.put(text, parsed)
                 parsed
             }
             .catch { exception -> exception.printStackTrace() }
