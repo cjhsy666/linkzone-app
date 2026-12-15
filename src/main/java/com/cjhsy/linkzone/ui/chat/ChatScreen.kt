@@ -1342,10 +1342,13 @@ private fun MessageList(
     // 组合期读取会让整个聊天列表所在作用域每帧重组（长会话明显掉帧）。
     // 改为 snapshotFlow 在 effect 内观察，只在 inset 真正变化时滚动一次。
     val imeDensity = LocalDensity.current
+    // WindowInsets.ime 是 @Composable getter，只能在组合期取对象本身；
+    // 具体高度在 effect 内读取（对象内部是 snapshot state，可直接观察）。
+    val imeInsets = WindowInsets.ime
     val bottomIndexNow = rememberUpdatedState(nodes.lastIndex + headerCount)
     val highlightIdNow = rememberUpdatedState(state.highlightMessageId)
-    LaunchedEffect(imeDensity) {
-        snapshotFlow { WindowInsets.ime.getBottom(imeDensity) }
+    LaunchedEffect(imeDensity, imeInsets) {
+        snapshotFlow { imeInsets.getBottom(imeDensity) }
             .distinctUntilChanged()
             .collect { imeBottom ->
                 // 搜索跳转期间键盘收起会连续触发，不能让「钉底」覆盖跳转落点
